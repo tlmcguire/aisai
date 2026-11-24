@@ -102,10 +102,15 @@ func run(socketPath, cfgPath, workspaceOverride string, exitWithParent bool) err
 	// --- scanners ---------------------------------------------------------
 	pypiClient := pypi.NewClient(pypi.ClientOptions{UserAgent: "AISAI/" + version.Short()})
 	agent := "AISAI/" + version.Short()
+	goIndex, err := registry.NewGo(registry.GoOptions{UserAgent: agent})
+	if err != nil {
+		return err
+	}
 	registries := registry.NewSet(
 		registry.NewPyPI(pypiClient),
 		registry.NewNPM(registry.NPMOptions{UserAgent: agent}),
 		registry.NewCrates(registry.CratesOptions{UserAgent: agent + " (+https://github.com/tlmcguire/aisai)"}),
+		goIndex,
 	)
 	resolver := deps.NewResolver(deps.Options{PyPI: pypiClient})
 	engine := sast.NewEngine()

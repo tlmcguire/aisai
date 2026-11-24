@@ -153,6 +153,11 @@ func isInterestingTextFile(name string) bool {
 	case ".toml", ".cfg", ".ini", ".txt", ".json", ".yaml", ".yml", ".md", ".rst":
 		return true
 	}
+	// Go module manifests have no extension worth matching on.
+	switch filepath.Base(lower) {
+	case "go.mod", "go.sum":
+		return true
+	}
 	return ast.IsSourceFile(lower)
 }
 

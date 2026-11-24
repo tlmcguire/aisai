@@ -19,6 +19,8 @@ Decision log for the AISAI rewrite. Update this file whenever a decision is made
 | D11 | SAST | **Go-native rules**, Bandit/Semgrep optional externals | Deterministic, instant, zero-dependency; keeps the richer tools available | 2026-11-21 |
 | D12 | Findings store | **SQLite** | Fixes the results-wiped-on-every-scan and filename-collision bugs by construction | 2026-11-21 |
 | D13 | Detection | **Two-stage: detect → verify** | Verification drops unverifiable findings; targets the >50% FP rate in the literature | 2026-11-21 |
+| D14 | Go modules: static rules | **Pattern rules (polyglot engine, Go entries) and taint (`taint_langs.go`), the same as the other languages.** No install-time hooks to model: the `go` command runs no module code while it fetches a module, and AISAI never runs `go build`. | Go is already a parsed language in AISAI, so no new engine is needed; `internal/sast/golang_test.go` confirms a Go rule fires on a module file | 2026-11-24 |
+| D15 | Go modules: checksum source | **Archive hash checked against `sum.golang.org` (`/lookup`) before extraction; the signed tree note is not yet verified.** Archives are refused with `registry.ErrChecksum`, which ends the audit instead of skipping the package. | The h1 hash matches the go tool (cross-checked in `internal/registry/golang_test.go`). Checking the note's signature against the published key is a follow-up; until then trust in the hash rests on HTTPS to sum.golang.org | 2026-11-24 |
 
 ## Open questions
 

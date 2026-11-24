@@ -35,7 +35,7 @@ Last verified: **2026-11-21**.
 | W13 | Historical dependency resolution | [w13-historical-resolution.md](w13-historical-resolution.md) | ⬜ not started | 0/21 | W1, W14 |
 | W14 | Transitive coverage & lockfiles | [w14-transitive-lockfiles.md](w14-transitive-lockfiles.md) | ⬜ not started | 0/21 | W1 |
 | W15 | Advisory & risk sources | [w15-advisory-sources.md](w15-advisory-sources.md) | ⬜ not started | 0/20 | W7 |
-| W16 | More ecosystems | [w16-ecosystems.md](w16-ecosystems.md) | ⬜ not started | 0/14 | W1, W14, W15 |
+| W16 | More ecosystems | [w16-ecosystems.md](w16-ecosystems.md) | 🟡 in progress (Go modules) | 0/14 | W1, W14, W15 |
 | W17 | Monitoring, re-checks & local projects | [w17-monitoring-local.md](w17-monitoring-local.md) | ⬜ not started | 0/17 | W13, W15 |
 
 W11–W17 were added on 2026-11-23 from the known-limitations list in the root `README.md` and a

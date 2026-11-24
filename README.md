@@ -145,6 +145,7 @@ A repository is cloned with `git`, which must be installed. The clone is deliber
 | PyPI (`pypi`) | pypi.org source distributions | deps.dev, with a PyPI-metadata fallback | OSV `PyPI` |
 | npm (`npm`) | registry.npmjs.org tarballs, checked against the published integrity hash | deps.dev | OSV `npm` |
 | crates.io (`cargo`) | crates.io `.crate` archives | deps.dev | OSV `crates.io` |
+| Go modules (`golang`) | proxy.golang.org module zips, checked against the sum.golang.org hash before extraction | deps.dev (root only if it cannot answer) | OSV `Go` |
 
 For npm and cargo, when deps.dev cannot answer, only the root package is scanned and the graph says so, because a semver range cannot be resolved without the package manager itself.
 
