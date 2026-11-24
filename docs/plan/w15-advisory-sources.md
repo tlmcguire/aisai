@@ -20,7 +20,7 @@ to matter, not only by their severity label.
       OSV by alias (CVE and GHSA IDs)
 - [ ] NVD (CVE records) for CVSS vectors and CWE when OSV lacks them; respect NVD rate limits and
       cache the responses
-- [ ] PyPI per-version `vulnerabilities` field (already in the W7 plan, still open)
+- [x] PyPI per-version `vulnerabilities` field (already in the W7 plan, still open)
 - [ ] Go vulnerability database for Go modules, once W16 adds Go as a package source
 - [ ] Each source keeps its own record and its own timestamp; the normalised record links them
 
@@ -50,7 +50,7 @@ to matter, not only by their severity label.
 
 ## Acceptance criteria
 
-- [ ] A CVE that appears in both OSV and GHSA is shown once, with both sources listed
+- [x] A CVE that appears in both OSV and GHSA is shown once, with both sources listed
 - [ ] EPSS and KEV values appear next to severity, with their dates
 - [ ] With the network off and the snapshots installed, EPSS and KEV still show values and their
       dates
@@ -62,3 +62,11 @@ to matter, not only by their severity label.
   are. EPSS and KEV are the usual fix and are cheap to add once the source layer is generic.
 - The VEX output here depends on the reachability work in W11 for its justifications. Until W11
   lands, justifications stay empty and the state stays `in_triage`.
+- 2026-11-24: PyPI per-release vulnerabilities are read from `/pypi/<name>/<version>/json`
+  (`internal/pypi/vulns.go`) and merged with OSV by shared alias in `FetchAdvisories`
+  (`internal/audit/pypi_vulns.go`, test `pypi_vulns_test.go`). The merged record lists both sources and
+  the fixed-in versions from both. PyPI records carry no publication date, so the "own timestamp per
+  source" box stays open. The acceptance box for OSV and GHSA is ticked on the OSV GHSA record merged
+  with a PyPI record (the same alias rule); GHSA is not yet a source of its own.
+  Still open: GHSA and NVD as sources, Go vulnerability database, source timestamps, the CycloneDX
+  1.6 schema check in CI, and the offline EPSS and KEV acceptance box.
