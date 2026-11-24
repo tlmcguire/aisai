@@ -9,6 +9,7 @@ package sbom
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/tlmcguire/aisai/internal/reach"
 	"sort"
 	"strings"
 	"time"
@@ -67,13 +68,20 @@ type rating struct {
 
 // vulnerability is one known vulnerability affecting a component.
 type vulnerability struct {
-	BOMRef      string     `json:"bom-ref"`
-	ID          string     `json:"id"`
-	Source      source     `json:"source"`
-	Ratings     []rating   `json:"ratings,omitempty"`
-	CWEs        []int      `json:"cwes,omitempty"`
-	Description string     `json:"description,omitempty"`
-	Advisories  []advisory `json:"advisories,omitempty"`
+	BOMRef      string       `json:"bom-ref"`
+	ID          string       `json:"id"`
+	Source      source       `json:"source"`
+	Ratings     []rating     `json:"ratings,omitempty"`
+	CWEs        []int        `json:"cwes,omitempty"`
+	Description string       `json:"description,omitempty"`
+	Advisories  []advisory   `json:"advisories,omitempty"`
+	Analysis    *vexAnalysis `json:"analysis,omitempty"`
+}
+
+// vexAnalysis is the CycloneDX VEX judgement of whether the project is affected.
+type vexAnalysis struct {
+	State  string `json:"state"`
+	Detail string `json:"detail,omitempty"`
 }
 
 // source names the origin of a vulnerability record.
@@ -159,9 +167,16 @@ func WriteCycloneDX(packages []model.Package, advisories []model.Advisory, findi
 		}
 	}
 
-	// Group the advisories by the package they affect.
+	// Group the advisories by the package they affect. Malicious-package
+	// signals (W12) are not known vulnerabilities, so they are kept out of the
+	// CycloneDX vulnerability list and written as component properties instead.
 	byPkg := map[string][]model.Advisory{}
+	signalsByPkg := map[string][]model.Advisory{}
 	for _, a := range advisories {
+		if a.Kind == "malicious" {
+			signalsByPkg[string(a.Package)] = append(signalsByPkg[string(a.Package)], a)
+			continue
+		}
 		byPkg[string(a.Package)] = append(byPkg[string(a.Package)], a)
 	}
 	// Group the findings by the package they were reported in.
@@ -203,6 +218,14 @@ func WriteCycloneDX(packages []model.Package, advisories []model.Advisory, findi
 				Name:  "aisai:finding:" + f.CWE,
 				Value: fmt.Sprintf("%s:%d %s", f.File, f.StartLine, f.Message),
 			})
+		}
+		for _, sig := range signalsByPkg[ref] {
+			value := sig.Summary
+			if len(sig.Evidence) > 0 {
+				e := sig.Evidence[0]
+				value = fmt.Sprintf("%s (%s:%d)", sig.Summary, e.File, e.Line)
+			}
+			c.Properties = append(c.Properties, property{Name: "aisai:signal:" + sig.ID, Value: value})
 		}
 		if len(c.Properties) > 0 {
 			sort.Slice(c.Properties, func(i, j int) bool {
@@ -254,6 +277,9 @@ func cyclonedxVuln(a model.Advisory, affects string) vulnerability {
 		}
 	}
 	sort.Ints(v.CWEs)
+	if a.Reach != nil {
+		v.Analysis = &vexAnalysis{State: reach.VEXState(a.Reach), Detail: a.Reach.Reason}
+	}
 	return v
 }
 

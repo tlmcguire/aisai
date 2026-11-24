@@ -113,6 +113,7 @@ interface PersistedUi {
   chatWidth: number;
   terminalHeight: number;
   completionEnabled: boolean;
+  showGraphStats: boolean;
   acceptMarksFixed: boolean;
   theme: ThemeChoice;
   accent: AccentId;
@@ -120,7 +121,7 @@ interface PersistedUi {
 
 /** The pane sizes a fresh install starts with, in reference pixels. */
 export const DEFAULT_LAYOUT = {
-  graphWidth: 300,
+  graphWidth: 420,
   railWidth: 340,
   chatHeight: 220,
   chatWidth: 380,
@@ -187,6 +188,9 @@ export interface UiState {
   setAccent: (accent: AccentId) => void;
   completionEnabled: boolean;
   setCompletionEnabled: (enabled: boolean) => void;
+  /** Show the dependency counts above the graph. */
+  showGraphStats: boolean;
+  setShowGraphStats: (show: boolean) => void;
   /** Accepting a proposed fix marks its finding as fixed. */
   acceptMarksFixed: boolean;
   setAcceptMarksFixed: (enabled: boolean) => void;
@@ -240,6 +244,8 @@ export const useUiStore = create<UiState>((set) => ({
   setAccent: (accent) => set({ accent }),
   completionEnabled: persisted.completionEnabled ?? true,
   setCompletionEnabled: (completionEnabled) => set({ completionEnabled }),
+  showGraphStats: persisted.showGraphStats ?? true,
+  setShowGraphStats: (showGraphStats) => set({ showGraphStats }),
   acceptMarksFixed: persisted.acceptMarksFixed ?? true,
   setAcceptMarksFixed: (acceptMarksFixed) => set({ acceptMarksFixed }),
   terminalHeight: persisted.terminalHeight ?? DEFAULT_LAYOUT.terminalHeight,
@@ -314,6 +320,7 @@ useUiStore.subscribe((state) => {
     chatWidth: state.chatWidth,
     terminalHeight: state.terminalHeight,
     completionEnabled: state.completionEnabled,
+    showGraphStats: state.showGraphStats,
     acceptMarksFixed: state.acceptMarksFixed,
     theme: state.theme,
     accent: state.accent,

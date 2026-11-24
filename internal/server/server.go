@@ -254,6 +254,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/audits/{id}/index/status", s.handleIndexStatus)
 
 	mux.HandleFunc("POST /api/audits/{id}/advisories", s.handleFetchAdvisories)
+	mux.HandleFunc("POST /api/audits/{id}/historical", s.handleResolveHistorical)
+	mux.HandleFunc("DELETE /api/audits/{id}/historical", s.handleClearHistorical)
 	mux.HandleFunc("GET /api/audits/{id}/advisories", s.handleListAdvisories)
 	mux.HandleFunc("GET /api/advisories/status", s.handleAdvisoryStatus)
 
@@ -1124,6 +1126,65 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 // The "offline" field in the body is accepted for API compatibility. The
 // effective mode is fixed when the advisory client is constructed, because
 // switching modes mid-session would make the results ambiguous.
+// handleResolveHistorical resolves the audited package's tree as it stood on a
+// cutoff date (W13). A registry that cannot date its releases is not an error:
+// the audit keeps its current tree and the snapshot says "current, not
+// historical" in historicalNote.
+func (s *Server) handleResolveHistorical(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		// Cutoff is an RFC 3339 time or a date (2021-05-11).
+		Cutoff string `json:"cutoff"`
+	}
+	if !decodeBody(w, r, &req) {
+		return
+	}
+	cutoff, err := time.Parse(time.RFC3339, req.Cutoff)
+	if err != nil {
+		cutoff, err = time.Parse("2006-01-02", req.Cutoff)
+	}
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "bad_cutoff", "cutoff must be an RFC 3339 time or a date (YYYY-MM-DD)")
+		return
+	}
+	id := r.PathValue("id")
+	if _, err := s.manager.ResolveHistorical(r.Context(), id, cutoff); err != nil {
+		if errors.Is(err, audit.ErrHistoricalUnavailable) {
+			writeError(w, http.StatusBadRequest, "historical_unavailable", err.Error())
+			return
+		}
+		// The resolution failed: the audit already records the fallback, so
+		// answer with the snapshot rather than an error.
+		snap, serr := s.manager.Snapshot(id)
+		if serr != nil {
+			fail(w, serr)
+			return
+		}
+		writeJSON(w, http.StatusOK, snap)
+		return
+	}
+	snap, err := s.manager.Snapshot(id)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, snap)
+}
+
+// handleClearHistorical returns the audit to its current dependency tree.
+func (s *Server) handleClearHistorical(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if err := s.manager.ClearHistorical(id); err != nil {
+		fail(w, err)
+		return
+	}
+	snap, err := s.manager.Snapshot(id)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, snap)
+}
+
 func (s *Server) handleFetchAdvisories(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Offline bool `json:"offline"`

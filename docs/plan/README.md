@@ -30,7 +30,7 @@ Last verified: **2026-11-23**.
 | W8 | MCP | [w8-mcp.md](w8-mcp.md) | 🔄 in progress | 26/39 | — |
 | W9 | Benchmark | [w9-benchmark.md](w9-benchmark.md) | ✅ core done | 38/45 | — |
 | W10 | Hardening & release | [w10-hardening-release.md](w10-hardening-release.md) | ✅ core done | 52/59 | — |
-| W11 | Call-graph reachability | [w11-reachability.md](w11-reachability.md) | 🔄 in progress | 13/25 | W7, W14 |
+| W11 | Call-graph reachability | [w11-reachability.md](w11-reachability.md) | 🔄 in progress | 18/25 | W7, W14 |
 | W12 | Malicious-package signals | [w12-malicious-signals.md](w12-malicious-signals.md) | 🔄 in progress | 18/26 | W1, W7 |
 | W13 | Historical dependency resolution | [w13-historical-resolution.md](w13-historical-resolution.md) | 🔄 in progress | 6/21 | W1, W14 |
 | W14 | Transitive coverage & lockfiles | [w14-transitive-lockfiles.md](w14-transitive-lockfiles.md) | ✅ done | 23/23 | W1 |
@@ -64,9 +64,10 @@ The three largest gaps, in one place:
 - **The LLM path has never been measured** (W9). There is no Ollama on this machine, so the
   LLM engine has no accuracy number at all. Every LLM-dependent claim is unverified rather
   than verified-false.
-- **Reachability is scope-local, not call-graph based** (W7). `internal/sast/reachability.go`
-  reports `reachable` or `unknown`, never `unreachable`, because a claim of unreachability
-  needs a call graph that does not exist.
+- **Reachability covers local projects only, and is name-based for Python/JS/TS** (W11). The
+  advisory-level check (`internal/reach`) can say `unreachable`, but only for Go, Python, JS and
+  TS, and only when no dynamic call is present. The finding-level check in
+  `internal/sast/reachability.go` still never says `unreachable`.
 - **The app is not offline** (W10). The OSV database and Ollama can be local, but dependency
   resolution still needs deps.dev and the source archives still come from PyPI.
 

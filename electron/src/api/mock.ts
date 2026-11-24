@@ -1231,6 +1231,16 @@ export class MockApi {
         });
       }
 
+      if (method === 'POST' && tail === 'historical') {
+        const cutoff = typeof (body as { cutoff?: unknown } | undefined)?.cutoff === 'string' ? (body as { cutoff: string }).cutoff : '';
+        if (!cutoff) throw new MockApiError(400, 'bad_cutoff', 'cutoff must be a date (YYYY-MM-DD)');
+        return this.ok<T>({ ...AUDIT, historicalCutoff: `${cutoff}T00:00:00Z`, historicalStrategy: 'npm-range-at-date', historicalNote: undefined } as Audit);
+      }
+
+      if (method === 'DELETE' && tail === 'historical') {
+        return this.ok<T>({ ...AUDIT, historicalCutoff: undefined, historicalStrategy: undefined, historicalNote: undefined } as Audit);
+      }
+
       if (method === 'GET' && tail === 'advisories') {
         return this.ok<T>({ advisories: ADVISORIES, mode: 'online' } satisfies AdvisoriesResponse);
       }

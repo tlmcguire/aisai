@@ -787,6 +787,35 @@ button.tiny.is-armed {
   flex: 1 1 auto;
   min-height: 60px;
   background: var(--bg-base);
+  position: relative;
+}
+
+/* Expand over the graph itself: transparent until hovered or focused. */
+.graph-canvas .graph-expand {
+  position: absolute;
+  top: var(--space-2);
+  right: var(--space-2);
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 2rem;
+  height: 2rem;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--fg-muted);
+  opacity: 0.45;
+  cursor: pointer;
+  transition: opacity var(--dur-fast) var(--ease-out), background-color var(--dur-fast) var(--ease-out);
+}
+.graph-canvas .graph-expand:hover,
+.graph-canvas .graph-expand:focus-visible {
+  opacity: 1;
+  background: color-mix(in srgb, var(--bg-raised) 70%, transparent);
+  border-color: var(--border);
+  color: var(--fg);
 }
 
 .graph-legend {

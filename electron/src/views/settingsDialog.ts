@@ -1267,6 +1267,7 @@ export function createSettingsDialog(
       renderEditorAppearance(),
       h('h3', { class: 'pref-subtitle', text: t('settings.behaviour') }),
       check('pref-completion', t('settings.completionLabel'), t('settings.completionHint', { keys: isMac() ? '⌘⌥K' : 'Ctrl+Alt+K' }), ui.completionEnabled, (v) => useUiStore.getState().setCompletionEnabled(v)),
+      check('pref-graph-stats', t('settings.graphStatsLabel'), t('settings.graphStatsHint'), ui.showGraphStats, (v) => useUiStore.getState().setShowGraphStats(v)),
       check('pref-web-search', t('settings.webSearchLabel'), t('settings.webSearchHint'), Boolean(lastConfig?.webSearch), (v) => {
         void controller.setWebSearch(v).then((enabled) => {
           if (lastConfig) lastConfig = { ...lastConfig, webSearch: enabled };

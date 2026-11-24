@@ -207,8 +207,12 @@ func VEXState(r *model.AdvisoryReach) string {
 	switch r.Status {
 	case "unreachable", "not-referenced", "not-imported":
 		return "not_affected"
-	case "reachable", "referenced", "imported":
+	case "reachable":
+		// Only a call path from an entry point proves the vulnerable code runs.
 		return "exploitable"
+	case "referenced", "imported":
+		// Naming or importing the package does not show the vulnerable code runs.
+		return "in_triage"
 	default:
 		return "in_triage"
 	}
@@ -286,6 +290,14 @@ func shortSymbol(sym string) string {
 	return sym
 }
 
+func vulnTargetShorts(symbols []string) map[string]bool {
+	out := make(map[string]bool, len(symbols))
+	for _, s := range symbols {
+		out[shortSymbol(s)] = true
+	}
+	return out
+}
+
 func shortSymbols(syms []string) []string {
 	out := make([]string, 0, len(syms))
 	for _, s := range syms {
@@ -340,6 +352,9 @@ func analyzeGoCallGraph(files []SourceFile, pkg model.Package, symbols []string,
 	}
 
 	importedPkg := false
+	// A blank or dot import runs the package's init code without naming any of
+	// its symbols, so a missing path proves nothing: that case stays unknown.
+	implicitImport := false
 	for _, f := range files {
 		if f.Language != "go" {
 			continue
@@ -362,6 +377,9 @@ func analyzeGoCallGraph(files []SourceFile, pkg model.Package, symbols []string,
 			impPath := strings.Trim(imp.Path.Value, `"`)
 			if impPath == pkg.Name || strings.HasPrefix(impPath, pkg.Name+"/") {
 				importedPkg = true
+				if imp.Name != nil && (imp.Name.Name == "_" || imp.Name.Name == ".") {
+					implicitImport = true
+				}
 			}
 			alias := filepath.Base(impPath)
 			if imp.Name != nil && imp.Name.Name != "" && imp.Name.Name != "." && imp.Name.Name != "_" {
@@ -381,31 +399,34 @@ func analyzeGoCallGraph(files []SourceFile, pkg model.Package, symbols []string,
 				entries[fnName] = fmt.Sprintf("%s:%d", f.Path, pos.Line)
 			}
 
-			ast.Inspect(fn.Body, func(n ast.Node) bool {
-				call, ok := n.(*ast.CallExpr)
-				if !ok {
-					return true
-				}
-				cpos := fset.Position(call.Pos())
-				site := fmt.Sprintf("%s:%d", f.Path, cpos.Line)
-				switch fun := call.Fun.(type) {
-				case *ast.Ident:
-					graph[fnName] = append(graph[fnName], callEdge{target: fun.Name, site: site})
-				case *ast.SelectorExpr:
-					if id, ok := fun.X.(*ast.Ident); ok {
-						if impPath, isImp := importAlias[id.Name]; isImp {
-							full := impPath + "." + fun.Sel.Name
-							graph[fnName] = append(graph[fnName], callEdge{target: full, site: site})
-						} else {
-							graph[fnName] = append(graph[fnName], callEdge{target: fun.Sel.Name, site: site})
-						}
+			recordRefs(fn.Body, fnName, f.Path, fset, importAlias, graph)
+		}
+
+		// Package-level variable initialisers run at init time, so they are
+		// entry points of their own. Their calls and references count.
+		for _, decl := range parsed.Decls {
+			gen, ok := decl.(*ast.GenDecl)
+			if !ok || gen.Tok != token.VAR {
+				continue
+			}
+			entries["<init>"] = fmt.Sprintf("%s:%d", f.Path, fset.Position(gen.Pos()).Line)
+			for _, spec := range gen.Specs {
+				if vs, ok := spec.(*ast.ValueSpec); ok {
+					for _, val := range vs.Values {
+						recordRefs(val, "<init>", f.Path, fset, importAlias, graph)
 					}
 				}
-				return true
-			})
+			}
 		}
 	}
 
+	if implicitImport {
+		return &model.AdvisoryReach{
+			Level:  "call",
+			Status: "unknown",
+			Reason: fmt.Sprintf("Go module %s is imported for side effects (blank or dot import); its init code cannot be ruled out", pkg.Name),
+		}
+	}
 	if !importedPkg {
 		return &model.AdvisoryReach{
 			Level:  "call",
@@ -457,6 +478,13 @@ func analyzeGoCallGraph(files []SourceFile, pkg model.Package, symbols []string,
 		}
 	}
 
+	if file, line := mentionedOutside(files, vulnTargetShorts(symbols), func(l string) bool { return l == "go" }); file != "" {
+		return &model.AdvisoryReach{
+			Level:  "call",
+			Status: "unknown",
+			Reason: fmt.Sprintf("the symbol is named in %s:%d, which the Go call graph does not cover", file, line),
+		}
+	}
 	return &model.AdvisoryReach{
 		Level:  "call",
 		Status: "unreachable",
@@ -464,13 +492,66 @@ func analyzeGoCallGraph(files []SourceFile, pkg model.Package, symbols []string,
 	}
 }
 
+// recordRefs adds an edge from `from` to every name the subtree references: each
+// identifier, and each package-qualified selector resolved to its import path.
+// Calls, method calls on values, call results and plain function-value
+// references are all covered, so none of them can hide a path. Over-approximating
+// edges only ever produces a false "reachable", which is the safe direction.
+func recordRefs(root ast.Node, from, path string, fset *token.FileSet, importAlias map[string]string, graph map[string][]callEdge) {
+	ast.Inspect(root, func(n ast.Node) bool {
+		switch x := n.(type) {
+		case *ast.Ident:
+			site := fmt.Sprintf("%s:%d", path, fset.Position(x.Pos()).Line)
+			graph[from] = append(graph[from], callEdge{target: x.Name, site: site})
+		case *ast.SelectorExpr:
+			if id, ok := x.X.(*ast.Ident); ok {
+				if impPath, isImp := importAlias[id.Name]; isImp {
+					site := fmt.Sprintf("%s:%d", path, fset.Position(x.Pos()).Line)
+					graph[from] = append(graph[from], callEdge{target: impPath + "." + x.Sel.Name, site: site})
+				}
+			}
+		}
+		return true
+	})
+}
+
 /* ------------------------------------------- Level 3: Python / JS / TS */
 
 var (
 	pyDefRe  = regexp.MustCompile(`^def\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(`)
-	jsFuncRe = regexp.MustCompile(`^\s*(?:export\s+)?(?:async\s+)?function\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(`)
-	callRe   = regexp.MustCompile(`\b([A-Za-z_][A-Za-z0-9_]*)\s*\(`)
+	jsFuncRe = regexp.MustCompile(`^\s*(?:export\s+)?(?:async\s+)?function\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*\(`)
+	// identRe matches every identifier, not only call sites, so a function
+	// passed as a value (a callback, a map key, a default argument) is an edge.
+	identRe = regexp.MustCompile(`[A-Za-z_$][A-Za-z0-9_$]*`)
 )
+
+func isScriptLang(lang string) bool {
+	return lang == "python" || lang == "javascript" || lang == "typescript"
+}
+
+func isDunder(name string) bool {
+	return len(name) > 4 && strings.HasPrefix(name, "__") && strings.HasSuffix(name, "__")
+}
+
+// mentionedOutside reports the first file, outside the languages this call
+// graph covers, that names one of the symbols. A call graph built from one
+// language cannot see a call made from another, so such a mention keeps the
+// result at "unknown".
+func mentionedOutside(files []SourceFile, shorts map[string]bool, covered func(string) bool) (string, int) {
+	for _, f := range files {
+		if covered(f.Language) {
+			continue
+		}
+		for idx, line := range strings.Split(f.Content, "\n") {
+			for _, id := range identRe.FindAllString(line, -1) {
+				if shorts[id] {
+					return f.Path, idx + 1
+				}
+			}
+		}
+	}
+	return "", 0
+}
 
 func analyzeScriptCallGraph(files []SourceFile, symbols []string, refFile string, refLine int, refSym string, deadline time.Time) *model.AdvisoryReach {
 	graph := map[string][]callEdge{}
@@ -481,7 +562,7 @@ func analyzeScriptCallGraph(files []SourceFile, symbols []string, refFile string
 	}
 
 	for _, f := range files {
-		if f.Language != "python" && f.Language != "javascript" && f.Language != "typescript" {
+		if !isScriptLang(f.Language) {
 			continue
 		}
 		if time.Now().After(deadline) {
@@ -489,38 +570,51 @@ func analyzeScriptCallGraph(files []SourceFile, symbols []string, refFile string
 		}
 		lines := strings.Split(f.Content, "\n")
 		curFunc := "<module>"
+		// Module-level code runs on import, so it is always an entry point.
 		entries[curFunc] = fmt.Sprintf("%s:1", f.Path)
 
 		for idx, raw := range lines {
+			site := fmt.Sprintf("%s:%d", f.Path, idx+1)
+			prev := curFunc
+			defines := false
 			if f.Language == "python" {
 				if m := pyDefRe.FindStringSubmatch(raw); m != nil {
 					curFunc = m[1]
-					if !strings.HasPrefix(curFunc, "_") || curFunc == "__main__" {
-						entries[curFunc] = fmt.Sprintf("%s:%d", f.Path, idx+1)
+					defines = true
+					// Private helpers are not entry points; dunder methods are
+					// called by the runtime, so they are.
+					if !strings.HasPrefix(curFunc, "_") || isDunder(curFunc) {
+						entries[curFunc] = site
 					}
-					continue
-				}
-				if raw != "" && raw[0] != ' ' && raw[0] != '\t' && !strings.HasPrefix(strings.TrimSpace(raw), "#") {
+				} else if raw != "" && raw[0] != ' ' && raw[0] != '\t' && !strings.HasPrefix(strings.TrimSpace(raw), "#") {
 					curFunc = "<module>"
 				}
 			} else {
 				if m := jsFuncRe.FindStringSubmatch(raw); m != nil {
 					curFunc = m[1]
+					defines = true
 					if strings.Contains(raw, "export ") || curFunc == "main" {
-						entries[curFunc] = fmt.Sprintf("%s:%d", f.Path, idx+1)
+						entries[curFunc] = site
 					}
-					continue
+				} else if raw != "" && raw[0] != ' ' && raw[0] != '\t' && !strings.ContainsRune("})]", rune(raw[0])) {
+					// Unindented code outside a tracked function is module code. Without
+					// this, top-level code after a non-exported function would be
+					// attributed to that function and could hide a path.
+					curFunc = "<module>"
 				}
 			}
-			for _, m := range callRe.FindAllStringSubmatch(raw, -1) {
-				callee := m[1]
-				if callee == curFunc {
+			// On a definition line, the names belong to the enclosing scope (default
+			// arguments, decorators); the body starts on the following lines.
+			from := curFunc
+			if defines {
+				from = prev
+			}
+			for _, id := range identRe.FindAllString(raw, -1) {
+				// The defined name itself is not a reference from the enclosing scope.
+				if id == from || id == curFunc {
 					continue
 				}
-				graph[curFunc] = append(graph[curFunc], callEdge{
-					target: callee,
-					site:   fmt.Sprintf("%s:%d", f.Path, idx+1),
-				})
+				graph[from] = append(graph[from], callEdge{target: id, site: site})
 			}
 		}
 	}
@@ -553,10 +647,19 @@ func analyzeScriptCallGraph(files []SourceFile, symbols []string, refFile string
 			}
 		}
 	}
-	// Symbol was referenced somewhere, so fall back to symbol-level "referenced".
+
+	// No entry point reaches the symbol. That is a claim of unreachability, so
+	// it needs the whole picture: a mention in another language stays unknown.
+	if file, line := mentionedOutside(files, vulnShort, isScriptLang); file != "" {
+		return &model.AdvisoryReach{
+			Level:  "call",
+			Status: "unknown",
+			Reason: fmt.Sprintf("the symbol is named in %s:%d, which the script call graph does not cover", file, line),
+		}
+	}
 	return &model.AdvisoryReach{
-		Level:    "symbol",
-		Status:   "referenced",
-		CallPath: []string{fmt.Sprintf("%s (%s:%d)", refSym, refFile, refLine)},
+		Level:  "call",
+		Status: "unreachable",
+		Reason: fmt.Sprintf("no entry point of the audited Python/JS/TS code reaches %s", strings.Join(shortSymbols(symbols), ", ")),
 	}
 }

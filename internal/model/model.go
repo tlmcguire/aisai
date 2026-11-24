@@ -462,6 +462,14 @@ type Audit struct {
 	// HistoricalStrategy names the per-ecosystem resolution strategy that
 	// produced the historical tree.
 	HistoricalStrategy string `json:"historicalStrategy,omitempty"`
+	// HistoricalNote says why a historical resolution was not used, when it
+	// was asked for: the audit then shows "current, not historical".
+	HistoricalNote string `json:"historicalNote,omitempty"`
+	// HistoricalNodes is the historical tree, one entry per package, with the
+	// reason each version was chosen.
+	HistoricalNodes []HistoricalNode `json:"historicalNodes,omitempty"`
+	// HistoricalNotes names what the historical resolution ignored.
+	HistoricalNotes []string `json:"historicalNotes,omitempty"`
 	// AdvisoryDataVersion identifies the advisory data the last advisory
 	// check ran against (the offline snapshot's date, or "online").
 	AdvisoryDataVersion string `json:"advisoryDataVersion,omitempty"`
@@ -656,9 +664,9 @@ const (
 	// continued, scope, evaluated, breakpoints); EventDebugOutput carries
 	// what the program printed (Data["stream"], Data["text"]); EventDebugExit
 	// reports that the program ended (Data["code"]). JobID is the session.
-	EventDebugEvent    = "debug.event"
-	EventDebugOutput   = "debug.output"
-	EventDebugExit     = "debug.exit"
+	EventDebugEvent  = "debug.event"
+	EventDebugOutput = "debug.output"
+	EventDebugExit   = "debug.exit"
 	// EventCheckProgress and EventCheckDone stream pre-prod check results (W19).
 	EventCheckProgress = "check.progress"
 	EventCheckDone     = "check.done"
@@ -720,4 +728,16 @@ func fnv64(s string) uint64 {
 		h *= prime64
 	}
 	return h
+}
+
+// HistoricalNode is one package of a historical (W13) tree.
+type HistoricalNode struct {
+	Name        string `json:"name"`
+	Version     string `json:"version"`
+	Requirement string `json:"requirement,omitempty"`
+	Parent      string `json:"parent,omitempty"`
+	Candidates  int    `json:"candidates"`
+	Yanked      bool   `json:"yanked,omitempty"`
+	Removed     bool   `json:"removed,omitempty"`
+	Reason      string `json:"reason"`
 }

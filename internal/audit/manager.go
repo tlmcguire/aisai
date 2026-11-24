@@ -145,6 +145,17 @@ type Audit struct {
 	// findingCount is the number of findings the last scan stored.
 	findingCount int
 
+	// historical is the W13 tree resolved at historicalCutoff, when a
+	// historical resolution ran; historicalNote explains a fallback.
+	historical       *registry.HistoricalTree
+	historicalCutoff time.Time
+	historicalNote   string
+	// currentPackages and currentEdges hold the tree the audit was built with,
+	// kept while a historical tree is shown so the audit can return to it.
+	currentPackages []model.Package
+	currentEdges    []model.GraphEdge
+	historicalOn    bool
+
 	// pkgByDir maps a package directory name under "pkgs" to its PURL. It is
 	// what lets a finding be attributed to the package it came from, so the
 	// dependency graph can show a finding count per node.
@@ -1243,7 +1254,7 @@ func ResolvePath(root, rel string) (string, error) {
 func (a *Audit) snapshot() *model.Audit {
 	a.mu.RLock()
 	defer a.mu.RUnlock()
-	return &model.Audit{
+	snap := &model.Audit{
 		ID:           a.ID,
 		Package:      a.Package,
 		Version:      a.Version,
@@ -1268,7 +1279,21 @@ func (a *Audit) snapshot() *model.Audit {
 		ResolutionSource: a.resolutionSource,
 		Conflicts:        append([]string(nil), a.conflicts...),
 		SkippedNodes:     append([]model.SkippedNode(nil), a.skippedNodes...),
+
+		HistoricalNote: a.historicalNote,
 	}
+	if a.historical != nil {
+		snap.HistoricalCutoff = a.historicalCutoff.UTC().Format(time.RFC3339)
+		snap.HistoricalStrategy = a.historical.Strategy
+		snap.HistoricalNotes = append([]string(nil), a.historical.Notes...)
+		for _, n := range a.historical.Nodes {
+			snap.HistoricalNodes = append(snap.HistoricalNodes, model.HistoricalNode{
+				Name: n.Name, Version: n.Version, Requirement: n.Requirement, Parent: n.Parent,
+				Candidates: n.Candidates, Yanked: n.Yanked, Removed: n.Removed, Reason: n.Reason,
+			})
+		}
+	}
+	return snap
 }
 
 func (a *Audit) setStatus(status model.AuditStatus, phase string, progress float64, message string) {
