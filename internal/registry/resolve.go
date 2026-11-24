@@ -57,6 +57,9 @@ func ResolveAt(ctx context.Context, h Historian, ecosystem string, roots []Req, 
 	if maxNodes <= 0 {
 		maxNodes = 2000
 	}
+	if ecosystem == Go {
+		return resolveGoAt(ctx, h, roots, cutoff, maxNodes)
+	}
 	tree := &HistoricalTree{Ecosystem: ecosystem, Cutoff: cutoff, Strategy: strategyFor(ecosystem)}
 	match := matcherFor(ecosystem)
 
@@ -196,6 +199,8 @@ func strategyFor(ecosystem string) string {
 		return StrategyNPM
 	case Crate:
 		return StrategyCargo
+	case Go:
+		return StrategyGo
 	default:
 		return StrategyPyPI
 	}

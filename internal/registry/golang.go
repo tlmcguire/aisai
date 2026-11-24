@@ -205,15 +205,24 @@ func (g *goRegistry) Download(ctx context.Context, name, version, destDir string
 	return target, version, nil
 }
 
-// sumOf returns the h1 hash of a module version recorded by the checksum
-// database. The database answers with a few lines per module; the hash of the
-// archive is the line without "/go.mod".
+// sumOf returns the h1 hash of a module archive recorded by the checksum
+// database.
 //
 // The signed tree note at the end of the answer is not verified here. The
 // hash is taken over HTTPS from the database's own lookup endpoint, so a
 // tampered archive is still refused; checking the note's signature against
 // the published key is a follow-up.
 func (g *goRegistry) sumOf(ctx context.Context, module, version string) (string, error) {
+	return g.sumLine(ctx, module, version, false)
+}
+
+// sumLine returns the h1 hash the checksum database records for either the
+// archive of a module version or its go.mod file.
+func (g *goRegistry) sumLine(ctx context.Context, module, version string, goMod bool) (string, error) {
+	want := version
+	if goMod {
+		want += "/go.mod"
+	}
 	endpoint := g.sum + "/lookup/" + escapeGoPath(module) + "@" + escapeGoPath(version)
 	var body []byte
 	err := g.http.get(ctx, endpoint, func(resp *http.Response) error {
@@ -226,7 +235,7 @@ func (g *goRegistry) sumOf(ctx context.Context, module, version string) (string,
 	}
 	for _, line := range strings.Split(string(body), "\n") {
 		fields := strings.Fields(line)
-		if len(fields) != 3 || fields[0] != module || fields[1] != version {
+		if len(fields) != 3 || fields[0] != module || fields[1] != want {
 			continue
 		}
 		if strings.HasPrefix(fields[2], "h1:") {
