@@ -189,16 +189,18 @@ func run(socketPath, cfgPath, workspaceOverride string, exitWithParent bool) err
 	}
 
 	mgr := audit.NewManager(audit.Deps{
-		Config:     cfg,
-		PyPI:       pypiClient,
-		Registries: registries,
-		Resolver:   resolver,
-		SAST:       engine,
-		Store:      store,
-		Index:      idx,
-		LLM:        provider,
-		Detector:   detector,
-		Advisory:   adv,
+		Config:         cfg,
+		PyPI:           pypiClient,
+		Registries:     registries,
+		Resolver:       resolver,
+		SAST:           engine,
+		Store:          store,
+		Index:          idx,
+		LLM:            provider,
+		Detector:       detector,
+		Advisory:       adv,
+		AutoCheckLocal: cfg.AutoCheckLocal,
+		Recheck:        audit.RecheckPolicyFor(cfg.RecheckEvery),
 		Emit: func(ev model.Event) {
 			srv.Hub().Broadcast(ev)
 		},
@@ -206,6 +208,8 @@ func run(socketPath, cfgPath, workspaceOverride string, exitWithParent bool) err
 	// NVD is off unless the configuration enables it (W15).
 	mgr.SetNVD(audit.NVDClientFor(cfg))
 	srv.SetManager(mgr)
+	// Off unless the operator set RecheckEvery; it stops with the process.
+	mgr.StartScheduledRechecks(context.Background())
 
 	// The chat's tools are scoped to one audit, so a chat engine is built
 	// per request.

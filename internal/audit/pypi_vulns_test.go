@@ -31,10 +31,10 @@ func TestPyPIAndOSVRecordsMergeByAlias(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"info": map[string]any{"name": "flask", "version": "2.0.0"},
 			"vulnerabilities": []map[string]any{{
-				"id":      "PYSEC-2023-62",
-				"aliases": []string{"CVE-2023-30861"},
-				"summary": "session cookie disclosure",
-				"link":    "https://osv.dev/vulnerability/PYSEC-2023-62",
+				"id":       "PYSEC-2023-62",
+				"aliases":  []string{"CVE-2023-30861"},
+				"summary":  "session cookie disclosure",
+				"link":     "https://osv.dev/vulnerability/PYSEC-2023-62",
 				"fixed_in": []string{"2.2.5"},
 			}},
 		})
