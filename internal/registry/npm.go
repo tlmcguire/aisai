@@ -151,7 +151,7 @@ func (n *npmRegistry) Download(ctx context.Context, name, version, destDir strin
 			got = base64.StdEncoding.EncodeToString(h.Sum(nil))
 		}
 		if got != want {
-			return "", "", fmt.Errorf("npm: %s@%s failed its integrity check", name, version)
+			return "", "", fmt.Errorf("npm: %s@%s failed its integrity check: %w", name, version, ErrChecksum)
 		}
 	}
 	return target, version, nil

@@ -85,12 +85,17 @@ func PackageURL(name, version string) PURL {
 
 // PackageURLFor builds a PURL for a package of any ecosystem
 // (pkg:<ecosystem>/<name>@<version>). The name is lower-cased, which is how
-// PyPI and crates.io treat names; npm names are lower-case by rule.
+// PyPI and crates.io treat names; npm names are lower-case by rule. Go module
+// paths are case-sensitive (github.com/Azure/x is not github.com/azure/x), so
+// a golang PURL keeps the case of the module path.
 func PackageURLFor(ecosystem, name, version string) PURL {
 	if ecosystem == "" {
 		ecosystem = "pypi"
 	}
-	s := "pkg:" + ecosystem + "/" + strings.ToLower(name)
+	if ecosystem != "golang" {
+		name = strings.ToLower(name)
+	}
+	s := "pkg:" + ecosystem + "/" + name
 	if version != "" {
 		s += "@" + version
 	}

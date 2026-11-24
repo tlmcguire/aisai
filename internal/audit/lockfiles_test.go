@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/tlmcguire/aisai/internal/model"
+	"github.com/tlmcguire/aisai/internal/registry"
 )
 
 func lockNames(ps []lockPkg) []string {
@@ -188,7 +189,7 @@ func TestLockedGraphConnectsTheTree(t *testing.T) {
 		{Ecosystem: "cargo", Name: "a", Version: "1", Direct: true, Deps: []string{lockKey("cargo", "b", "1")}},
 		{Ecosystem: "cargo", Name: "b", Version: "1", Deps: []string{lockKey("cargo", "c", "1")}},
 		{Ecosystem: "cargo", Name: "c", Version: "1"},
-		{Ecosystem: "go", Name: "orphan", Version: "v1"}, // nothing needs it: the project does
+		{Ecosystem: registry.Go, Name: "orphan", Version: "v1"}, // nothing needs it: the project does
 	}
 	pkgs, edges, ok := lockedGraph(root, locked, "Cargo.lock", "Cargo.toml")
 	if !ok || len(pkgs) != 5 {
@@ -203,7 +204,7 @@ func TestLockedGraphConnectsTheTree(t *testing.T) {
 	if strings.Join(chain, ">") != "a>b>c" {
 		t.Errorf("chain to c = %v", chain)
 	}
-	orphan := model.PackageURLFor("go", "orphan", "v1")
+	orphan := model.PackageURLFor(registry.Go, "orphan", "v1")
 	if got := chainTo(edges, names, root.PURL, orphan); strings.Join(got, ">") != "orphan" {
 		t.Errorf("chain to orphan = %v", got)
 	}
@@ -274,7 +275,7 @@ func TestLookupable(t *testing.T) {
 		want bool
 	}{
 		{model.Package{Ecosystem: "cargo", Version: "1.2.3", Source: "registry"}, true},
-		{model.Package{Ecosystem: "go", Version: "v1.2.3", Source: "registry"}, true},
+		{model.Package{Ecosystem: registry.Go, Version: "v1.2.3", Source: "registry"}, true},
 		{model.Package{Ecosystem: "cargo", Version: "0.1.0", Source: "git"}, false},
 		{model.Package{Ecosystem: "npm", Version: "^4.0.0", Source: "registry"}, false},
 		{model.Package{Ecosystem: "pypi", Version: ">=2", Source: "registry"}, false},

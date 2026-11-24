@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/tlmcguire/aisai/internal/model"
+	"github.com/tlmcguire/aisai/internal/registry"
 )
 
 // This file reads lockfiles: the exact, fully resolved dependency tree a
@@ -572,7 +573,7 @@ func parseGoModLock(text string) []lockPkg {
 			continue
 		}
 		if m := goModLine.FindStringSubmatch(line); m != nil {
-			out = append(out, lockPkg{Ecosystem: "go", Name: m[1], Version: m[2], Source: "registry", Direct: m[3] == ""})
+			out = append(out, lockPkg{Ecosystem: registry.Go, Name: m[1], Version: m[2], Source: "registry", Direct: m[3] == ""})
 		}
 	}
 	return out
