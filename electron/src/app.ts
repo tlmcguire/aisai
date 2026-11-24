@@ -40,8 +40,11 @@ import type {
   UnloadResponse,
 } from './api/types';
 import { t } from './lib/i18n';
+import { parseDiagnosticsOutput } from './lib/problemMatcher';
 import { useAuditStore } from './state/audit';
 import { useChatStore } from './state/chat';
+import { usePrefsStore } from './state/prefs';
+import { useProblemsStore, type CheckCommand, type CheckRunReport, type RuntimeLogEntry } from './state/problems';
 import { terminalBus, useTerminalStore } from './state/terminal';
 import { useDebugStore, type DebugFrame, type DebugVariable } from './state/debug';
 import { useAdvisoryStore } from './state/advisories';
@@ -108,6 +111,7 @@ export class AppController {
   async selectAudit(id: string): Promise<void> {
     this.auditId = id;
     useAdvisoryStore.getState().reset();
+    useProblemsStore.getState().reset();
     useChatStore.getState().setAudit(id);
     const auditStore = useAuditStore.getState();
     try {
@@ -116,7 +120,16 @@ export class AppController {
     } catch (err) {
       auditStore.setError(messageOf(err));
     }
-    await Promise.all([this.loadGraph(), this.loadFiles(), this.loadFindings(), this.loadAdvisories()]);
+    await Promise.all([this.loadGraph(), this.loadFiles(), this.loadFindings(), this.loadAdvisories(), this.loadChecks()]);
+    const cur = useAuditStore.getState().current;
+    if (
+      cur?.source === 'local' &&
+      cur.status === 'ready' &&
+      usePrefsStore.getState().autoCheckLocalDeps &&
+      useAdvisoryStore.getState().status === 'unknown'
+    ) {
+      void this.checkDependencies();
+    }
   }
 
   async loadGraph(): Promise<void> {
@@ -642,6 +655,51 @@ export class AppController {
     return Boolean(audit && audit.source === 'local' && audit.status === 'ready' && !audit.sourcesDeleted);
   }
 
+  /** Whether pre-prod checks may run: strictly local project folders only. */
+  canRunChecks(): boolean {
+    return this.canDebug();
+  }
+
+  /** Loads auto-detected pre-prod checks and the latest persisted report for a local audit. */
+  async loadChecks(): Promise<void> {
+    if (!this.auditId || !this.canRunChecks()) return;
+    try {
+      const res = await this.client.request<{
+        commands?: CheckCommand[];
+        report?: CheckRunReport | null;
+        runtimeLog?: RuntimeLogEntry[];
+      }>('GET', `/api/audits/${this.auditId}/checks`);
+      useProblemsStore.getState().setCheckState(res.commands ?? [], res.report ?? null, res.runtimeLog ?? []);
+    } catch {
+      /* older backend or non-local audit */
+    }
+  }
+
+  /** Runs pre-prod checks (compile + typecheck + lint + test) on a local folder. */
+  async runPreProdCheck(): Promise<void> {
+    if (!this.auditId) return;
+    const store = useProblemsStore.getState();
+    if (!this.canRunChecks()) {
+      store.setCheckError(t('problems.localOnlyTitle'));
+      return;
+    }
+    store.setChecking(true);
+    store.setCheckError(null);
+    useUiStore.getState().setBottomView('problems');
+    useUiStore.getState().setTerminalOpen(true);
+    try {
+      const res = await this.client.request<{
+        report: CheckRunReport;
+        runtimeLog?: RuntimeLogEntry[];
+      }>('POST', `/api/audits/${this.auditId}/checks/run`, {});
+      store.setCheckState(store.detectedCommands, res.report, res.runtimeLog ?? store.runtimeLog);
+    } catch (err) {
+      store.setCheckError(messageOf(err));
+    } finally {
+      store.setChecking(false);
+    }
+  }
+
   /** Runs a Python file of the local project under the debugger. */
   async startDebug(program: string, stopOnEntry = false, breakpoints?: Record<string, number[]>): Promise<void> {
     if (!this.auditId) return;
@@ -779,7 +837,10 @@ export class AppController {
     }
     if (type === 'debug.output') {
       const stream = data.stream === 'stderr' ? 'stderr' : 'stdout';
-      debug.print({ kind: stream, text: String(data.text ?? '') });
+      const text = String(data.text ?? '');
+      debug.print({ kind: stream, text });
+      const parsed = parseDiagnosticsOutput(text, 'debug');
+      if (parsed.length) useProblemsStore.getState().addRuntimeProblems(parsed);
       return;
     }
     if (type === 'debug.exit') {
@@ -787,6 +848,15 @@ export class AppController {
       const code = typeof data.code === 'number' ? data.code : 0;
       debug.exited(code);
       useDebugStore.getState().print({ kind: 'info', text: t('app.programExited', { code }) });
+      const pStore = useProblemsStore.getState();
+      pStore.recordRuntimeLog({
+        timestamp: new Date().toISOString(),
+        command: debug.program ?? 'debug',
+        kind: 'debug',
+        exitCode: code,
+        errorCount: pStore.runtimeProblems.filter((p) => p.severity === 'error').length,
+        warningCount: pStore.runtimeProblems.filter((p) => p.severity === 'warning').length,
+      });
       return;
     }
     switch (data.event) {
@@ -808,10 +878,28 @@ export class AppController {
           globals: data.globals as DebugVariable[] | undefined,
         });
         if (data.reason === 'exception' && data.description) {
+          const desc = String(data.description);
           useDebugStore.getState().print({
             kind: 'error',
-            text: t('app.stoppedOnException', { description: String(data.description) }),
+            text: t('app.stoppedOnException', { description: desc }),
           });
+          const ownFrame = frames.find((f) => !f.external) ?? frames[0];
+          useProblemsStore.getState().setActiveException({
+            message: desc,
+            file: ownFrame?.file,
+            line: ownFrame?.line,
+          });
+          if (ownFrame) {
+            useProblemsStore.getState().addRuntimeProblems([{
+              id: `exc-${ownFrame.file}-${ownFrame.line}`,
+              file: ownFrame.file,
+              line: ownFrame.line,
+              severity: 'error',
+              source: 'debug',
+              message: desc,
+              origin: 'debug',
+            }]);
+          }
         }
         // The first frame in the project's own code is the one to show.
         const shown = frames.findIndex((f) => !f.external);

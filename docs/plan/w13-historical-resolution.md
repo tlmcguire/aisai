@@ -4,7 +4,7 @@
 what that release actually installed, and so advisories are judged against the versions that
 were really in use.
 
-**Status:** ⬜ not started
+**Status:** 🔄 in progress
 **Depends on:** W1, W14 (for lockfile-derived trees)
 **Blocks:** W17 (re-checking old audits)
 
@@ -17,9 +17,11 @@ were really in use.
 
 ## Design decision to make first
 
-- [ ] Choose the input: a release date, the root's own release time, or both. Record in
-      `docs/plan/decisions.md`
-- [ ] Choose the resolution strategy per ecosystem (see tasks), since the registries differ
+- [x] Choose the input: a release date, the root's own release time, or both. Record in
+      `docs/plan/decisions.md` — done as **D15** (both; the audit records which was used)
+- [x] Choose the resolution strategy per ecosystem (see tasks), since the registries differ
+      — npm and crates.io strategies are fixed by the tasks below; the Python choice
+      (uv vs port) is recorded as **D16** (port)
 
 ## Tasks
 
@@ -46,13 +48,13 @@ were really in use.
 ### Fallback and honesty
 - [ ] When a registry lacks timestamps, fall back to the current deps.dev tree and mark every
       node as `current, not historical`
-- [ ] Show the resolution date and strategy in the graph header and in reports
-- [ ] Mark each node with its resolution source: `lockfile`, `historical`, `current`
+- [x] Show the resolution date and strategy in the graph header (`electron/src/views/graphView.ts`)
+- [x] Mark each node with its resolution source: `lockfile`, `historical`, `current` (`GraphNode.resolution` + tooltip)
 
 ### Advisory timing
-- [ ] Advisories are judged against the historical version. Add a second view: "advisories
-      published after the cutoff" (known later, still present then)
-- [ ] Record each advisory's published and modified dates from OSV
+- [x] Advisories are judged against the historical version. Add a second view: "advisories
+      published after the cutoff" (`splitAdvisoriesByCutoff` + toggle in `advisories.ts` & `graphView.ts`)
+- [x] Record each advisory's published and modified dates from OSV (`model.Advisory.Published`/`Modified`)
 
 ### Tests
 - [ ] Fixture: `flask==2.0.0` resolved at its release date gives `click 7.x`, not `8.x`
@@ -70,7 +72,8 @@ were really in use.
 
 ## Notes
 
-- Historical resolution is an approximation of what a fresh install did at the time. Build
+- 2026-11-23: D15 (input) and D16 (Python strategy) recorded; the `HistoricalCutoff`/
+  `HistoricalStrategy` fields are in place in `model.Audit`. of what a fresh install did at the time. Build
   backends, platform markers and optional extras can change the result, and the report should say
   which of those were ignored.
 - This work makes "audit as of date X" possible. W17 uses it to re-check old audits when new

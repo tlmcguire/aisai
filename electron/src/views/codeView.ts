@@ -13,7 +13,8 @@ import type { AppController } from '../app';
 import type { CodeSelection, Finding } from '../api/types';
 import { h } from '../lib/dom';
 import { t, tn } from '../lib/i18n';
-import { fileSymbol, isScanned } from '../lib/langicons';
+import { fileSymbol, isScanned, languageForFile } from '../lib/langicons';
+import { highlightCode } from '../lib/highlight';
 import { useAuditStore } from '../state/audit';
 import { useFindingsStore } from '../state/findings';
 import { brandMark } from '../lib/logo';
@@ -220,6 +221,22 @@ export function createCodeView(controller: AppController, container: HTMLElement
       }
     };
     editPanel.hidden = false;
+    // The proposal's diff lines are drawn by the shared highlighter, with
+    // the language of the file behind them, so the preview reads in the
+    // same colours as the code view. The lines are plain text until the
+    // grammar loads; the spans then replace them.
+    const openPath = useWorkspaceStore.getState().file?.path ?? '';
+    const previewLang = openPath ? languageForFile(openPath, '') : undefined;
+    const previewLine = (text: string): HTMLElement => {
+      const codeEl = h('code');
+      codeEl.textContent = text || ' ';
+      if (previewLang && text) {
+        void highlightCode(text, previewLang, openPath).then((lines) => {
+          codeEl.innerHTML = lines.join('');
+        });
+      }
+      return codeEl;
+    };
     editPanel.replaceChildren(
       h('div', { class: 'edit-panel-head' },
         h('strong', { text: t('code.proposedChange') }),
@@ -233,7 +250,7 @@ export function createCodeView(controller: AppController, container: HTMLElement
           h('div', { class: `inline-diff-line is-${line.kind}` },
             h('span', { class: 'inline-diff-mark', 'aria-hidden': 'true', text: line.kind === 'add' ? '+' : line.kind === 'remove' ? '−' : ' ' }),
             h('span', { class: 'sr-only', text: line.kind === 'add' ? t('code.lineAdded') : line.kind === 'remove' ? t('code.lineRemoved') : null }),
-            h('code', { text: line.text || ' ' }),
+            previewLine(line.text),
           ),
         ),
       ),
@@ -487,7 +504,7 @@ export function createCodeView(controller: AppController, container: HTMLElement
 
   /* ---------------- header ---------------- */
 
-  let headerFile: { path: string; language: string; findings: number } | null = null;
+  let headerFile: { path: string; language: string; findings: number; firstLine: string } | null = null;
 
   const refreshHeader = (): void => {
     if (!headerFile) return;
@@ -496,12 +513,16 @@ export function createCodeView(controller: AppController, container: HTMLElement
     const saveButton = h('button', { class: 'primary tiny', type: 'button', title: t('code.saveHint') }, t('code.save'));
     const discardButton = h('button', { class: 'tiny', type: 'button', title: t('code.discardChangesHint') }, t('code.discard'));
     saveButton.addEventListener('click', () => void save());
-    discardButton.addEventListener('click', discard);
+    discardButton.addEventListener('click', () => discard());
     const symbol = headerFile.path ? fileSymbol(headerFile.path, isScanned(headerFile.path)) : null;
+    // The badge reads from the same languageForFile, with the same inputs
+    // (path, first line, the scanner's language) the editor uses, so it
+    // cannot disagree with the highlighting.
+    const badgeLang = languageForFile(headerFile.path, headerFile.firstLine, headerFile.language) ?? '';
     header.replaceChildren(
       ...(symbol ? [symbol] : []),
       h('span', { text: headerFile.path }),
-      h('span', { class: 'badge neutral', text: headerFile.language || t('code.plainText') }),
+      h('span', { class: 'badge neutral', text: badgeLang || t('code.plainText') }),
       h('span', {
         class: `badge ${headerFile.findings ? 'bad' : 'ok'}`,
         text: headerFile.findings ? tn('code.findings', headerFile.findings) : t('code.noFindings'),
@@ -683,7 +704,8 @@ export function createCodeView(controller: AppController, container: HTMLElement
     const headerKey = `${file.path}|${findings.length}`;
     if (headerKey !== shownHeader) {
       shownHeader = headerKey;
-      headerFile = { path: file.path, language: file.language, findings: findings.length };
+      const firstLine = file.lines[0] ?? '';
+      headerFile = { path: file.path, language: file.language, findings: findings.length, firstLine };
       refreshHeader();
     }
     loadFile(file);

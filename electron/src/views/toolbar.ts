@@ -16,6 +16,7 @@ import { joinMessages, t, tn } from '../lib/i18n';
 import { brandMark } from '../lib/logo';
 import { isMac } from '../lib/shortcuts';
 import { useAuditStore } from '../state/audit';
+import { selectProblemCounts, useProblemsStore } from '../state/problems';
 import { useUiStore } from '../state/ui';
 import { createPackagePicker } from './packagePicker';
 import { providerLabel } from './settingsDialog';
@@ -73,6 +74,19 @@ export function createToolbar(controller: AppController, container: HTMLElement)
   const llmButton = button(t('toolbar.llmScan'));
   llmButton.title = t('toolbar.llmScanTitle');
   llmButton.dataset.tour = 'llm-scan';
+  const preProdButton = button(t('toolbar.preProdCheck'));
+  preProdButton.title = t('toolbar.preProdCheckTitle');
+  preProdButton.dataset.tour = 'preprod-check';
+
+  const problemsBadgeBtn = h(
+    'button',
+    { class: 'badge problems-status-badge', type: 'button', hidden: true, title: t('toolbar.problemsStatusTitle') },
+  );
+  problemsBadgeBtn.addEventListener('click', () => {
+    const ui = useUiStore.getState();
+    ui.setBottomView('problems');
+    ui.setTerminalOpen(true);
+  });
 
   const providerChip = h('span', { class: 'provider-chips' }, h('span', { class: 'badge neutral', text: t('toolbar.checkingProvider') }));
   const mockBadge = h('span', { class: 'badge mock', text: t('toolbar.mockData'), hidden: true });
@@ -144,6 +158,10 @@ export function createToolbar(controller: AppController, container: HTMLElement)
     void controller.runScan('llm');
   });
 
+  preProdButton.addEventListener('click', () => {
+    void controller.runPreProdCheck();
+  });
+
   folderButton.addEventListener('click', () => {
     void controller.chooseFolder();
   });
@@ -191,8 +209,8 @@ export function createToolbar(controller: AppController, container: HTMLElement)
   // narrow, and the status and settings buttons, which always stay in view at
   // the right edge.
   container.append(
-    h('div', { class: 'toolbar-main' }, brand, picker.element, scanButton, folderButton, staticButton, llmButton, projectChip),
-    h('div', { class: 'toolbar-end' }, updateButton, mockBadge, providerChip, terminalButton, settingsButton),
+    h('div', { class: 'toolbar-main' }, brand, picker.element, scanButton, folderButton, staticButton, llmButton, preProdButton, projectChip),
+    h('div', { class: 'toolbar-end' }, problemsBadgeBtn, updateButton, mockBadge, providerChip, terminalButton, settingsButton),
   );
 
   const refreshProviders = async (): Promise<void> => {
@@ -255,7 +273,26 @@ export function createToolbar(controller: AppController, container: HTMLElement)
     const why = ready ? '' : t('toolbar.pullFirst');
     staticButton.title = why || t('toolbar.staticScanTitle');
     llmButton.title = why || t('toolbar.llmScanTitle');
+    const localReady = controller.canRunChecks();
+    const checking = useProblemsStore.getState().checking;
+    setBusy(preProdButton, checking);
+    preProdButton.disabled = !localReady || checking;
+    preProdButton.title = localReady ? t('toolbar.preProdCheckTitle') : t('problems.localOnlyTitle');
   });
+
+  const syncProblemsStatus = (): void => {
+    const pState = useProblemsStore.getState();
+    const counts = selectProblemCounts(pState);
+    const localReady = controller.canRunChecks();
+    setBusy(preProdButton, pState.checking);
+    preProdButton.disabled = !localReady || pState.checking;
+    problemsBadgeBtn.hidden = counts.total === 0;
+    problemsBadgeBtn.textContent = `${counts.errors}E / ${counts.warnings}W`;
+    problemsBadgeBtn.classList.toggle('is-bad', counts.errors > 0);
+    problemsBadgeBtn.classList.toggle('is-warn', counts.errors === 0 && counts.warnings > 0);
+  };
+  const unsubscribeProblems = useProblemsStore.subscribe(syncProblemsStatus);
+  syncProblemsStatus();
 
   showProject(useAuditStore.getState().current);
 
@@ -283,6 +320,7 @@ export function createToolbar(controller: AppController, container: HTMLElement)
     refreshProviders,
     dispose: () => {
       unsubscribeAudit();
+      unsubscribeProblems();
       unsubscribeUi();
       unsubscribeBackend();
       unsubscribeUpdate();

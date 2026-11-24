@@ -8,7 +8,7 @@
 
 import { describe, expect, it } from 'vitest';
 
-import { fileSymbol, isScanned, languageOf } from '../src/lib/langicons';
+import { fileSymbol, isScanned, isSmallGrammarLanguage, languageForFile, languageOf, toHighlightLanguage } from '../src/lib/langicons';
 
 describe('the language of a file', () => {
   it('is known by the extension', () => {
@@ -27,6 +27,83 @@ describe('the language of a file', () => {
 
   it('is unknown for a file AISAI has never heard of', () => {
     expect(languageOf('mystery.qqq')).toBeUndefined();
+  });
+
+  it('is known for the files that carry no extension', () => {
+    expect(languageForFile('Dockerfile', '')).toBe('docker');
+    expect(languageForFile('Containerfile', '')).toBe('docker');
+    expect(languageForFile('Makefile', '')).toBe('make');
+    expect(languageForFile('Gnumakefile', '')).toBe('make');
+    expect(languageForFile('Pipfile', '')).toBe('python');
+    expect(languageForFile('Cargo.lock', '')).toBe('toml');
+    expect(languageForFile('requirements.txt', '')).toBe('requirements');
+    expect(languageForFile('requirements-dev.txt', '')).toBe('requirements');
+    expect(languageForFile('.env', '')).toBe('env');
+    expect(languageForFile('.env.local', '')).toBe('env');
+    expect(languageForFile('go.mod', '')).toBe('go');
+  });
+
+  it('is known from the shebang of a script without an extension', () => {
+    expect(languageForFile('run', '#!/usr/bin/env python')).toBe('python');
+    expect(languageForFile('run', '#!/usr/bin/env python3')).toBe('python');
+    expect(languageForFile('run', '#!/bin/sh')).toBe('shell');
+    expect(languageForFile('run', '#!/usr/bin/env bash')).toBe('shell');
+    expect(languageForFile('run', '#!/usr/bin/env ruby')).toBe('ruby');
+    expect(languageForFile('run', 'x = 1')).toBeUndefined();
+  });
+
+  it('follows the scanner when it parsed the file', () => {
+    expect(languageForFile('run', 'x = 1', 'python')).toBe('python');
+  });
+
+  it('maps the icon name to the grammar the highlighter uses', () => {
+    expect(toHighlightLanguage('docker')).toBe('dockerfile');
+    expect(toHighlightLanguage('make')).toBe('makefile');
+    expect(toHighlightLanguage('shell')).toBe('bash');
+    expect(toHighlightLanguage('env')).toBe('env');
+    expect(toHighlightLanguage('requirements')).toBe('requirements');
+    expect(toHighlightLanguage('npm')).toBe('json');
+    expect(toHighlightLanguage('pnpm')).toBe('yaml');
+    expect(toHighlightLanguage('tsconfig')).toBe('json');
+    expect(toHighlightLanguage('gradle')).toBe('java');
+    expect(toHighlightLanguage('python')).toBe('python');
+    expect(toHighlightLanguage('html')).toBe('xml');
+    expect(toHighlightLanguage('lock')).toBeUndefined();
+    expect(toHighlightLanguage('image')).toBeUndefined();
+    expect(toHighlightLanguage(undefined)).toBeUndefined();
+  });
+
+  it('maps the short names a chat fence may carry to the app language', () => {
+    expect(toHighlightLanguage('py')).toBe('python');
+    expect(toHighlightLanguage('python3')).toBe('python');
+    expect(toHighlightLanguage('js')).toBe('javascript');
+    expect(toHighlightLanguage('jsx')).toBe('javascript');
+    expect(toHighlightLanguage('ts')).toBe('typescript');
+    expect(toHighlightLanguage('tsx')).toBe('typescript');
+    expect(toHighlightLanguage('sh')).toBe('bash');
+    expect(toHighlightLanguage('zsh')).toBe('bash');
+    expect(toHighlightLanguage('yml')).toBe('yaml');
+    expect(toHighlightLanguage('md')).toBe('markdown');
+    expect(toHighlightLanguage('c#')).toBe('csharp');
+  });
+
+  it('tells the small grammars from the published ones', () => {
+    expect(isSmallGrammarLanguage('dockerfile')).toBe(true);
+    expect(isSmallGrammarLanguage('makefile')).toBe(true);
+    expect(isSmallGrammarLanguage('env')).toBe(true);
+    expect(isSmallGrammarLanguage('requirements')).toBe(true);
+    expect(isSmallGrammarLanguage('csharp')).toBe(true);
+    expect(isSmallGrammarLanguage('ruby')).toBe(true);
+    expect(isSmallGrammarLanguage('scala')).toBe(true);
+    expect(isSmallGrammarLanguage('bash')).toBe(true);
+    expect(isSmallGrammarLanguage('toml')).toBe(true);
+    expect(isSmallGrammarLanguage('go', 'go.mod')).toBe(true);
+    expect(isSmallGrammarLanguage('go', 'go.sum')).toBe(true);
+    expect(isSmallGrammarLanguage('go', 'main.go')).toBe(false);
+    expect(isSmallGrammarLanguage('go')).toBe(false);
+    expect(isSmallGrammarLanguage('python')).toBe(false);
+    expect(isSmallGrammarLanguage('json')).toBe(false);
+    expect(isSmallGrammarLanguage(undefined)).toBe(false);
   });
 
   it('is known for the languages AISAI scans', () => {

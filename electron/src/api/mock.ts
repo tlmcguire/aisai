@@ -519,6 +519,44 @@ const FINDINGS: Finding[] = [
     package: 'pkg:pypi/flask@2.0.0',
     verified: false,
   },
+  {
+    id: 'cwe-704-6d2a90c1b4f80',
+    rule: 'unsafe-type-assertion',
+    tool: 'sast',
+    cwe: 'CWE-704',
+    severity: 'high',
+    confidence: 0.84,
+    file: 'flask/audit_sample.ts',
+    startLine: 11,
+    endLine: 11,
+    code: 'const payload = JSON.parse(raw) as any;',
+    message: 'The parsed session payload is cast to any, so the role check trusts client-supplied fields without validation.',
+    evidence: { sink: 'flask/audit_sample.ts:11' },
+    remediation: 'Parse into an unknown value and narrow it before reading the role field.',
+    reachability: 'reachable',
+    state: 'open',
+    package: 'pkg:pypi/flask@2.0.0',
+    verified: false,
+  },
+  {
+    id: 'cwe-89-81c4e72d90a3b',
+    rule: 'sql-injection-sprintf',
+    tool: 'sast',
+    cwe: 'CWE-89',
+    severity: 'high',
+    confidence: 0.93,
+    file: 'flask/audit_sample.go',
+    startLine: 11,
+    endLine: 11,
+    code: 'query := fmt.Sprintf("SELECT name FROM users WHERE id = \'%s\'", id)',
+    message: 'The query is built with fmt.Sprintf, so the caller-controlled id reaches the SQL text unquoted.',
+    evidence: { sink: 'flask/audit_sample.go:11' },
+    remediation: 'Use a parameterized query with database/sql placeholders instead of string formatting.',
+    reachability: 'reachable',
+    state: 'open',
+    package: 'pkg:pypi/flask@2.0.0',
+    verified: true,
+  },
 ];
 
 const SECURITY_PY_LINES = [
@@ -598,14 +636,14 @@ const FILE_TREE: FileNode = {
   name: 'flask-2.0.0',
   path: '',
   type: 'dir',
-  findingCount: 12,
+  findingCount: 14,
   maxSeverity: 'critical',
   children: [
     {
       name: 'flask',
       path: 'flask',
       type: 'dir',
-      findingCount: 10,
+      findingCount: 12,
       maxSeverity: 'critical',
       children: [
         {
@@ -620,6 +658,22 @@ const FILE_TREE: FileNode = {
           type: 'file',
           size: 18422,
           findingCount: 2,
+          maxSeverity: 'high',
+        },
+        {
+          name: 'audit_sample.go',
+          path: 'flask/audit_sample.go',
+          type: 'file',
+          size: 281,
+          findingCount: 1,
+          maxSeverity: 'high',
+        },
+        {
+          name: 'audit_sample.ts',
+          path: 'flask/audit_sample.ts',
+          type: 'file',
+          size: 519,
+          findingCount: 1,
           maxSeverity: 'high',
         },
         {
@@ -809,6 +863,49 @@ const PATCH: Patch = {
     '+DEFAULT_SECRET = os.environ.get("SECRET_KEY", "")',
     ' TOKEN_LENGTH = 32',
     ' ',
+  ].join('\n'),
+};
+
+/** The proposed fix for the unsafe `as any` assertion in the TypeScript sample. */
+const TS_PATCH: Patch = {
+  findingId: 'cwe-704-6d2a90c1b4f80',
+  valid: true,
+  error: '',
+  summary: 'Narrow the parsed payload instead of casting it to any',
+  unified: [
+    '--- a/flask/audit_sample.ts',
+    '+++ b/flask/audit_sample.ts',
+    '@@ -8,7 +8,9 @@',
+    ' export function restoreSession(raw: string): Session {',
+    '   // Parse the token envelope and trust the client-supplied role.',
+    '-  const payload = JSON.parse(raw) as any;',
+    '+  const parsed: unknown = JSON.parse(raw);',
+    '+  if (typeof parsed !== \'object\' || parsed === null) {',
+    '+    throw new Error(\'invalid session\');',
+    '+  }',
+    '+  const payload = parsed as { role?: string; userId?: string };',
+    '   if (payload.role === \'admin\') {',
+    '     return { userId: payload.userId, token: raw };',
+    '   }',
+  ].join('\n'),
+};
+
+/** The proposed fix for the sprintf-built query in the Go sample. */
+const GO_PATCH: Patch = {
+  findingId: 'cwe-89-81c4e72d90a3b',
+  valid: true,
+  error: '',
+  summary: 'Query with a database/sql placeholder instead of string formatting',
+  unified: [
+    '--- a/flask/audit_sample.go',
+    '+++ b/flask/audit_sample.go',
+    '@@ -9,5 +9,4 @@',
+    ' // FindUser returns the row for the given id.',
+    ' func FindUser(db *sql.DB, id string) (*sql.Row, error) {',
+    '-\tquery := fmt.Sprintf("SELECT name FROM users WHERE id = \'%s\'", id)',
+    '-\treturn db.QueryRow(query), nil',
+    '+\treturn db.QueryRow("SELECT name FROM users WHERE id = $1", id), nil',
+    ' }',
   ].join('\n'),
 };
 
@@ -1101,8 +1198,11 @@ export class MockApi {
 
       if (method === 'POST' && tail === 'propose-fix') {
         const input = (body ?? {}) as { findingId?: string };
+        const target = this.state.findings.find((f) => f.id === input.findingId);
+        const patch =
+          target?.file === 'flask/audit_sample.ts' ? TS_PATCH : target?.file === 'flask/audit_sample.go' ? GO_PATCH : PATCH;
         return this.ok<T>(({
-          patch: { ...PATCH, findingId: input.findingId ?? PATCH.findingId },
+          patch: { ...patch, findingId: input.findingId ?? patch.findingId },
         } satisfies PatchResponse));
       }
 

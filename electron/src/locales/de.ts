@@ -840,6 +840,8 @@ export const de: Catalog = {
   'settings.serverType': 'Servertyp',
   'settings.showMinimap': 'Minimap anzeigen',
   'settings.showMinimapHint': 'Eine durchsichtige Kontur der ganzen Datei am rechten Rand des Editors; Funde erscheinen in ihrer Farbe. Klicke oder ziehe sie, um zu scrollen.',
+  'settings.autoClosePairs': 'Klammern und Anführungszeichen automatisch schließen',
+  'settings.autoClosePairsHint': 'Fügt beim Tippen von (), [], {}, "", \'\' oder `` das passende Gegenstück ein.',
   'settings.showPane': '{name} anzeigen',
   'settings.sourceFolder': 'Ordner',
   'settings.sourcesConfirmDelete': 'Löschen bestätigen',

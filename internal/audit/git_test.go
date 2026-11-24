@@ -58,3 +58,79 @@ func TestGitAuditClonesParsesAndStaysInert(t *testing.T) {
 		t.Error("a repository hook ran")
 	}
 }
+
+func TestGitAuditEnumeratesDependenciesLikeLocal(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git is not installed")
+	}
+	src := t.TempDir()
+	git := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", src, "-c", "user.name=t", "-c", "user.email=t@t"}, args...)...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	git("init", "-q")
+	writeFile(t, src, "app.py", "import django\n")
+	writeFile(t, src, "requirements.txt", "Django==4.2.11\nrequests==2.31.0\n")
+	writeFile(t, src, "frontend/package.json", `{"name":"ui","dependencies":{"lodash":"4.17.21"}}`)
+	writeFile(t, src, "frontend/package-lock.json", `{
+  "lockfileVersion": 3,
+  "packages": {
+    "": {"name": "ui", "dependencies": {"lodash": "4.17.21"}},
+    "node_modules/lodash": {"version": "4.17.21"}
+  }
+}`)
+	git("add", "-A")
+	git("commit", "-q", "-m", "init")
+
+	m := NewManager(Deps{Config: &config.Config{Workspace: t.TempDir()}, GitProtocols: "file"})
+
+	gitSnap, err := m.CreateRepo(context.Background(), gitsrc.Repo{CloneURL: "file://" + src, Owner: "o", Name: "defectdojo"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Run(context.Background(), gitSnap.ID); err != nil {
+		t.Fatalf("git run: %v", err)
+	}
+
+	localSnap, err := m.CreateLocal(context.Background(), src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Run(context.Background(), localSnap.ID); err != nil {
+		t.Fatalf("local run: %v", err)
+	}
+
+	gitPkgs, err := m.Packages(context.Background(), gitSnap.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	localPkgs, err := m.Packages(context.Background(), localSnap.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Exclude the root node (index 0) and compare the enumerated dependencies.
+	collectDeps := func(pkgs []model.Package) map[string]bool {
+		out := map[string]bool{}
+		for _, p := range pkgs[1:] {
+			out[string(p.PURL)] = true
+		}
+		return out
+	}
+	gotGit := collectDeps(gitPkgs)
+	gotLocal := collectDeps(localPkgs)
+	if len(gotGit) != 3 {
+		t.Fatalf("git deps = %v, want 3 (Django, requests, lodash)", gotGit)
+	}
+	if len(gotGit) != len(gotLocal) {
+		t.Fatalf("git deps (%v) != local deps (%v)", gotGit, gotLocal)
+	}
+	for purl := range gotLocal {
+		if !gotGit[purl] {
+			t.Errorf("git audit missing dependency %s found by local audit", purl)
+		}
+	}
+}

@@ -27,7 +27,7 @@ import {
   type VisNodeData,
 } from '../lib/vis';
 import { useAuditStore } from '../state/audit';
-import { packageLabel, sortAdvisories, useAdvisoryStore } from '../state/advisories';
+import { filterAdvisories, isMaliciousAdvisory, packageLabel, splitAdvisoriesByCutoff, useAdvisoryStore } from '../state/advisories';
 import { useUiStore } from '../state/ui';
 import { dependentsOf, findPath, matchPackage, useGraphStore } from '../state/graph';
 
@@ -72,6 +72,7 @@ function nodeTooltip(node: GraphNode): HTMLElement {
     h('strong', { text: node.name }),
     h('span', { class: 'graph-tip-version', text: node.version }),
     h('div', { class: 'graph-tip-meta', text: role }),
+    node.resolution ? h('div', { class: 'graph-tip-meta', text: t('graph.resolutionBadge', { source: node.resolution }) }) : null,
     h('div', { class: 'graph-tip-meta', text: counts }),
     node.transitiveVulns
       ? h('div', { class: 'graph-tip-meta graph-tip-warn', text: tn('graph.vulnerablePackages', node.transitiveVulns) })
@@ -360,6 +361,7 @@ export function createGraphView(_controller: AppController, container: HTMLEleme
   );
 
   const cycleBadge = h('span', { class: 'badge neutral', text: '' });
+  const resolutionBadge = h('span', { class: 'badge neutral', hidden: true, text: '' });
 
   const controls = h(
     'div',
@@ -388,6 +390,7 @@ export function createGraphView(_controller: AppController, container: HTMLEleme
     ),
     h('span', { class: 'legend-item' }, h('span', { class: 'legend-swatch is-clean' }), t('graph.legendNothingFound')),
     h('span', { class: 'legend-item muted', text: t('graph.legendSize') }),
+    resolutionBadge,
     cycleBadge,
   );
 
@@ -465,15 +468,64 @@ export function createGraphView(_controller: AppController, container: HTMLEleme
       return;
     }
     if (!vulnTouched) vulnBox.open = true;
+    const cutoffIso = audit?.historicalCutoff;
+    const afterCutoffCount = cutoffIso ? splitAdvisoriesByCutoff(adv.list, cutoffIso).afterCutoff.length : 0;
+    const visible = filterAdvisories(adv.list, {
+      showWithdrawn: adv.showWithdrawn,
+      onlyReachable: adv.onlyReachable,
+      afterCutoffOnly: adv.afterCutoffOnly,
+      cutoffIso,
+    });
+    const withdrawnCount = adv.list.filter((a) => a.withdrawn).length;
+    const reachToggle = h(
+      'button',
+      {
+        class: `tiny ghost${adv.onlyReachable ? ' is-active' : ''}`,
+        type: 'button',
+        'aria-pressed': String(adv.onlyReachable),
+        onclick: () => useAdvisoryStore.getState().setOnlyReachable(!adv.onlyReachable),
+      },
+      t('graph.onlyReachable'),
+    );
+    const afterCutoffToggle = afterCutoffCount
+      ? h(
+          'button',
+          {
+            class: `tiny ghost${adv.afterCutoffOnly ? ' is-active' : ''}`,
+            type: 'button',
+            'aria-pressed': String(adv.afterCutoffOnly),
+            onclick: () => useAdvisoryStore.getState().setAfterCutoffOnly(!adv.afterCutoffOnly),
+          },
+          t('graph.publishedAfterCutoff', { n: afterCutoffCount }),
+        )
+      : null;
+    const withdrawnToggle = withdrawnCount
+      ? h(
+          'button',
+          {
+            class: `tiny ghost${adv.showWithdrawn ? ' is-active' : ''}`,
+            type: 'button',
+            'aria-pressed': String(adv.showWithdrawn),
+            onclick: () => useAdvisoryStore.getState().setShowWithdrawn(!adv.showWithdrawn),
+          },
+          t('graph.showWithdrawn', { n: withdrawnCount }),
+        )
+      : null;
     vulnBody.replaceChildren(
+      h('div', { class: 'vuln-filters' }, reachToggle, afterCutoffToggle, withdrawnToggle),
       h('ul', { class: 'vuln-list' },
-        ...sortAdvisories(adv.list).map((a) => {
+        ...visible.map((a) => {
           const via = a.via ?? [];
           const transitive = via.length > 1;
           const target = nodes.find((n) => n.id === a.package);
-          return h('li', { class: 'vuln-item' },
+          const malicious = isMaliciousAdvisory(a);
+          return h('li', { class: `vuln-item${malicious ? ' is-malicious' : ''}${a.withdrawn ? ' is-withdrawn' : ''}` },
             h('div', { class: 'vuln-head' },
+              malicious ? h('span', { class: 'badge bad', text: t('graph.maliciousLabel') }) : null,
               h('span', { class: `badge ${severityClass(a.severity)}`, text: severityLabel(a.severity) }),
+              a.kev ? h('span', { class: 'badge bad', title: `CISA KEV (${a.kev.listedOn})`, text: 'KEV' }) : null,
+              a.epss ? h('span', { class: 'badge neutral', title: `EPSS ${(a.epss.score * 100).toFixed(1)}% (${a.epss.date})`, text: `EPSS ${Math.round(a.epss.score * 100)}%` }) : null,
+              a.reach ? h('span', { class: 'badge neutral', title: a.reach.reason ?? a.reach.level, text: a.reach.status }) : null,
               a.url && /^https?:\/\//.test(a.url)
                 ? h('button', { class: 'link-button vuln-id', type: 'button', title: t('graph.openAdvisory'), onclick: () => void window.aisai.openExternal(a.url as string) }, a.id)
                 : h('span', { class: 'vuln-id', text: a.id }),
@@ -486,6 +538,9 @@ export function createGraphView(_controller: AppController, container: HTMLEleme
               }, packageLabel(a.package)),
             ),
             a.summary ? h('div', { class: 'vuln-summary-text', text: a.summary }) : null,
+            a.reach?.callPath?.length
+              ? h('div', { class: 'vuln-fix muted', text: a.reach.callPath.join(' → ') })
+              : null,
             via.length
               ? h('div', { class: 'vuln-via' },
                   h('span', { class: 'muted' }, transitive ? t('graph.pulledInBy') : t('graph.directDependency'), transitive ? ' ' : null),
@@ -635,6 +690,19 @@ export function createGraphView(_controller: AppController, container: HTMLEleme
 
     applyFilters();
 
+    const curAudit = useAuditStore.getState().current;
+    if (curAudit?.historicalCutoff) {
+      resolutionBadge.hidden = false;
+      resolutionBadge.textContent = t('graph.resolutionHistorical', {
+        date: curAudit.historicalCutoff.slice(0, 10),
+        strategy: curAudit.historicalStrategy || 'historical',
+      });
+    } else if (curAudit?.resolutionSource) {
+      resolutionBadge.hidden = false;
+      resolutionBadge.textContent = t('graph.resolutionBadge', { source: curAudit.resolutionSource });
+    } else {
+      resolutionBadge.hidden = true;
+    }
     cycleBadge.textContent = state.cycleCount
       ? tn('graph.dependencyCycles', state.cycleCount)
       : t('graph.noDependencyCycles');

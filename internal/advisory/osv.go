@@ -95,6 +95,9 @@ type osvVuln struct {
 	Summary          string         `json:"summary"`
 	Details          string         `json:"details"`
 	Aliases          []string       `json:"aliases"`
+	Published        string         `json:"published"`
+	Modified         string         `json:"modified"`
+	Withdrawn        string         `json:"withdrawn"`
 	Severity         []osvSeverity  `json:"severity"`
 	DatabaseSpecific map[string]any `json:"database_specific"`
 	Affected         []osvAffected  `json:"affected"`
@@ -107,9 +110,10 @@ type osvSeverity struct {
 }
 
 type osvAffected struct {
-	Package  osvPackage `json:"package"`
-	Ranges   []osvRange `json:"ranges"`
-	Versions []string   `json:"versions"`
+	Package           osvPackage     `json:"package"`
+	Ranges            []osvRange     `json:"ranges"`
+	Versions          []string       `json:"versions"`
+	EcosystemSpecific map[string]any `json:"ecosystem_specific"`
 }
 
 type osvRange struct {
@@ -133,8 +137,53 @@ func (c *Client) Query(ctx context.Context, name, version string) ([]model.Advis
 	return c.QueryFor(ctx, "PyPI", name, version)
 }
 
+// QueryByName returns the advisories recorded against a package name,
+// without matching a version.
+//
+// It is for packages whose version is not an exact release — a git
+// checkout or a local path — which the OSV API can be asked about by name
+// only. The result is every advisory recorded against that package: none of
+// them is confirmed to cover the given version, so callers must not count
+// one as a version-confirmed advisory.
+func (c *Client) QueryByName(ctx context.Context, ecosystem, name string) ([]model.Advisory, error) {
+	if ecosystem == "" {
+		ecosystem = "PyPI"
+	}
+	if strings.TrimSpace(name) == "" {
+		return nil, fmt.Errorf("osv: package name is required")
+	}
+	if c.offline {
+		if !dirExists(c.opts.OfflineDBPath) {
+			return nil, fmt.Errorf(
+				"the offline advisory database %s does not exist: the client stays offline rather than querying the network",
+				c.opts.OfflineDBPath)
+		}
+		path := filepath.Join(c.opts.OfflineDBPath, ecosystem, strings.ReplaceAll(name, "/", "%2f")+".json")
+		data, err := os.ReadFile(path)
+		if err != nil {
+			if os.IsNotExist(err) {
+				return nil, nil
+			}
+			return nil, err
+		}
+		var out osvResponse
+		if err := json.Unmarshal(data, &out); err != nil {
+			return nil, fmt.Errorf("decode offline osv record: %w", err)
+		}
+		// Every advisory in the record applies to the package at some version,
+		// which is exactly what a name-only query can claim.
+		return convert(out.Vulns), nil
+	}
+	return c.queryOnline(ctx, ecosystem, name, "")
+}
+
 // QueryFor returns the advisories affecting one package version of an OSV
 // ecosystem ("PyPI", "npm", "crates.io").
+//
+// An empty version is an exact match by name: it returns no advisories, so
+// callers must not read "nothing" as "no known vulnerabilities". For a
+// package whose version is not exact (a git checkout, a local path), use
+// QueryByName instead.
 func (c *Client) QueryFor(ctx context.Context, ecosystem, name, version string) ([]model.Advisory, error) {
 	if ecosystem == "" {
 		ecosystem = "PyPI"
@@ -329,20 +378,31 @@ func versionParts(v string) []int {
 func convert(vulns []osvVuln) []model.Advisory {
 	out := make([]model.Advisory, 0, len(vulns))
 	for _, v := range vulns {
+		kind := "cve"
+		if strings.HasPrefix(v.ID, "MAL-") {
+			kind = "malicious"
+		}
 		a := model.Advisory{
-			ID:       v.ID,
-			Source:   "osv",
-			Summary:  firstNonEmpty(v.Summary, v.Details, v.ID),
-			Severity: severityOf(v),
-			URL:      referenceURL(v),
+			ID:        v.ID,
+			Source:    "osv",
+			Sources:   []string{"osv"},
+			Summary:   firstNonEmpty(v.Summary, v.Details, v.ID),
+			Severity:  severityOf(v),
+			URL:       referenceURL(v),
+			Published: v.Published,
+			Modified:  v.Modified,
+			Withdrawn: strings.TrimSpace(v.Withdrawn) != "",
+			Kind:      kind,
 		}
 		if len(v.Aliases) > 0 {
-			// Prefer a CVE alias as the identifier when there is one, since
-			// CVEs are what most other tools key on.
-			for _, al := range v.Aliases {
-				if strings.HasPrefix(al, "CVE-") {
-					a.ID = al
-					break
+			a.Aliases = append([]string(nil), v.Aliases...)
+			if kind != "malicious" {
+				for _, al := range v.Aliases {
+					if strings.HasPrefix(al, "CVE-") {
+						a.Aliases = append(a.Aliases, v.ID)
+						a.ID = al
+						break
+					}
 				}
 			}
 		}
@@ -350,9 +410,74 @@ func convert(vulns []osvVuln) []model.Advisory {
 			a.CWE = toStringSlice(ids)
 		}
 		a.FixedIn = fixedVersions(v)
+		if syms := extractSymbols(v); len(syms) > 0 {
+			a.Symbols = syms
+			a.SymbolSource = symbolSourceOf(v.ID)
+		}
 		out = append(out, a)
 	}
 	return out
+}
+
+// extractSymbols collects affected function, symbol, or module names from
+// OSV affected[].ecosystem_specific metadata.
+func extractSymbols(v osvVuln) []string {
+	seen := map[string]bool{}
+	var out []string
+	add := func(s string) {
+		s = strings.TrimSpace(s)
+		if s == "" || seen[s] {
+			return
+		}
+		seen[s] = true
+		out = append(out, s)
+	}
+	for _, aff := range v.Affected {
+		es := aff.EcosystemSpecific
+		if len(es) == 0 {
+			continue
+		}
+		if imps, ok := es["imports"].([]any); ok {
+			for _, raw := range imps {
+				m, ok := raw.(map[string]any)
+				if !ok {
+					continue
+				}
+				pkgPath, _ := m["path"].(string)
+				syms := toStringSlice(m["symbols"])
+				if len(syms) == 0 && pkgPath != "" {
+					add(pkgPath)
+					continue
+				}
+				for _, s := range syms {
+					if pkgPath != "" {
+						add(pkgPath + "." + s)
+					} else {
+						add(s)
+					}
+				}
+			}
+		}
+		for _, key := range []string{"symbols", "functions", "affected_functions", "modules"} {
+			if raw, ok := es[key]; ok {
+				for _, s := range toStringSlice(raw) {
+					add(s)
+				}
+			}
+		}
+	}
+	return out
+}
+
+func symbolSourceOf(id string) string {
+	switch {
+	case strings.HasPrefix(id, "GO-"):
+		return "go-vuln-db"
+	case strings.HasPrefix(id, "GHSA-"):
+		return "ghsa"
+	default:
+		return "osv"
+	}
 }
 
 // severityOf derives a normalized severity from an OSV record.

@@ -58,6 +58,8 @@ export function renderEditorAppearance(): HTMLElement {
     ),
     preview,
     toggle('pref-minimap', t('settings.showMinimap'), t('settings.showMinimapHint'), 'minimap'),
+    toggle('pref-auto-pairs', t('settings.autoClosePairs'), t('settings.autoClosePairsHint'), 'autoClosePairs'),
+    toggle('pref-auto-check-local', t('settings.autoCheckLocalDeps'), t('settings.autoCheckLocalDepsHint'), 'autoCheckLocalDeps'),
   );
 }
 

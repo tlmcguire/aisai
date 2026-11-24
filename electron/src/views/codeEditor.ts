@@ -20,14 +20,7 @@
  */
 
 import { defaultKeymap, history, indentWithTab, redo, undo } from '@codemirror/commands';
-import { cpp } from '@codemirror/lang-cpp';
-import { go } from '@codemirror/lang-go';
-import { java } from '@codemirror/lang-java';
-import { javascript } from '@codemirror/lang-javascript';
-import { php } from '@codemirror/lang-php';
-import { python } from '@codemirror/lang-python';
-import { rust } from '@codemirror/lang-rust';
-import { HighlightStyle, bracketMatching, indentOnInput, syntaxHighlighting } from '@codemirror/language';
+import { bracketMatching, indentOnInput, syntaxHighlighting } from '@codemirror/language';
 import {
   Compartment,
   EditorState,
@@ -56,8 +49,6 @@ import {
   type Tooltip,
   type ViewUpdate,
 } from '@codemirror/view';
-import { tags } from '@lezer/highlight';
-
 import type { CodeSelection, Finding, Severity } from '../api/types';
 import { h } from '../lib/dom';
 import { t } from '../lib/i18n';
@@ -65,6 +56,12 @@ import { icon, type IconName } from '../lib/icons';
 import { keysFor, toCodeMirror, useKeybindingStore } from '../lib/keybindings';
 import { isMac } from '../lib/shortcuts';
 import { severityColor } from '../lib/severity';
+import { autoPairsExtension } from '../lib/autoPairs';
+import { inlineDiagnosticsExtension, setEditorExternalDiagnostics } from '../lib/diagnostics';
+import { languageForFile, toHighlightLanguage } from '../lib/langicons';
+import { languageExtensionFor, sharedHighlight, shouldHighlight } from '../lib/highlight';
+import { usePrefsStore } from '../state/prefs';
+import { selectExternalProblemsForFile, useProblemsStore } from '../state/problems';
 
 /** What the selection toolbar can do. The code view implements them. */
 export interface SelectionActions {
@@ -130,85 +127,65 @@ export interface CodeEditor {
 
 /* ---------------- language ---------------- */
 
-function languageExtension(language: string, path: string): Extension {
-  const ext = path.split('.').pop()?.toLowerCase() ?? '';
-  switch (language.toLowerCase() || ext) {
-    case 'python':
-    case 'py':
-      return python();
-    case 'javascript':
-    case 'js':
-    case 'jsx':
-    case 'mjs':
-    case 'cjs':
-      return javascript({ jsx: true });
-    case 'typescript':
-    case 'ts':
-      return javascript({ typescript: true });
-    case 'tsx':
-      return javascript({ typescript: true, jsx: true });
-    case 'go':
-      return go();
-    case 'rust':
-    case 'rs':
-      return rust();
-    case 'java':
-      return java();
-    case 'c':
-    case 'cpp':
-    case 'c++':
-    case 'h':
-    case 'hpp':
-    case 'cc':
-      return cpp();
-    case 'php':
-      return php();
-    default:
-      return [];
-  }
+/**
+ * Resolves the grammar extension for a file, using the single
+ * `languageForFile` function so the header badge, the tree icon and the
+ * highlighting can never disagree. The language id is resolved from the
+ * file's name and first line, then mapped to a grammar by
+ * `languageExtensionFor`.
+ *
+ * Files above the size limit, and binary files, open with no grammar at all:
+ * the editor shows them as plain text, so a 5 MB minified file does not
+ * freeze the window while a Lezer grammar is parsed over it.
+ */
+export async function languageExtensionForFile(name: string, text: string, backendLanguage?: string): Promise<Extension> {
+  const firstLine = text.split('\n', 1)[0] ?? '';
+  const lang = languageForFile(name, firstLine, backendLanguage);
+  if (!shouldHighlight(text, lang)) return [];
+  return languageExtensionFor(lang, name);
 }
 
 /* ---------------- theme ---------------- */
 
-const theme = EditorView.theme(
-  {
-    // Colours and sizes come from the editor theme and the accessibility
-    // settings, as CSS variables set by state/prefs.ts.
-    '&': { height: '100%', backgroundColor: 'var(--code-bg, var(--bg-base))', color: 'var(--code-fg, var(--fg))' },
-    '.cm-scroller': { fontFamily: 'var(--font-mono)', fontSize: 'var(--code-font-size, 13px)', lineHeight: 'var(--code-line-height, 1.55)', overflow: 'auto' },
-    '.cm-content': { caretColor: 'var(--accent)', padding: '0' },
-    '.cm-gutters': { backgroundColor: 'var(--code-bg, var(--bg-base))', color: 'var(--code-gutter, var(--fg-muted))', border: 'none' },
-    '.cm-lineNumbers .cm-gutterElement': { padding: '0 8px 0 12px', minWidth: '3.2em' },
-    '.cm-activeLine': { backgroundColor: 'color-mix(in srgb, var(--accent) 6%, transparent)' },
-    '.cm-activeLineGutter': { backgroundColor: 'transparent', color: 'var(--code-fg, var(--fg))' },
-    '&.cm-focused': { outline: 'none' },
-    '&.cm-focused .cm-cursor': { borderLeftColor: 'var(--accent)' },
-    '.cm-selectionBackground, &.cm-focused .cm-selectionBackground': {
-      backgroundColor: 'color-mix(in srgb, var(--accent) 28%, transparent) !important',
-    },
-    '.cm-ghost': { color: 'var(--code-comment, var(--fg-muted))', opacity: '0.75', fontStyle: 'italic', whiteSpace: 'pre' },
-    '.cm-finding-line': { backgroundColor: 'color-mix(in srgb, var(--sev-high, #e5484d) 14%, transparent)' },
-    '.cm-finding-gutter': { width: '6px' },
-    '.cm-tooltip': { border: 'none', backgroundColor: 'transparent' },
-  },
-  { dark: true },
-);
-
 /**
- * Syntax colours, as CSS variables so the editor theme can change them
- * without rebuilding the editor (state/prefs.ts sets them). The tags are
- * Lezer's highlighting tags: https://lezer.codemirror.net/docs/ref/#highlight.tags
+ * The class the finding-line decoration carries. Its style sets a background
+ * tint and deliberately no colour, so the syntax token colours inside the
+ * line are untouched: the finding is marked, not recoloured.
  */
-const highlight = HighlightStyle.define([
-  { tag: [tags.keyword, tags.modifier, tags.controlKeyword], color: 'var(--code-keyword)' },
-  { tag: [tags.string, tags.special(tags.string)], color: 'var(--code-string)' },
-  { tag: [tags.number, tags.bool, tags.null], color: 'var(--code-number)' },
-  { tag: [tags.comment, tags.lineComment, tags.blockComment], color: 'var(--code-comment)', fontStyle: 'italic' },
-  { tag: [tags.function(tags.variableName), tags.function(tags.propertyName)], color: 'var(--code-function)' },
-  { tag: [tags.className, tags.typeName], color: 'var(--code-type)' },
-  { tag: [tags.operator, tags.punctuation], color: 'var(--code-operator)' },
-  { tag: [tags.propertyName, tags.attributeName], color: 'var(--code-property)' },
-]);
+export const FINDING_LINE_CLASS = 'cm-finding-line';
+
+/** The editor's own styles, exported so a test can check the finding tint. */
+export const EDITOR_THEME_SPEC: Record<string, Record<string, string>> = {
+  // Colours and sizes come from the editor theme and the accessibility
+  // settings, as CSS variables set by state/prefs.ts.
+  '&': { height: '100%', backgroundColor: 'var(--code-bg, var(--bg-base))', color: 'var(--code-fg, var(--fg))' },
+  '.cm-scroller': { fontFamily: 'var(--font-mono)', fontSize: 'var(--code-font-size, 13px)', lineHeight: 'var(--code-line-height, 1.55)', overflow: 'auto' },
+  '.cm-content': { caretColor: 'var(--accent)', padding: '0' },
+  '.cm-gutters': { backgroundColor: 'var(--code-bg, var(--bg-base))', color: 'var(--code-gutter, var(--fg-muted))', border: 'none' },
+  '.cm-lineNumbers .cm-gutterElement': { padding: '0 8px 0 12px', minWidth: '3.2em' },
+  '.cm-activeLine': { backgroundColor: 'color-mix(in srgb, var(--accent) 6%, transparent)' },
+  '.cm-activeLineGutter': { backgroundColor: 'transparent', color: 'var(--code-fg, var(--fg))' },
+  '&.cm-focused': { outline: 'none' },
+  '&.cm-focused .cm-cursor': { borderLeftColor: 'var(--accent)' },
+  '.cm-selectionBackground, &.cm-focused .cm-selectionBackground': {
+    backgroundColor: 'color-mix(in srgb, var(--accent) 28%, transparent) !important',
+  },
+  '.cm-ghost': { color: 'var(--code-comment, var(--fg-muted))', opacity: '0.75', fontStyle: 'italic', whiteSpace: 'pre' },
+  [FINDING_LINE_CLASS]: { backgroundColor: 'color-mix(in srgb, var(--sev-high, #e5484d) 14%, transparent)' },
+  '.cm-diag-error': { textDecoration: 'underline wavy var(--sev-critical, #ff7a6b)', textUnderlineOffset: '2px' },
+  '.cm-diag-warning': { textDecoration: 'underline wavy var(--sev-medium, #f0c93a)', textUnderlineOffset: '2px' },
+  '.cm-diag-hover': { backgroundColor: 'var(--bg-raised, #142022)', color: 'var(--fg, #dde8e3)', border: '1px solid var(--border, #2b3f42)', borderRadius: '6px', padding: '6px 10px', maxWidth: '420px', fontSize: '12px', boxShadow: '0 6px 20px rgba(0,0,0,0.35)' },
+  '.cm-diag-hover-item': { display: 'flex', gap: '8px', alignItems: 'baseline', lineHeight: '1.4' },
+  '.cm-diag-hover-badge': { fontWeight: '600', textTransform: 'uppercase', fontSize: '10px', letterSpacing: '0.04em' },
+  '.cm-diag-hover-item.is-error .cm-diag-hover-badge': { color: 'var(--sev-critical, #ff7a6b)' },
+  '.cm-diag-hover-item.is-warning .cm-diag-hover-badge': { color: 'var(--sev-medium, #f0c93a)' },
+  '.cm-finding-gutter': { width: '6px' },
+  '.cm-tooltip': { border: 'none', backgroundColor: 'transparent' },
+};
+
+const theme = EditorView.theme(EDITOR_THEME_SPEC, { dark: true });
+
+
 
 /* ---------------- findings ---------------- */
 
@@ -252,7 +229,7 @@ const findingDecorations = StateField.define<DecorationSet>({
     const ranges: Range<Decoration>[] = [];
     for (const [line] of lines) {
       if (line < 1 || line > tr.state.doc.lines) continue;
-      ranges.push(Decoration.line({ class: 'cm-finding-line', attributes: { title: t('editor.findingOnLine') } }).range(tr.state.doc.line(line).from));
+      ranges.push(Decoration.line({ class: FINDING_LINE_CLASS, attributes: { title: t('editor.findingOnLine') } }).range(tr.state.doc.line(line).from));
     }
     return Decoration.set(ranges, true);
   },
@@ -701,6 +678,7 @@ const COMPLETE_DELAY_MS = 650;
 
 export function createCodeEditor(host: HTMLElement, hooks: EditorHooks): CodeEditor {
   let currentPath = '';
+  let currentLanguage: string | undefined;
   let savedText = '';
   let dirty = false;
   let completionEnabled = false;
@@ -708,9 +686,12 @@ export function createCodeEditor(host: HTMLElement, hooks: EditorHooks): CodeEdi
   let requestToken = 0;
   /** One completion request at a time: a slow model must not pile them up. */
   let inFlight = false;
+  /** The file whose language is being loaded; a newer file discards it. */
+  let languageToken = 0;
 
   const language = new Compartment();
   const readOnly = new Compartment();
+  const autoPairs = new Compartment();
   /** The keys the user can rebind: save, undo, redo, breakpoint. */
   const userKeys = new Compartment();
 
@@ -799,7 +780,7 @@ export function createCodeEditor(host: HTMLElement, hooks: EditorHooks): CodeEdi
 
   const extensions: Extension[] = [
         theme,
-        syntaxHighlighting(highlight),
+        syntaxHighlighting(sharedHighlight),
         breakpointGutter,
         pausedGutter,
         // A click on a line number also sets or removes a breakpoint: the
@@ -823,6 +804,25 @@ export function createCodeEditor(host: HTMLElement, hooks: EditorHooks): CodeEdi
         EditorState.tabSize.of(4),
         language.of([]),
         readOnly.of(EditorState.readOnly.of(true)),
+        autoPairs.of(autoPairsExtension(usePrefsStore.getState().autoClosePairs)),
+        inlineDiagnosticsExtension(
+          () => currentLanguage,
+          (list) => {
+            if (!currentPath) return;
+            useProblemsStore.getState().setInlineForFile(
+              currentPath,
+              list.map((d, idx) => ({
+                id: `inline-${currentPath}-${d.line}-${idx}`,
+                file: currentPath,
+                line: d.line,
+                severity: d.severity,
+                source: d.kind,
+                message: d.message,
+                origin: 'inline' as const,
+              })),
+            );
+          },
+        ),
         findingsField,
         findingDecorations,
         breakpointField,
@@ -905,6 +905,21 @@ export function createCodeEditor(host: HTMLElement, hooks: EditorHooks): CodeEdi
   const offBindings = useKeybindingStore.subscribe(() => {
     view.dispatch({ effects: userKeys.reconfigure(boundKeymap()) });
   });
+  const offPrefs = usePrefsStore.subscribe((state, prev) => {
+    if (state.autoClosePairs !== prev.autoClosePairs) {
+      view.dispatch({ effects: autoPairs.reconfigure(autoPairsExtension(state.autoClosePairs)) });
+    }
+  });
+  const syncExternalProblems = (): void => {
+    if (!currentPath) return;
+    const list = selectExternalProblemsForFile(useProblemsStore.getState(), currentPath);
+    setEditorExternalDiagnostics(view, list);
+  };
+  const offProblems = useProblemsStore.subscribe((state, prev) => {
+    if (state.checkProblems !== prev.checkProblems || state.runtimeProblems !== prev.runtimeProblems) {
+      syncExternalProblems();
+    }
+  });
 
   // Lets a script (the smoke test, a future keyboard command) select whole lines.
   host.addEventListener('aisai:select-lines', (event) => {
@@ -920,18 +935,31 @@ export function createCodeEditor(host: HTMLElement, hooks: EditorHooks): CodeEdi
     setDocument: (path, text, lang, locked) => {
       cancelCompletion();
       currentPath = path;
+      const firstLine = text.split('\n', 1)[0] ?? '';
+      const backendLang = toHighlightLanguage(lang);
+      currentLanguage = toHighlightLanguage(languageForFile(path, firstLine, backendLang));
       savedText = text;
       dirty = false;
       hooks.onDirty(false);
       // A new state starts the undo history over, and the compartments are
-      // then set for this file.
+      // then set for this file. The language is resolved from the file's
+      // name and first line through languageForFile, so the header badge
+      // and the highlighting cannot disagree. Files above the size limit
+      // and binary files get no grammar at all.
       view.setState(EditorState.create({ doc: text, extensions }));
       view.dispatch({
         effects: [
-          language.reconfigure(languageExtension(lang, path)),
+          language.reconfigure([]),
           readOnly.reconfigure(EditorState.readOnly.of(locked)),
+          autoPairs.reconfigure(autoPairsExtension(usePrefsStore.getState().autoClosePairs)),
           userKeys.reconfigure(boundKeymap()),
         ],
+      });
+      syncExternalProblems();
+      const token = ++languageToken;
+      void languageExtensionForFile(path, text, backendLang).then((ext) => {
+        if (token !== languageToken) return;
+        view.dispatch({ effects: language.reconfigure(ext) });
       });
     },
     setFindings: (findings) => view.dispatch({ effects: setFindingsEffect.of(findings) }),
@@ -1020,6 +1048,8 @@ export function createCodeEditor(host: HTMLElement, hooks: EditorHooks): CodeEdi
     focus: () => view.focus(),
     destroy: () => {
       offBindings();
+      offPrefs();
+      offProblems();
       cancelCompletion();
       view.destroy();
     },

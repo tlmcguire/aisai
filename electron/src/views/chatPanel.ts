@@ -19,6 +19,48 @@ import { icon, type IconName } from '../lib/icons';
 import { useChatStore } from '../state/chat';
 import { DEFAULT_LAYOUT, useUiStore } from '../state/ui';
 import { providerLabel } from './settingsDialog';
+import { highlightCode } from '../lib/highlight';
+import { toHighlightLanguage } from '../lib/langicons';
+
+/**
+ * Splits a block of text into segments: plain text and fenced code blocks.
+ * A fence is a line starting with three or more backticks (or tildes), with
+ * an optional language identifier after the opening fence.
+ */
+interface TextSegment {
+  type: 'text' | 'code';
+  content: string;
+  language?: string;
+}
+
+function parseFences(text: string): TextSegment[] {
+  const lines = text.split('\n');
+  const segments: TextSegment[] = [];
+  let i = 0;
+  while (i < lines.length) {
+    const fenceMatch = /^(`{3,}|~{3,})\s*(\S+)?/.exec(lines[i]);
+    if (fenceMatch) {
+      const fence = fenceMatch[1];
+      const lang = fenceMatch[2] ?? '';
+      const codeLines: string[] = [];
+      i++;
+      while (i < lines.length && !lines[i].startsWith(fence)) {
+        codeLines.push(lines[i]);
+        i++;
+      }
+      if (i < lines.length) i++; // skip closing fence
+      segments.push({ type: 'code', content: codeLines.join('\n'), language: lang || undefined });
+    } else {
+      const textLines: string[] = [];
+      while (i < lines.length && !/^(`{3,}|~{3,})/.test(lines[i])) {
+        textLines.push(lines[i]);
+        i++;
+      }
+      segments.push({ type: 'text', content: textLines.join('\n') });
+    }
+  }
+  return segments;
+}
 
 const CITATION = /([\w./-]+\.[A-Za-z0-9]+):(\d+)/g;
 /** A web address the model cited, bare or in angle brackets. */
@@ -137,35 +179,56 @@ function onlyTextGrew(before: ChatMessage, after: ChatMessage): boolean {
 function renderContent(controller: AppController, message: ChatMessage): HTMLElement {
   const content = h('div', { class: 'content' });
   const text = message.content;
-  let lastIndex = 0;
-  CITATION.lastIndex = 0;
-  let match = CITATION.exec(text);
 
-  while (match) {
-    if (match.index > lastIndex) {
-      content.append(...linkify(text.slice(lastIndex, match.index)));
+  // Split the content into text and fenced code segments. Fenced code is
+  // highlighted with the same grammar and colours as the code view.
+  const segments = parseFences(text);
+
+  for (const seg of segments) {
+    if (seg.type === 'code') {
+      const pre = h('pre', { class: 'code-fence' });
+      const code = h('code', { class: 'code-fence-block' });
+      const lang = toHighlightLanguage(seg.language?.toLowerCase());
+      void highlightCode(seg.content, lang).then((lines) => {
+        // Build the code block from the highlighted lines.
+        code.innerHTML = lines.join('\n');
+      });
+      pre.appendChild(code);
+      content.appendChild(pre);
+    } else {
+      // Apply citation and link parsing to the text segments.
+      const segContent = h('div', { class: 'content-text' });
+      let lastIndex = 0;
+      CITATION.lastIndex = 0;
+      let match = CITATION.exec(seg.content);
+      while (match) {
+        if (match.index > lastIndex) {
+          segContent.append(...linkify(seg.content.slice(lastIndex, match.index)));
+        }
+        const file = match[1];
+        const line = Number(match[2]);
+        segContent.appendChild(
+          h(
+            'button',
+            {
+              class: 'citation',
+              type: 'button',
+              title: t('chat.openFileAtLine', { file, line }),
+              onclick: () => {
+                void controller.openFile(file, line);
+              },
+            },
+            `${file}:${line}`,
+          ),
+        );
+        lastIndex = match.index + match[0].length;
+        match = CITATION.exec(seg.content);
+      }
+      if (lastIndex < seg.content.length) {
+        segContent.append(...linkify(seg.content.slice(lastIndex)));
+      }
+      content.appendChild(segContent);
     }
-    const file = match[1];
-    const line = Number(match[2]);
-    content.appendChild(
-      h(
-        'button',
-        {
-          class: 'citation',
-          type: 'button',
-          title: t('chat.openFileAtLine', { file, line }),
-          onclick: () => {
-            void controller.openFile(file, line);
-          },
-        },
-        `${file}:${line}`,
-      ),
-    );
-    lastIndex = match.index + match[0].length;
-    match = CITATION.exec(text);
-  }
-  if (lastIndex < text.length) {
-    content.append(...linkify(text.slice(lastIndex)));
   }
   return content;
 }

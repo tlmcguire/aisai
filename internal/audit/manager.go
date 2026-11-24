@@ -132,6 +132,15 @@ type Audit struct {
 	truncated bool
 	// skippedRepos are the nested repositories left out of a local folder.
 	skippedRepos []string
+	// resolutionSource names the level the dependency tree was built at:
+	// "lockfile", "go-mod", "manifest", "registry" or "root".
+	resolutionSource string
+	// conflicts lists packages that appear at more than one version in the
+	// resolved tree, as "name: v1, v2".
+	conflicts []string
+	// skippedNodes are dependencies that did not become graph nodes, with
+	// the reason for each (a git or path reference, an unresolved range).
+	skippedNodes []model.SkippedNode
 
 	// findingCount is the number of findings the last scan stored.
 	findingCount int
@@ -338,6 +347,13 @@ func (m *Manager) run(ctx context.Context, a *Audit) error {
 			break
 		}
 	}
+	a.conflicts = res.Conflicts
+	switch res.Source {
+	case "deps.dev", "pypi-metadata":
+		a.resolutionSource = "registry"
+	case "root-only":
+		a.resolutionSource = "root"
+	}
 	a.mu.Unlock()
 
 	a.setStatus(model.AuditAcquiring, "acquiring", 0.2, "Downloading sources")
@@ -410,21 +426,70 @@ func (m *Manager) runGit(ctx context.Context, a *Audit) error {
 		version = "HEAD"
 	}
 	purl := model.PURL("pkg:generic/" + strings.ToLower(dirName))
+	rootPkg := model.Package{PURL: purl, Name: repo.Name, Version: version, Ecosystem: "git", Direct: true}
+	pkgs, edges, skipped, resolutionSource := m.buildProjectGraph(ctx, scratch, rootPkg)
+
 	a.mu.Lock()
-	a.packages = []model.Package{{PURL: purl, Name: repo.Name, Version: version, Ecosystem: "git", Direct: true}}
-	a.edges = nil
+	a.packages = pkgs
+	a.edges = edges
+	a.skippedNodes = skipped
+	a.resolutionSource = resolutionSource
 	a.pkgByDir = map[string]model.PURL{dirName: purl}
 	a.sandboxBytes = sandboxSize(a.Root)
+	a.truncated = res.Truncated
+	a.skippedRepos = res.NestedRepos
 	a.mu.Unlock()
 
 	return m.finishRun(ctx, a, files)
 }
 
-// runLocal copies a project folder into the workspace, parses it and makes the
-// audit ready.
+// buildProjectGraph enumerates dependencies for a local folder or cloned
+// repository from its lockfiles and manifests.
+func (m *Manager) buildProjectGraph(ctx context.Context, dir string, rootPkg model.Package) ([]model.Package, []model.GraphEdge, []model.SkippedNode, string) {
+	declared, manifests := readLocalDeps(dir)
+	locked := readLockfiles(dir, declared)
+
+	pkgs, edges, skipped := localGraph(rootPkg, declared, manifestForManifests(manifests))
+	var resolutionSource string
+	switch {
+	case len(locked) > 0 && hasGoModLock(locked) && !hasRealLockfile(locked):
+		// go.mod is the only "lockfile": its pins are exact but it records
+		// no tree, so the module graph comes from the manifest, and from
+		// the module proxy when the toolchain can build it.
+		pkgs, edges = goModGraph(rootPkg, locked)
+		resolutionSource = "go-mod"
+		if graph, ok := goModTree(ctx, dir, goModulePath(dir), rootPkg.PURL); ok {
+			edges = replaceSynthesizedRootEdges(edges, graph)
+		}
+	case len(locked) > 0:
+		pkgs, edges, _ = lockedGraph(rootPkg, locked, lockfileProvenance(locked), manifestForManifests(manifests))
+		resolutionSource = "lockfile"
+		if hasPipfileLock(locked) {
+			// Pipfile.lock records no tree: ask deps.dev for the locked
+			// packages' dependencies and connect the ones the lockfile has.
+			edges = append(edges, m.enrichPipfileEdges(ctx, pkgs)...)
+		}
+	default:
+		resolutionSource = "manifest"
+		skipped = m.resolveRanges(ctx, skipped, pkgs)
+	}
+	return pkgs, edges, skipped, resolutionSource
+}
+
+// runLocal copies a project folder into the workspace, parses it and makes
+// the audit ready.
 //
-// A local audit downloads nothing: its graph is the project plus the
-// dependencies its manifests declare, unresolved.
+// The graph is built in whatever order the project's files give. A real
+// lockfile (Cargo.lock, package-lock.json, poetry.lock, uv.lock, yarn, pnpm)
+// is the whole resolved tree with exact versions, and the audit records its
+// source as the lockfile. A go.mod without a go.sum gets its module tree
+// from the manifest and, when the go toolchain can run, from the module
+// proxy, recorded as "go-mod". With neither, the graph is only what the
+// manifests declare, one level deep and unresolved, recorded as "manifest".
+//
+// A local audit downloads nothing but version lists: the sources are the
+// folder itself, and range resolution and the go module graph only ask the
+// package indexes and the module proxy.
 func (m *Manager) runLocal(ctx context.Context, a *Audit) error {
 	a.setStatus(model.AuditAcquiring, "acquiring", 0.1, "Copying the project")
 
@@ -459,11 +524,6 @@ func (m *Manager) runLocal(ctx context.Context, a *Audit) error {
 	}
 
 	purl := model.PURL("pkg:generic/" + strings.ToLower(dirName))
-	a.mu.Lock()
-	// The graph is the project and its dependencies. A lockfile gives the whole
-	// resolved tree with exact versions, transitive dependencies included; with
-	// none, the graph is only what the manifests declare, one level deep.
-	declared, _ := readLocalDeps(a.sourceDir)
 	rootPkg := model.Package{
 		PURL:      purl,
 		Name:      a.Package,
@@ -471,11 +531,13 @@ func (m *Manager) runLocal(ctx context.Context, a *Audit) error {
 		Ecosystem: "local",
 		Direct:    true,
 	}
-	if pkgs, edges, ok := lockedGraph(rootPkg, readLockfiles(a.sourceDir, declared)); ok {
-		a.packages, a.edges = pkgs, edges
-	} else {
-		a.packages, a.edges = localGraph(rootPkg, declared)
-	}
+	pkgs, edges, skipped, resolutionSource := m.buildProjectGraph(ctx, a.sourceDir, rootPkg)
+
+	a.mu.Lock()
+	a.packages = pkgs // resolveRanges mutates this slice, so it sees the same backing array
+	a.edges = edges
+	a.skippedNodes = skipped
+	a.resolutionSource = resolutionSource
 	a.pkgByDir = map[string]model.PURL{dirName: purl}
 	a.sandboxBytes = sandboxSize(a.Root)
 	a.truncated = res.Truncated
@@ -892,6 +954,7 @@ func (m *Manager) Graph(ctx context.Context, id string) (*model.Graph, error) {
 			MaxSeverity:  p.MaxSeverity,
 			FindingCount: counts[key],
 			VulnCount:    len(p.Vulnerabilities),
+			Resolution:   p.Resolution,
 		}
 		if s, ok := sev[key]; ok {
 			node.MaxSeverity = model.MaxSeverity(node.MaxSeverity, s)
@@ -1198,10 +1261,13 @@ func (a *Audit) snapshot() *model.Audit {
 		Source:       a.source,
 		Ecosystem:    a.ecosystem,
 
-		SandboxBytes:   a.sandboxBytes,
-		SourcesDeleted: a.sourcesDeleted,
-		Truncated:      a.truncated,
-		SkippedRepos:   append([]string(nil), a.skippedRepos...),
+		SandboxBytes:     a.sandboxBytes,
+		SourcesDeleted:   a.sourcesDeleted,
+		Truncated:        a.truncated,
+		SkippedRepos:     append([]string(nil), a.skippedRepos...),
+		ResolutionSource: a.resolutionSource,
+		Conflicts:        append([]string(nil), a.conflicts...),
+		SkippedNodes:     append([]model.SkippedNode(nil), a.skippedNodes...),
 	}
 }
 

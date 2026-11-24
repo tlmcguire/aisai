@@ -47,6 +47,20 @@ func captureStdout(t *testing.T, fn func()) string {
 	return out
 }
 
+// socketPathForTest returns a Unix socket path that is short enough to stay
+// under the system limit (~104 bytes).
+//
+// In some environments the temporary directory is deep (a per-user sandbox
+// directory, a nested CI workspace), and joining a socket name onto it makes
+// bind fail with EINVAL. When that happens the test falls back to /tmp.
+func socketPathForTest(name string) string {
+	path := filepath.Join(os.TempDir(), name)
+	if len(path) <= 96 {
+		return path
+	}
+	return filepath.Join("/tmp", name)
+}
+
 // TestMainPrintsTheVersionAndStartsNoServer covers the --version flag.
 //
 // The version flag must short-circuit the whole startup: the server must not
@@ -142,9 +156,7 @@ func TestListenTakesItsOwnSocketWhenThePathIsTaken(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("the server uses a loopback port on Windows")
 	}
-	// The socket path has to stay short: the system limits it to about a
-	// hundred bytes, and the temporary directory can be long.
-	path := filepath.Join(os.TempDir(), fmt.Sprintf("aisai-taken-%d.sock", os.Getpid()))
+	path := socketPathForTest(fmt.Sprintf("aisai-taken-%d.sock", os.Getpid()))
 	t.Cleanup(func() { _ = os.Remove(path) })
 
 	other, err := net.Listen("unix", path)
@@ -178,7 +190,7 @@ func TestListenTakesOverAStaleSocket(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("the server uses a loopback port on Windows")
 	}
-	path := filepath.Join(os.TempDir(), fmt.Sprintf("aisai-stale-%d.sock", os.Getpid()))
+	path := socketPathForTest(fmt.Sprintf("aisai-stale-%d.sock", os.Getpid()))
 	t.Cleanup(func() { _ = os.Remove(path) })
 
 	stale, err := net.Listen("unix", path)

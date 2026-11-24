@@ -165,6 +165,90 @@ type Advisory struct {
 	// directly; more means it is a transitive dependency, and the chain
 	// says which direct dependency to update.
 	Via []string `json:"via,omitempty"`
+	// Aliases are the other identifiers databases use for the same
+	// vulnerability, e.g. a CVE id next to a GHSA id.
+	Aliases []string `json:"aliases,omitempty"`
+	// Sources lists every advisory database this record was merged from.
+	// Source names the primary one.
+	Sources []string `json:"sources,omitempty"`
+	// Published and Modified are the record dates as the source reports
+	// them (RFC 3339), when the source provides them.
+	Published string `json:"published,omitempty"`
+	Modified  string `json:"modified,omitempty"`
+	// Withdrawn reports that the source withdrew the advisory.
+	Withdrawn bool `json:"withdrawn,omitempty"`
+	// Symbols are the functions or modules the source names as affected,
+	// when it names them. Reachability classification (W11) consumes them.
+	Symbols []string `json:"symbols,omitempty"`
+	// SymbolSource is where Symbols came from: "osv", "ghsa" or
+	// "go-vuln-db". It is empty when Symbols is empty.
+	SymbolSource string `json:"symbolSource,omitempty"`
+	// Kind separates the risk kinds the UI shows: "cve" for a known
+	// vulnerability, "malicious" for a package signal (W12). Empty means
+	// "cve", so older records keep working.
+	Kind string `json:"kind,omitempty"`
+	// Evidence holds the file-and-line evidence behind a malicious-package
+	// signal; it is empty for CVE records.
+	Evidence []AdvisoryEvidence `json:"evidence,omitempty"`
+	// EPSS and KEV are exploitation-likelihood signals (W15), when fetched.
+	EPSS *EPSS `json:"epss,omitempty"`
+	KEV  *KEV  `json:"kev,omitempty"`
+	// Reach is the reachability classification of the advisory's symbols
+	// against the audited code (W11).
+	Reach *AdvisoryReach `json:"reach,omitempty"`
+}
+
+// SkippedNode is a dependency that was not turned into a graph node, with
+// the reason: "git", "path", "url" or "unresolved-range".
+type SkippedNode struct {
+	Ecosystem string `json:"ecosystem"`
+	Name      string `json:"name"`
+	// Version is the requirement or reference as written in the manifest.
+	Version string `json:"version,omitempty"`
+	Reason  string `json:"reason"`
+	Note    string `json:"note,omitempty"`
+}
+
+// AdvisoryReach is the result of reachability analysis (W11) for one
+// advisory: whether the vulnerable symbols are actually used by the
+// audited code.
+type AdvisoryReach struct {
+	// Level is the deepest analysis performed: "import", "symbol" or
+	// "call".
+	Level string `json:"level"`
+	// Status is the classification at that level:
+	//   import: "imported" | "not-imported" | "unknown"
+	//   symbol: "referenced" | "not-referenced" | "unknown"
+	//   call:   "reachable" | "unreachable" | "unknown"
+	Status string `json:"status"`
+	// Reason explains an "unknown" or any claim of "unreachable".
+	Reason string `json:"reason,omitempty"`
+	// CallPath is the shortest path from an entry point to a vulnerable
+	// symbol, as file:line steps, when call-level analysis found one.
+	CallPath []string `json:"callPath,omitempty"`
+}
+
+// AdvisoryEvidence is one concrete observation behind a malicious-package
+// signal: the file and line where the behaviour was seen.
+type AdvisoryEvidence struct {
+	File string `json:"file"`
+	Line int    `json:"line,omitempty"`
+	Note string `json:"note"`
+}
+
+// EPSS is the Exploit Prediction Scoring System score for one CVE.
+type EPSS struct {
+	Score      float64 `json:"score"`
+	Percentile float64 `json:"percentile"`
+	// Date is the date of the EPSS snapshot the score came from.
+	Date string `json:"date"`
+}
+
+// KEV reports that a CVE is listed in the CISA Known Exploited
+// Vulnerabilities catalog.
+type KEV struct {
+	// ListedOn is the date the CVE entered the catalog.
+	ListedOn string `json:"listedOn"`
 }
 
 // Package is one node of the dependency graph.
@@ -180,7 +264,14 @@ type Package struct {
 	Homepage  string `json:"homepage,omitempty"`
 	// Source is where a locked package comes from: "registry", "git" or
 	// "path". Only a registry package can be looked up in an advisory database.
-	Source          string     `json:"source,omitempty"`
+	Source string `json:"source,omitempty"`
+	// Resolution is how this node's version was established: "lockfile",
+	// "manifest", "range" (a range resolved to a version), "registry"
+	// (resolved live), "historical" (resolved at the audit's cutoff date)
+	// or "git"/"path" (matching Source).
+	Resolution string `json:"resolution,omitempty"`
+	// Yanked reports that the registry yanked the version this node pins.
+	Yanked          bool       `json:"yanked,omitempty"`
 	Vulnerabilities []Advisory `json:"vulnerabilities,omitempty"`
 	MaxSeverity     Severity   `json:"maxSeverity"`
 }
@@ -201,12 +292,24 @@ type GraphNode struct {
 	// one in the graph (not counting itself), so a direct dependency that
 	// brings in a vulnerable package shows it.
 	TransitiveVulns int `json:"transitiveVulns,omitempty"`
+	// Resolution passes the node's resolution source through for rendering
+	// (see Package.Resolution).
+	Resolution string `json:"resolution,omitempty"`
 }
 
 // GraphEdge is a dependency relationship from dependent to dependency.
 type GraphEdge struct {
 	Source PURL `json:"source"`
 	Target PURL `json:"target"`
+	// Kind is where this edge was recorded: "lockfile" (a lockfile lists
+	// it), "manifest" (a manifest declares it), "registry" (a live
+	// resolution reported it) or "inferred" (it was synthesized because
+	// nothing else recorded it).
+	Kind string `json:"kind,omitempty"`
+	// From names the file or service the edge came from: a lockfile or
+	// manifest name, "deps.dev", "registry.npmjs.org", "index.crates.io"
+	// or "inferred".
+	From string `json:"from,omitempty"`
 }
 
 // Graph is the full dependency graph for an audit.
@@ -343,6 +446,27 @@ type Audit struct {
 	// SkippedRepos lists nested repositories (worktrees, submodules, copies)
 	// that were left out of a local folder's audit.
 	SkippedRepos []string `json:"skippedRepos,omitempty"`
+	// ResolutionSource is the level used to build the dependency tree:
+	// "lockfile", "go-mod", "manifest", "registry" (a live fallback
+	// resolution) or "root" (only the root is known).
+	ResolutionSource string `json:"resolutionSource,omitempty"`
+	// Conflicts lists packages that appear at more than one version in the
+	// tree, as "name: v1, v2".
+	Conflicts []string `json:"conflicts,omitempty"`
+	// SkippedNodes are dependencies that did not become graph nodes, with
+	// the reason for each.
+	SkippedNodes []SkippedNode `json:"skippedNodes,omitempty"`
+	// HistoricalCutoff is the RFC 3339 date the tree was resolved at, when
+	// the audit used historical resolution (W13); empty for a current tree.
+	HistoricalCutoff string `json:"historicalCutoff,omitempty"`
+	// HistoricalStrategy names the per-ecosystem resolution strategy that
+	// produced the historical tree.
+	HistoricalStrategy string `json:"historicalStrategy,omitempty"`
+	// AdvisoryDataVersion identifies the advisory data the last advisory
+	// check ran against (the offline snapshot's date, or "online").
+	AdvisoryDataVersion string `json:"advisoryDataVersion,omitempty"`
+	// LastAdvisoryCheck is when advisories were last fetched for the audit.
+	LastAdvisoryCheck string `json:"lastAdvisoryCheck,omitempty"`
 }
 
 // PackageLookup is the result of resolving a package name on the index.
@@ -532,11 +656,14 @@ const (
 	// continued, scope, evaluated, breakpoints); EventDebugOutput carries
 	// what the program printed (Data["stream"], Data["text"]); EventDebugExit
 	// reports that the program ended (Data["code"]). JobID is the session.
-	EventDebugEvent  = "debug.event"
-	EventDebugOutput = "debug.output"
-	EventDebugExit   = "debug.exit"
-	EventChatDone    = "chat.done"
-	EventChatError   = "chat.error"
+	EventDebugEvent    = "debug.event"
+	EventDebugOutput   = "debug.output"
+	EventDebugExit     = "debug.exit"
+	// EventCheckProgress and EventCheckDone stream pre-prod check results (W19).
+	EventCheckProgress = "check.progress"
+	EventCheckDone     = "check.done"
+	EventChatDone      = "chat.done"
+	EventChatError     = "chat.error"
 )
 
 // RelPath normalizes a path to be relative and slash-separated, so that

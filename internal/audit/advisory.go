@@ -130,7 +130,19 @@ func (m *Manager) FetchAdvisories(ctx context.Context, id string, refresh bool) 
 		go func(i int, p model.Package) {
 			defer wg.Done()
 			defer func() { <-slots }()
-			advs, qerr := m.deps.Advisory.QueryFor(ctx, registry.OSVEcosystem(p.Ecosystem), p.Name, p.Version)
+			var advs []model.Advisory
+			var qerr error
+			switch p.Source {
+			case "git", "path", "url":
+				// A package from a git checkout, a local path, or a URL is
+				// not a registry release, so its version cannot be matched
+				// against an advisory's affected range. Query by name only:
+				// the result is every advisory recorded against that
+				// package, none of them confirmed to cover this version.
+				advs, qerr = m.deps.Advisory.QueryByName(ctx, registry.OSVEcosystem(p.Ecosystem), p.Name)
+			default:
+				advs, qerr = m.deps.Advisory.QueryFor(ctx, registry.OSVEcosystem(p.Ecosystem), p.Name, p.Version)
+			}
 			results[i] = lookup{advs: advs, err: qerr, done: true}
 		}(i, p)
 	}
