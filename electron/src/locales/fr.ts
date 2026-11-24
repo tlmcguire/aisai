@@ -840,6 +840,8 @@ export const fr: Catalog = {
   'settings.serverType': 'Type de serveur',
   'settings.showMinimap': 'Afficher la minicarte',
   'settings.showMinimapHint': 'Un contour transparent de tout le fichier sur le bord droit de l’éditeur; les résultats y apparaissent dans leur couleur. Cliquez-le ou faites-le glisser pour défiler.',
+  'settings.autoClosePairs': 'Fermer automatiquement les parenthèses et guillemets',
+  'settings.autoClosePairsHint': 'Insère le caractère fermant correspondant lors de la saisie de (), [], {}, "", \'\' ou ``.',
   'settings.showPane': 'Afficher {name}',
   'settings.sourceFolder': 'dossier',
   'settings.sourcesConfirmDelete': 'Confirmer la suppression',

@@ -62,7 +62,9 @@ export type EventType =
   | 'terminal.exit'
   | 'debug.event'
   | 'debug.output'
-  | 'debug.exit';
+  | 'debug.exit'
+  | 'check.progress'
+  | 'check.done';
 
 /** Mirrors model.PURL — canonical form `pkg:pypi/<name>@<version>`. */
 export type PURL = string;
@@ -103,6 +105,33 @@ export const SEVERITY_RANK: Record<Severity, number> = {
 /* Core model types                                                    */
 /* ------------------------------------------------------------------ */
 
+/** Mirrors model.AdvisoryReach (W11). */
+export interface AdvisoryReach {
+  level: 'import' | 'symbol' | 'call' | string;
+  status: string;
+  reason?: string;
+  callPath?: string[];
+}
+
+/** Mirrors model.AdvisoryEvidence (W12). */
+export interface AdvisoryEvidence {
+  file: string;
+  line?: number;
+  note: string;
+}
+
+/** Mirrors model.EPSS (W15). */
+export interface EPSS {
+  score: number;
+  percentile: number;
+  date: string;
+}
+
+/** Mirrors model.KEV (W15). */
+export interface KEV {
+  listedOn: string;
+}
+
 /** Mirrors model.Advisory. */
 export interface Advisory {
   id: string;
@@ -120,6 +149,27 @@ export interface Advisory {
    * more means a transitive one, and the first name is the one to update.
    */
   via?: string[];
+  aliases?: string[];
+  sources?: string[];
+  published?: string;
+  modified?: string;
+  withdrawn?: boolean;
+  symbols?: string[];
+  symbolSource?: string;
+  kind?: 'cve' | 'malicious' | string;
+  evidence?: AdvisoryEvidence[];
+  epss?: EPSS;
+  kev?: KEV;
+  reach?: AdvisoryReach;
+}
+
+/** Mirrors model.SkippedNode (W14). */
+export interface SkippedNode {
+  ecosystem: string;
+  name: string;
+  version?: string;
+  reason: string;
+  note?: string;
 }
 
 /** Mirrors model.Package. */
@@ -133,6 +183,9 @@ export interface Package {
   summary?: string;
   license?: string;
   homepage?: string;
+  source?: string;
+  resolution?: string;
+  yanked?: boolean;
   vulnerabilities?: Advisory[];
   maxSeverity: Severity;
 }
@@ -151,12 +204,16 @@ export interface GraphNode {
   vulnCount: number;
   /** Vulnerable packages somewhere below this one (not counting itself). */
   transitiveVulns?: number;
+  /** Resolution source: lockfile, historical, current, range, registry, etc. (W13/W14). */
+  resolution?: string;
 }
 
 /** Mirrors model.GraphEdge — source depends on target. */
 export interface GraphEdge {
   source: PURL;
   target: PURL;
+  kind?: string;
+  from?: string;
 }
 
 /** Mirrors model.Graph. */
@@ -242,6 +299,13 @@ export interface Audit {
   truncated?: boolean;
   /** Nested repositories (worktrees, submodules) left out of a local folder's audit. */
   skippedRepos?: string[];
+  resolutionSource?: string;
+  conflicts?: string[];
+  skippedNodes?: SkippedNode[];
+  historicalCutoff?: string;
+  historicalStrategy?: string;
+  advisoryDataVersion?: string;
+  lastAdvisoryCheck?: string;
 }
 
 /** The package indexes an audit can start from. */

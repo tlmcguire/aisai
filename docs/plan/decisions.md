@@ -19,6 +19,10 @@ Decision log for the AISAI rewrite. Update this file whenever a decision is made
 | D11 | SAST | **Go-native rules**, Bandit/Semgrep optional externals | Deterministic, instant, zero-dependency; keeps the richer tools available | 2026-11-21 |
 | D12 | Findings store | **SQLite** | Fixes the results-wiped-on-every-scan and filename-collision bugs by construction | 2026-11-21 |
 | D13 | Detection | **Two-stage: detect → verify** | Verification drops unverifiable findings; targets the >50% FP rate in the literature | 2026-11-21 |
+| D14 | W11 reachability levels | **Import-level + symbol-level for PyPI/npm/crates.io now; call-graph level for Go first**, then Python, then JS/TS | `govulncheck` proves the call-graph approach; a false `unreachable` is a bug worse than a missed finding, so `unreachable` is only reported when the analysis is complete | 2026-11-23 |
+| D15 | W13 historical input | **Both an explicit cutoff date and the root package's own release time**; the audit records which was used | A release-time default makes "audit as it was" one click; an explicit date covers arbitrary dates | 2026-11-23 |
+| D16 | W13 Python resolution strategy | **Port the cutoff resolution into Go** (apply the cutoff to every candidate release, record each decision); do not shell out to `uv` | Per-decision records are a requirement; a port keeps the tool optional-free and offline-friendly; `uv` stays a possible future optimization | 2026-11-23 |
+| D17 | W16 Go static rule families | **Pattern rules first, taint for exec/net sinks** | Go is compiled, so import-graph rules matter less; taint covers data flow into `exec`/`net` sinks | 2026-11-23 |
 
 ## Open questions
 

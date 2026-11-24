@@ -118,6 +118,15 @@ func readLockfilesIn(dir string, declared []localDep) []lockPkg {
 	if text, ok := read("poetry.lock"); ok {
 		out = append(out, parsePoetryLock(text, declared)...)
 	}
+	if text, ok := read("yarn.lock"); ok {
+		out = append(out, parseYarnLock(text, declared)...)
+	}
+	if text, ok := read("pnpm-lock.yaml"); ok {
+		out = append(out, parsePnpmLock(text)...)
+	}
+	if text, ok := read("uv.lock"); ok {
+		out = append(out, parseUvLock(text)...)
+	}
 	if text, ok := read("Pipfile.lock"); ok {
 		out = append(out, parsePipfileLock(text)...)
 	}
@@ -575,9 +584,22 @@ func parseGoModLock(text string) []lockPkg {
 // every locked package with its exact version, an edge from the project to
 // each direct dependency, and the edges between packages the lockfile
 // records. It returns false when there is no lockfile.
-func lockedGraph(root model.Package, locked []lockPkg) ([]model.Package, []model.GraphEdge, bool) {
+//
+// provenance is the name of the lockfile the packages came from, and
+// manifest the name of the manifest that declared the direct dependencies
+// ("" when none was found, in which case the lockfile name stands in).
+// Every edge carries where it was recorded: the lockfile for edges between
+// locked packages, the manifest for the project's own requires, and
+// "inferred" for the root edges synthesized for packages nothing else needs.
+func lockedGraph(root model.Package, locked []lockPkg, provenance, manifest string) ([]model.Package, []model.GraphEdge, bool) {
 	if len(locked) == 0 {
 		return nil, nil, false
+	}
+	if provenance == "" {
+		provenance = "lockfile"
+	}
+	if manifest == "" {
+		manifest = provenance
 	}
 	pkgs := []model.Package{root}
 	var edges []model.GraphEdge
@@ -592,9 +614,9 @@ func lockedGraph(root model.Package, locked []lockPkg) ([]model.Package, []model
 			continue
 		}
 		added[p] = true
-		pkgs = append(pkgs, model.Package{PURL: p, Name: l.Name, Version: l.Version, Ecosystem: l.Ecosystem, Direct: l.Direct, Source: l.Source})
+		pkgs = append(pkgs, model.Package{PURL: p, Name: l.Name, Version: l.Version, Ecosystem: l.Ecosystem, Direct: l.Direct, Source: l.Source, Resolution: "lockfile"})
 		if l.Direct {
-			edges = append(edges, model.GraphEdge{Source: root.PURL, Target: p})
+			edges = append(edges, model.GraphEdge{Source: root.PURL, Target: p, Kind: "manifest", From: manifest})
 		}
 	}
 	hasParent := map[model.PURL]bool{}
@@ -602,7 +624,7 @@ func lockedGraph(root model.Package, locked []lockPkg) ([]model.Package, []model
 		from := purls[l.key()]
 		for _, dk := range l.Deps {
 			if to, ok := purls[dk]; ok && to != from {
-				edges = append(edges, model.GraphEdge{Source: from, Target: to})
+				edges = append(edges, model.GraphEdge{Source: from, Target: to, Kind: "lockfile", From: provenance})
 				hasParent[to] = true
 			}
 		}
@@ -613,7 +635,7 @@ func lockedGraph(root model.Package, locked []lockPkg) ([]model.Package, []model
 	for _, l := range locked {
 		p := purls[l.key()]
 		if !l.Direct && !hasParent[p] {
-			edges = append(edges, model.GraphEdge{Source: root.PURL, Target: p})
+			edges = append(edges, model.GraphEdge{Source: root.PURL, Target: p, Kind: "inferred", From: provenance})
 		}
 	}
 	return pkgs, edges, true

@@ -840,6 +840,8 @@ export const es: Catalog = {
   'settings.serverType': 'Tipo de servidor',
   'settings.showMinimap': 'Mostrar el minimapa',
   'settings.showMinimapHint': 'Un contorno translúcido de todo el archivo sobre el borde derecho del editor; los hallazgos aparecen con su color. Haz clic en él o arrástralo para desplazarte.',
+  'settings.autoClosePairs': 'Cerrar automáticamente paréntesis y comillas',
+  'settings.autoClosePairsHint': 'Inserta el carácter de cierre al escribir (), [], {}, "", \'\' o ``.',
   'settings.showPane': 'Mostrar {name}',
   'settings.sourceFolder': 'carpeta',
   'settings.sourcesConfirmDelete': 'Confirmar la eliminación',

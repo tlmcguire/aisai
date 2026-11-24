@@ -6,6 +6,7 @@ import { fileSymbol, isScanned } from '../lib/langicons';
 import { severityClass } from '../lib/severity';
 import { maxSeverity } from '../api/types';
 import { useFindingsStore } from '../state/findings';
+import { selectProblemCountsByFile, useProblemsStore } from '../state/problems';
 import { useWorkspaceStore } from '../state/workspace';
 
 /**
@@ -136,9 +137,16 @@ export function createFileTree(controller: AppController, container: HTMLElement
     useWorkspaceStore.getState().toggleExpanded(path);
   };
 
-  const row = (node: FileNode, depth: number, isOpen: boolean): HTMLElement => {
+  const row = (
+    node: FileNode,
+    depth: number,
+    isOpen: boolean,
+    problemCounts: Map<string, { errors: number; warnings: number }>,
+  ): HTMLElement => {
     const isDir = node.type === 'dir';
     const count = node.findingCount ?? 0;
+    const prob = !isDir ? problemCounts.get(node.path) : undefined;
+    const probTotal = (prob?.errors ?? 0) + (prob?.warnings ?? 0);
     const ext = extOf(node.name);
     const scanned = isScanned(node.name);
     const selected = !isDir && node.path === selectedPath();
@@ -168,6 +176,13 @@ export function createFileTree(controller: AppController, container: HTMLElement
       h('span', { class: `twisty${isDir ? '' : ' leaf'}`, 'aria-hidden': 'true' }),
       isDir ? h('span', { class: `folder-icon${isOpen ? ' is-open' : ''}`, 'aria-hidden': 'true' }) : symbol,
       h('span', { class: 'name' }, ...highlight(node.name)),
+      probTotal
+        ? h('span', {
+            class: `tree-problem-badge ${prob && prob.errors > 0 ? 'is-error' : 'is-warning'}`,
+            text: prob && prob.errors > 0 ? `${prob.errors}E` : `${prob?.warnings ?? 0}W`,
+            title: `${prob?.errors ?? 0} errors, ${prob?.warnings ?? 0} warnings`,
+          })
+        : null,
       count
         ? h('span', {
             class: `count ${severityClass(node.maxSeverity ?? 'info')}`,
@@ -200,11 +215,12 @@ export function createFileTree(controller: AppController, container: HTMLElement
     const fragment = document.createDocumentFragment();
     let shown = 0;
 
+    const problemCounts = selectProblemCountsByFile(useProblemsStore.getState());
     const walk = (node: FileNode, depth: number): void => {
       if (filtering && !matches(node)) return;
       // While filtering every matching folder is open, so a hit is never hidden.
       const isOpen = node.type === 'dir' && (filtering || expanded.has(node.path));
-      fragment.append(row(node, depth, isOpen));
+      fragment.append(row(node, depth, isOpen, problemCounts));
       shown += 1;
       if (isOpen) for (const child of sorted(node.children)) walk(child, depth + 1);
     };
@@ -364,6 +380,7 @@ export function createFileTree(controller: AppController, container: HTMLElement
   const unsubscribeFindings = useFindingsStore.subscribe((state, previous) => {
     if (state.findings !== previous.findings) render();
   });
+  const unsubscribeProblems = useProblemsStore.subscribe(() => render());
 
   render();
 
@@ -373,6 +390,7 @@ export function createFileTree(controller: AppController, container: HTMLElement
       window.clearTimeout(filterTimer);
       unsubscribe();
       unsubscribeFindings();
+      unsubscribeProblems();
     },
   };
 }

@@ -39,6 +39,10 @@ const (
 	SourceDepsDev = "deps.dev"
 	// SourcePyPIMetadata marks a resolution derived from PyPI metadata.
 	SourcePyPIMetadata = "pypi-metadata"
+	// SourceNPMRegistry marks a resolution derived from the npm registry.
+	SourceNPMRegistry = "npm-registry"
+	// SourceCratesRegistry marks a resolution derived from the crates.io index.
+	SourceCratesRegistry = "crates-registry"
 	// SourceRootOnly marks a graph reduced to the root package because no
 	// resolver could answer.
 	SourceRootOnly = "root-only"
@@ -61,6 +65,10 @@ type Options struct {
 	// PyPI is the client used for metadata lookups. When nil a default
 	// client is created.
 	PyPI *pypi.Client
+	// NPMRegistry is the npm registry root. It defaults to "https://registry.npmjs.org".
+	NPMRegistry string
+	// CratesIndex is the crates.io sparse index root. It defaults to "https://index.crates.io".
+	CratesIndex string
 }
 
 // Resolution is the resolved dependency graph of one root package.
@@ -77,10 +85,12 @@ type Resolution struct {
 
 // Resolver resolves dependency graphs.
 type Resolver struct {
-	baseURL   string
-	userAgent string
-	http      *http.Client
-	pypi      *pypi.Client
+	baseURL       string
+	userAgent     string
+	http          *http.Client
+	pypi          *pypi.Client
+	npmBaseURL    string
+	cratesBaseURL string
 }
 
 // NewResolver returns a resolver configured by opts.
@@ -101,11 +111,15 @@ func NewResolver(opts Options) *Resolver {
 	if client == nil {
 		client = pypi.NewClient(pypi.ClientOptions{Timeout: timeout, UserAgent: agent})
 	}
+	npmBase := strings.TrimRight(strings.TrimSpace(opts.NPMRegistry), "/")
+	cratesBase := strings.TrimRight(strings.TrimSpace(opts.CratesIndex), "/")
 	return &Resolver{
-		baseURL:   base,
-		userAgent: agent,
-		http:      &http.Client{Timeout: timeout},
-		pypi:      client,
+		baseURL:       base,
+		userAgent:     agent,
+		http:          &http.Client{Timeout: timeout},
+		pypi:          client,
+		npmBaseURL:    npmBase,
+		cratesBaseURL: cratesBase,
 	}
 }
 
@@ -139,7 +153,22 @@ func (r *Resolver) ResolveFor(ctx context.Context, eco, name, version string) (*
 		if err == nil {
 			return res, nil
 		}
-		log.Printf("deps: deps.dev resolution failed for %s %s@%s: %v; scanning the root package only", eco, name, version, err)
+		log.Printf("deps: deps.dev resolution failed for %s %s@%s: %v", eco, name, version, err)
+		// Try ecosystem-specific registry fallbacks.
+		switch eco {
+		case registry.NPM:
+			res, fallbackErr := r.resolveFromNPMRegistry(ctx, name, version)
+			if fallbackErr == nil {
+				return res, nil
+			}
+			log.Printf("deps: npm registry fallback failed for %s@%s: %v; scanning the root package only", name, version, fallbackErr)
+		case registry.Crate:
+			res, fallbackErr := r.resolveFromCratesRegistry(ctx, name, version)
+			if fallbackErr == nil {
+				return res, nil
+			}
+			log.Printf("deps: crates registry fallback failed for %s@%s: %v; scanning the root package only", name, version, fallbackErr)
+		}
 		b := newGraphBuilder(eco, name, version)
 		b.addPackage(name, version, true)
 		b.source = SourceRootOnly
@@ -432,6 +461,15 @@ func newGraphBuilder(eco, name, version string) *graphBuilder {
 
 // addPackage records a package, tracking version conflicts per name.
 func (b *graphBuilder) addPackage(name, version string, direct bool) {
+	b.addPackageWith(name, version, direct, "")
+}
+
+// addPackageWith records a package with an explicit resolution source.
+//
+// resolution is the value stored in Package.Resolution. An empty value leaves
+// the field unset. Callers in the registry fallback pass "registry" so the
+// rendered graph can show how each node's version was established.
+func (b *graphBuilder) addPackageWith(name, version string, direct bool, resolution string) {
 	key := packageKey(name, version)
 	if b.seen[key] {
 		return
@@ -447,14 +485,18 @@ func (b *graphBuilder) addPackage(name, version string, direct bool) {
 			b.recordConflict(normalized)
 		}
 	}
-	b.packages = append(b.packages, model.Package{
+	pkg := model.Package{
 		PURL:        model.PackageURLFor(b.eco, name, version),
 		Name:        name,
 		Version:     version,
 		Ecosystem:   b.eco,
 		Direct:      direct,
 		MaxSeverity: model.SeverityInfo,
-	})
+	}
+	if resolution != "" {
+		pkg.Resolution = resolution
+	}
+	b.packages = append(b.packages, pkg)
 }
 
 // recordConflict notes that a package name appears with several versions.

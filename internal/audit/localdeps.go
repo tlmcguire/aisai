@@ -25,8 +25,8 @@ var (
 )
 
 // readLocalDeps lists the dependencies a project folder declares, read from the
-// manifests at its top level: requirements*.txt, pyproject.toml, package.json,
-// go.mod and Cargo.toml.
+// manifests at its top level and immediate visible subfolders: requirements*.txt,
+// pyproject.toml, package.json, go.mod and Cargo.toml.
 //
 // Only what the manifests say is listed. Nothing is resolved, so the graph of
 // a folder is the project and its direct dependencies, with the version range
@@ -34,34 +34,40 @@ var (
 func readLocalDeps(dir string) ([]localDep, []string) {
 	var deps []localDep
 	var found []string
-	read := func(name string) (string, bool) {
-		data, err := os.ReadFile(filepath.Join(dir, name))
-		if err != nil || len(data) > 2<<20 {
-			return "", false
+	seenFound := map[string]bool{}
+	for _, d := range lockfileDirs(dir) {
+		read := func(name string) (string, bool) {
+			data, err := os.ReadFile(filepath.Join(d, name))
+			if err != nil || len(data) > 2<<20 {
+				return "", false
+			}
+			if !seenFound[name] {
+				seenFound[name] = true
+				found = append(found, name)
+			}
+			return string(data), true
 		}
-		found = append(found, name)
-		return string(data), true
-	}
 
-	if matches, _ := filepath.Glob(filepath.Join(dir, "requirements*.txt")); len(matches) > 0 {
-		sort.Strings(matches)
-		for _, m := range matches {
-			if text, ok := read(filepath.Base(m)); ok {
-				deps = append(deps, parseRequirements(text)...)
+		if matches, _ := filepath.Glob(filepath.Join(d, "requirements*.txt")); len(matches) > 0 {
+			sort.Strings(matches)
+			for _, m := range matches {
+				if text, ok := read(filepath.Base(m)); ok {
+					deps = append(deps, parseRequirements(text)...)
+				}
 			}
 		}
-	}
-	if text, ok := read("pyproject.toml"); ok {
-		deps = append(deps, parsePyproject(text)...)
-	}
-	if text, ok := read("package.json"); ok {
-		deps = append(deps, parsePackageJSON(text)...)
-	}
-	if text, ok := read("go.mod"); ok {
-		deps = append(deps, parseGoMod(text)...)
-	}
-	if text, ok := read("Cargo.toml"); ok {
-		deps = append(deps, parseCargo(text)...)
+		if text, ok := read("pyproject.toml"); ok {
+			deps = append(deps, parsePyproject(text)...)
+		}
+		if text, ok := read("package.json"); ok {
+			deps = append(deps, parsePackageJSON(text)...)
+		}
+		if text, ok := read("go.mod"); ok {
+			deps = append(deps, parseGoMod(text)...)
+		}
+		if text, ok := read("Cargo.toml"); ok {
+			deps = append(deps, parseCargo(text)...)
+		}
 	}
 	return deps, found
 }
@@ -182,23 +188,51 @@ func parseCargo(text string) []localDep {
 }
 
 // localGraph turns the declared dependencies of a folder into packages and
-// edges below its root package.
-func localGraph(root model.Package, deps []localDep) ([]model.Package, []model.GraphEdge) {
+// edges below its root package. manifest names the file the declarations
+// came from, which is where the edges are recorded. Every version that is a
+// range rather than an exact pin is reported as a skipped node, so the audit
+// says so instead of silently showing an unresolved requirement.
+func localGraph(root model.Package, deps []localDep, manifest string) ([]model.Package, []model.GraphEdge, []model.SkippedNode) {
+	if manifest == "" {
+		manifest = "manifest"
+	}
 	pkgs := []model.Package{root}
 	var edges []model.GraphEdge
+	var skipped []model.SkippedNode
 	seen := map[model.PURL]bool{root.PURL: true}
 	for _, d := range deps {
 		version := d.Version
 		if version == "" {
 			version = "*"
 		}
+		if isVersionRange(version) {
+			skipped = append(skipped, model.SkippedNode{
+				Ecosystem: d.Ecosystem,
+				Name:      d.Name,
+				Version:   version,
+				Reason:    "unresolved-range",
+				Note:      "declared in " + manifest + "; the range was not resolved",
+			})
+		}
 		p := model.PackageURLFor(d.Ecosystem, d.Name, version)
 		if seen[p] {
 			continue
 		}
 		seen[p] = true
-		pkgs = append(pkgs, model.Package{PURL: p, Name: d.Name, Version: version, Ecosystem: d.Ecosystem, Direct: true})
-		edges = append(edges, model.GraphEdge{Source: root.PURL, Target: p})
+		pkgs = append(pkgs, model.Package{PURL: p, Name: d.Name, Version: version, Ecosystem: d.Ecosystem, Direct: true, Resolution: "manifest"})
+		edges = append(edges, model.GraphEdge{Source: root.PURL, Target: p, Kind: "manifest", From: manifest})
 	}
-	return pkgs, edges
+	return pkgs, edges, skipped
+}
+
+// isVersionRange reports whether a declared version is a range — anything
+// that is not one exact version. A dependency pinned to "1.2.3" says exactly
+// what will be installed; "^1.2", ">=1.2" or a bare "*" does not, and none
+// of those can be looked up in an advisory database by name and version.
+func isVersionRange(version string) bool {
+	v := strings.TrimSpace(version)
+	if v == "" || v == "*" {
+		return true
+	}
+	return strings.ContainsAny(v, "<>~=!^*")
 }

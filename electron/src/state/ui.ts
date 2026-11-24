@@ -217,7 +217,7 @@ export interface UiState {
   setExpandedGraph: (kind: GraphKind | null) => void;
 }
 
-export type BottomView = 'terminal' | 'debug';
+export type BottomView = 'terminal' | 'debug' | 'problems';
 
 export const useUiStore = create<UiState>((set) => ({
   activeTab: 'code',

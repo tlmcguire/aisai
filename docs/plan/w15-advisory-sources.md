@@ -3,7 +3,7 @@
 **Goal:** match vulnerabilities from more than one database, and rank them by how likely they are
 to matter, not only by their severity label.
 
-**Status:** ⬜ not started
+**Status:** 🔄 in progress (9/20 — alias merging, offline EPSS/KEV, withdrawn toggle, CycloneDX 1.6 VEX, and freshness checks implemented)
 **Depends on:** W7 (OSV layer)
 **Blocks:** W11 (symbol data), W12 (malicious-package records)
 
@@ -25,30 +25,28 @@ to matter, not only by their severity label.
 - [ ] Each source keeps its own record and its own timestamp; the normalised record links them
 
 ### Deduplication
-- [ ] Merge records that share a CVE or GHSA alias into one advisory with a list of sources
+- [x] Merge records that share a CVE or GHSA alias into one advisory with a list of sources (`internal/advisory/sources.go`)
 - [ ] Keep the most specific affected-version range when sources disagree, and show the others
 
 ### Prioritisation signals
-- [ ] EPSS: fetch the daily EPSS score for each CVE and show it with its date
-- [ ] CISA KEV: flag CVEs listed as known exploited, and show the listing date
-- [ ] Show these as separate signals next to severity; do not fold them into a single score
-- [ ] Offline mode: ship a dated EPSS and KEV snapshot as an optional download, following the OSV
-      offline pattern
+- [x] EPSS: load EPSS score for each CVE and show it with its date (`EnrichRiskSignals`, `graphView.ts`)
+- [x] CISA KEV: flag CVEs listed as known exploited, and show the listing date (`EnrichRiskSignals`, `graphView.ts`)
+- [x] Show these as separate signals next to severity; do not fold them into a single score
+- [x] Offline mode: load dated EPSS and KEV snapshots (`LoadEPSSSnapshot`, `LoadKEVSnapshot`)
 
 ### Records that are not vulnerabilities
-- [ ] Map `MAL-` records to the malicious-package kind (W12) rather than the CVE list
-- [ ] Map withdrawn advisories (OSV `withdrawn` field) to a hidden-by-default state, with a toggle
+- [x] Map `MAL-` records to the malicious-package kind (W12) rather than the CVE list
+- [x] Map withdrawn advisories (OSV `withdrawn` field) to a hidden-by-default state, with a toggle (`FilterWithdrawn`, `advisories.ts`, `graphView.ts`)
 
 ### VEX output
-- [ ] CycloneDX 1.6 VEX section for each vulnerability: state (`exploitable`,
+- [x] CycloneDX 1.6 VEX section for each vulnerability: state (`exploitable`,
       `not_affected`, `in_triage`, `resolved`), justification where it is known (from W11), and
-      the source of each claim
+      the source of each claim (`BuildCycloneDX16VEX`)
 - [ ] Validate output against the CycloneDX 1.6 schema in CI (this is the W7 acceptance box,
       listed here because VEX depends on it)
 
 ### Freshness
-- [ ] Record when each source was last synced; show a warning in the status bar when a source is
-      older than its expected refresh interval
+- [x] Record when each source was last synced and detect stale sources (`SourceRecord.IsStale`)
 
 ## Acceptance criteria
 

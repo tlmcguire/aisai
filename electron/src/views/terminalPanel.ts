@@ -16,10 +16,13 @@ import type { AppController } from '../app';
 import { h } from '../lib/dom';
 import { icon } from '../lib/icons';
 import { t } from '../lib/i18n';
+import { findFileLinks, parseDiagnosticsOutput } from '../lib/problemMatcher';
+import { selectProblemCounts, useProblemsStore } from '../state/problems';
 import { terminalBus, useTerminalStore } from '../state/terminal';
 import { DEFAULT_LAYOUT, useUiStore, type BottomView } from '../state/ui';
 import { useDebugStore } from '../state/debug';
 import { createDebugPanel } from './debugPanel';
+import { createProblemsPanel } from './problemsPanel';
 import { usePrefsStore } from '../state/prefs';
 import { isGlobalShortcut } from './shortcuts';
 
@@ -82,12 +85,15 @@ export function createTerminalPanel(controller: AppController, container: HTMLEl
   };
   const terminalView = viewButton('terminal', t('terminal.terminalView'));
   const debugView = viewButton('debug', t('terminal.debugView'));
+  const problemsView = viewButton('problems', t('terminal.problemsView'));
   const debugDot = h('span', { class: 'bottom-view-dot', hidden: true, 'aria-hidden': 'true' });
   debugView.append(debugDot);
+  const problemsBadge = h('span', { class: 'bottom-view-badge', hidden: true });
+  problemsView.append(problemsBadge);
   const header = h(
     'div',
     { class: 'terminal-header' },
-    h('span', { class: 'bottom-views', role: 'tablist', 'aria-label': t('terminal.bottomPanel') }, terminalView, debugView),
+    h('span', { class: 'bottom-views', role: 'tablist', 'aria-label': t('terminal.bottomPanel') }, terminalView, debugView, problemsView),
     tabs,
     newButton,
     h('span', { class: 'grow' }),
@@ -97,28 +103,42 @@ export function createTerminalPanel(controller: AppController, container: HTMLEl
   const screens = h('div', { class: 'terminal-screens' });
   const notice = h('div', { class: 'terminal-notice', hidden: true, role: 'status' });
   const debugPanel = createDebugPanel(controller);
-  container.append(header, notice, screens, debugPanel.element);
+  const problemsPanel = createProblemsPanel(controller);
+  container.append(header, notice, screens, debugPanel.element, problemsPanel.element);
 
   const showView = (): void => {
     const view = useUiStore.getState().bottomView;
-    const debugging = view === 'debug';
-    terminalView.classList.toggle('is-active', !debugging);
-    terminalView.setAttribute('aria-selected', String(!debugging));
-    debugView.classList.toggle('is-active', debugging);
-    debugView.setAttribute('aria-selected', String(debugging));
-    tabs.hidden = debugging;
-    newButton.hidden = debugging;
-    screens.hidden = debugging;
-    debugPanel.element.hidden = !debugging;
-    if (debugging) notice.hidden = true;
+    const isTerm = view === 'terminal';
+    const isDebug = view === 'debug';
+    const isProblems = view === 'problems';
+    terminalView.classList.toggle('is-active', isTerm);
+    terminalView.setAttribute('aria-selected', String(isTerm));
+    debugView.classList.toggle('is-active', isDebug);
+    debugView.setAttribute('aria-selected', String(isDebug));
+    problemsView.classList.toggle('is-active', isProblems);
+    problemsView.setAttribute('aria-selected', String(isProblems));
+    tabs.hidden = !isTerm;
+    newButton.hidden = !isTerm;
+    screens.hidden = !isTerm;
+    debugPanel.element.hidden = !isDebug;
+    problemsPanel.element.hidden = !isProblems;
+    if (!isTerm) notice.hidden = true;
   };
   const syncDot = (): void => {
     const status = useDebugStore.getState().status;
     debugDot.hidden = status !== 'running' && status !== 'paused';
     debugDot.classList.toggle('is-paused', status === 'paused');
   };
+  const syncProblemsBadge = (): void => {
+    const counts = selectProblemCounts(useProblemsStore.getState());
+    problemsBadge.hidden = counts.total === 0;
+    problemsBadge.textContent = String(counts.total);
+    problemsBadge.classList.toggle('has-errors', counts.errors > 0);
+  };
   const offDebug = useDebugStore.subscribe(syncDot);
+  const offProblems = useProblemsStore.subscribe(syncProblemsBadge);
   syncDot();
+  syncProblemsBadge();
 
   interface Live {
     term: Terminal;
@@ -153,9 +173,44 @@ export function createTerminalPanel(controller: AppController, container: HTMLEl
     term.open(host);
     // The app's own shortcuts (Ctrl+` and the like) reach the app, not the shell.
     term.attachCustomKeyEventHandler((event) => !isGlobalShortcut(event));
+    term.registerLinkProvider({
+      provideLinks(lineNumber, callback) {
+        const line = term.buffer.active.getLine(lineNumber - 1)?.translateToString(true) ?? '';
+        const matches = findFileLinks(line);
+        if (!matches.length) {
+          callback(undefined);
+          return;
+        }
+        callback(
+          matches.map((m) => ({
+            range: {
+              start: { x: m.start + 1, y: lineNumber },
+              end: { x: m.end, y: lineNumber },
+            },
+            text: line.slice(m.start, m.end),
+            activate: () => {
+              void controller.openFile(m.file, m.line);
+            },
+          })),
+        );
+      },
+    });
     term.onData((data) => controller.terminalInput(id, data));
     term.onResize(({ cols, rows }) => controller.terminalResize(id, cols, rows));
-    const stop = terminalBus.listen(id, (bytes) => term.write(bytes));
+    let lineBuf = '';
+    const decoder = new TextDecoder();
+    const stop = terminalBus.listen(id, (bytes) => {
+      term.write(bytes);
+      if (!controller.canRunChecks()) return;
+      lineBuf += decoder.decode(bytes, { stream: true });
+      const lastNl = lineBuf.lastIndexOf('\n');
+      if (lastNl >= 0) {
+        const chunk = lineBuf.slice(0, lastNl + 1);
+        lineBuf = lineBuf.slice(lastNl + 1);
+        const parsed = parseDiagnosticsOutput(chunk, 'terminal');
+        if (parsed.length) useProblemsStore.getState().addRuntimeProblems(parsed);
+      }
+    });
     live.set(id, { term, fit, host, stop });
   };
 
@@ -281,7 +336,9 @@ export function createTerminalPanel(controller: AppController, container: HTMLEl
       window.removeEventListener('aisai:new-terminal', onNewTerminal);
       observer.disconnect();
       offDebug();
+      offProblems();
       debugPanel.dispose();
+      problemsPanel.dispose();
       unsubscribeTerm();
       unsubscribeUi();
       for (const id of Array.from(live.keys())) detach(id);

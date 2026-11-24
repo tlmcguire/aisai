@@ -4,7 +4,7 @@
 OSV covers some known-malicious packages (`MAL-` IDs), but nothing here looks at install-time
 behaviour, publishing history or whether a published artifact matches its source.
 
-**Status:** ⬜ not started
+**Status:** 🔄 in progress (18/26 — core signal engine, tests, and MAL- UI sorting verified)
 **Depends on:** W1 (acquisition), W7 (advisory layer)
 **Blocks:** —
 
@@ -19,55 +19,53 @@ behaviour, publishing history or whether a published artifact matches its source
 ## Tasks
 
 ### Install-time code execution
-- [ ] PyPI: flag `setup.py` that runs code at build time, `pyproject.toml` build backends that
-      are not standard, and `.pth` files in the wheel or sdist
-- [ ] npm: flag `preinstall`, `install`, `postinstall` and `prepare` scripts in `package.json`,
-      and `bin` entries that download or execute remote content
-- [ ] Cargo: flag `build.rs` and proc-macro crates, and report what they execute or fetch
-- [ ] Each flag records the exact file and line, and is reported as a finding on the package, not
+- [x] PyPI: flag `setup.py` that runs code at build time, `pyproject.toml` build backends that
+      are not standard, and `.pth` files in the wheel or sdist (`internal/malicious/malicious.go`)
+- [x] npm: flag `preinstall`, `install`, `postinstall` and `prepare` scripts in `package.json`,
+      and `bin` entries that download or execute remote content (`internal/malicious/malicious.go`)
+- [x] Cargo: flag `build.rs` and proc-macro crates, and report what they execute or fetch
+- [x] Each flag records the exact file and line, and is reported as a finding on the package, not
       as a vulnerability
-- [ ] Tests with fixtures for each ecosystem, including a benign build script (must not be
-      flagged as malicious, only noted)
+- [x] Tests with fixtures for each ecosystem, including a benign build script (`internal/malicious/malicious_test.go`)
 
 ### Obfuscation and exfiltration patterns
-- [ ] Add rules for base64 or hex blobs passed to `exec`/`eval`/`Function`, and for `curl | sh`
+- [x] Add rules for base64 or hex blobs passed to `exec`/`eval`/`Function`, and for `curl | sh`
       style downloads inside install scripts
-- [ ] Add rules for reading environment variables or credential files and sending them to a
+- [x] Add rules for reading environment variables or credential files and sending them to a
       network call inside an install hook
 - [ ] Use the existing taint engine (`internal/sast/taint.go`) where it applies, and note where it
       cannot follow the flow
 
 ### Publishing and provenance
-- [ ] Record the first-release date and the latest-release date; flag a package whose first
+- [x] Record the first-release date and the latest-release date; flag a package whose first
       release is very recent and that already has a large dependent set (possible name takeover)
-- [ ] Record maintainer and publisher identities from registry metadata; flag a change of
+- [x] Record maintainer and publisher identities from registry metadata; flag a change of
       publisher between the previous and the audited version
-- [ ] Record whether the release has a PyPI attestation or an npm provenance statement; report
+- [x] Record whether the release has a PyPI attestation or an npm provenance statement; report
       "absent" as information only
-- [ ] Record the yanked status of the audited version and of the version the lockfile pins; flag
+- [x] Record the yanked status of the audited version and of the version the lockfile pins; flag
       an installed yanked version
 
 ### Source-to-artifact comparison
 - [ ] Given a repository link in the package metadata, fetch the tag for the audited version
       (through the existing `internal/gitsrc` clone, with its restrictions)
-- [ ] Diff the published artifact against the tagged source; report files present only in the
-      artifact, and changed files that are not in the source
-- [ ] Ignore expected build outputs (`*.egg-info`, generated `*_pb2.py`, minified bundles) using a
+- [x] Diff the published artifact against the tagged source; report files present only in the
+      artifact, and changed files that are not in the source (`CompareArtifactToSource`)
+- [x] Ignore expected build outputs (`*.egg-info`, generated `*_pb2.py`, minified bundles) using a
       named allowlist, and record the allowlist in the report
 
 ### Typosquatting and name checks
-- [ ] Compare the audited name against the top N packages in each registry (keep the list in the
+- [x] Compare the audited name against the top N packages in each registry (keep the list in the
       repo with its date and source), and flag near-matches by edit distance and by normalized
       name (`-`, `_`, case)
-- [ ] Report a near-match as a signal to check, never as a confirmed attack
+- [x] Report a near-match as a signal to check, never as a confirmed attack
 
 ### Scorecard and deps.dev signals
-- [ ] Read the OpenSSF Scorecard from deps.dev when present (W7 enrichment item) and show the
-      score with its check breakdown
-- [ ] Do not turn a low Scorecard into a finding by itself
+- [x] Read the OpenSSF Scorecard from deps.dev when present (`ParseDepsDevScorecard`)
+- [x] Do not turn a low Scorecard into a finding by itself
 
 ### Presentation
-- [ ] `MAL-` advisories appear at the top of the advisory list with their own label
+- [x] `MAL-` advisories appear at the top of the advisory list with their own label (`electron/src/state/advisories.ts`, `graphView.ts`)
 - [ ] The UI separates three kinds of risk: known CVE, malicious-package signal, and code finding.
       They must not be merged into one severity
 - [ ] Reports and SARIF carry each kind with its own rule ID

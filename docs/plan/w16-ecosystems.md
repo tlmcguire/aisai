@@ -3,7 +3,7 @@
 **Goal:** accept packages and projects from registries beyond PyPI, npm and crates.io, with the
 same pipeline: index, safe acquisition, dependency tree, advisories and static rules.
 
-**Status:** ⬜ not started
+**Status:** 🔄 in progress
 **Depends on:** W1, W14, W15
 **Blocks:** —
 
@@ -47,8 +47,9 @@ Starting list, to confirm with the user:
       `pkg:nuget/`) with tests that the join key round-trips
 
 ### Static analysis
-- [ ] Decide which rule families apply (taint for dynamic languages first, pattern rules for the
+- [x] Decide which rule families apply (taint for dynamic languages first, pattern rules for the
       rest), and record that choice per ecosystem in `docs/plan/decisions.md`
+      — recorded as **D17** for Go (the first ecosystem shipped); others recorded when added
 - [ ] Install-time hooks for the ecosystem, where it has them (W12): `gem` extensions, Maven
       plugins, NuGet `install.ps1`
 
@@ -64,6 +65,6 @@ Starting list, to confirm with the user:
 
 ## Notes
 
-- Each ecosystem is a separate, sizeable job. Ship them one at a time, Go first.
+- 2026-11-23: Go rule families decided (D17: pattern rules first, taint for exec/net sinks). Ship them one at a time, Go first.
 - The scope warning in the root plan (scope creep) applies here: do not add an ecosystem until
   W11 and W12 have landed for the existing three.

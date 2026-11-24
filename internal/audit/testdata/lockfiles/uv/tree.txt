@@ -1,0 +1,11 @@
+demo v0.1.0
+├── click v8.1.7
+├── requests v2.31.0
+│   ├── certifi v2026.11.20
+│   ├── charset-normalizer v3.5.3
+│   ├── idna v3.20
+│   └── urllib3 v2.8.0
+└── pytest v7.4.0 (group: dev)
+    ├── iniconfig v2.3.1
+    ├── packaging v26.3
+    └── pluggy v1.7.0

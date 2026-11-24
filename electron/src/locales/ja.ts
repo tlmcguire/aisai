@@ -819,6 +819,8 @@ export const ja: Catalog = {
   'settings.serverType': 'サーバーの種類',
   'settings.showMinimap': 'ミニマップを表示',
   'settings.showMinimapHint': 'エディターの右端に、ファイル全体がすけすけした輪郭で重なります。検出事項はそれぞれの色で表示されます。クリックまたはドラッグでスクロールします。',
+  'settings.autoClosePairs': '括弧と引用符を自動で閉じる',
+  'settings.autoClosePairsHint': '()、[]、{}、""、\'\'、`` を入力したときに閉じ文字を自動で挿入します。',
   'settings.showPane': '{name} を表示',
   'settings.sourceFolder': 'フォルダー',
   'settings.sourcesConfirmDelete': '削除を確認',

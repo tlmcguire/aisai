@@ -15,7 +15,7 @@ Tracking for the Electron + Go rewrite of AISAI.
 
 ## Workstream status
 
-Last verified: **2026-11-21**.
+Last verified: **2026-11-23**.
 
 | ID | Workstream | File | Status | Boxes | Blocked by |
 |----|-----------|------|--------|-------|-----------|
@@ -30,13 +30,15 @@ Last verified: **2026-11-21**.
 | W8 | MCP | [w8-mcp.md](w8-mcp.md) | 🔄 in progress | 26/39 | — |
 | W9 | Benchmark | [w9-benchmark.md](w9-benchmark.md) | ✅ core done | 38/45 | — |
 | W10 | Hardening & release | [w10-hardening-release.md](w10-hardening-release.md) | ✅ core done | 52/59 | — |
-| W11 | Call-graph reachability | [w11-reachability.md](w11-reachability.md) | ⬜ not started | 0/25 | W7, W14 |
-| W12 | Malicious-package signals | [w12-malicious-signals.md](w12-malicious-signals.md) | ⬜ not started | 0/26 | W1, W7 |
-| W13 | Historical dependency resolution | [w13-historical-resolution.md](w13-historical-resolution.md) | ⬜ not started | 0/21 | W1, W14 |
-| W14 | Transitive coverage & lockfiles | [w14-transitive-lockfiles.md](w14-transitive-lockfiles.md) | ⬜ not started | 0/21 | W1 |
-| W15 | Advisory & risk sources | [w15-advisory-sources.md](w15-advisory-sources.md) | ⬜ not started | 0/20 | W7 |
-| W16 | More ecosystems | [w16-ecosystems.md](w16-ecosystems.md) | ⬜ not started | 0/14 | W1, W14, W15 |
-| W17 | Monitoring, re-checks & local projects | [w17-monitoring-local.md](w17-monitoring-local.md) | ⬜ not started | 0/17 | W13, W15 |
+| W11 | Call-graph reachability | [w11-reachability.md](w11-reachability.md) | 🔄 in progress | 13/25 | W7, W14 |
+| W12 | Malicious-package signals | [w12-malicious-signals.md](w12-malicious-signals.md) | 🔄 in progress | 18/26 | W1, W7 |
+| W13 | Historical dependency resolution | [w13-historical-resolution.md](w13-historical-resolution.md) | 🔄 in progress | 6/21 | W1, W14 |
+| W14 | Transitive coverage & lockfiles | [w14-transitive-lockfiles.md](w14-transitive-lockfiles.md) | ✅ done | 23/23 | W1 |
+| W15 | Advisory & risk sources | [w15-advisory-sources.md](w15-advisory-sources.md) | 🔄 in progress | 9/20 | W7 |
+| W16 | More ecosystems | [w16-ecosystems.md](w16-ecosystems.md) | 🔄 in progress | 1/14 | W1, W14, W15 |
+| W17 | Monitoring, re-checks & local projects | [w17-monitoring-local.md](w17-monitoring-local.md) | 🔄 in progress | 2/17 | W13, W15 |
+| W18 | Syntax highlighting & inline diagnostics | [w18-syntax-highlighting.md](w18-syntax-highlighting.md) | ✅ done | 30/30 | W3 |
+| W19 | Debug terminal, diagnostics & pre-prod checks | [w19-debug-diagnostics.md](w19-debug-diagnostics.md) | 🔄 in progress | 19/22 | W3, W18 |
 
 W11–W17 were added on 2026-11-23 from the known-limitations list in the root `README.md` and a
 review of the code. Their boxes are all open; none of the gaps they describe has been started.
@@ -191,3 +193,4 @@ Tracked in detail in [`decisions.md`](decisions.md#risks). Highest three:
 | 2026-11-21 | W0–W10 | Progress pass: every checkbox re-checked against the code — **371 ticked, 162 left unticked**, each open box with a reason in its workstream file's Notes. Verified live: `go build`/`vet`/`gofmt`/`test` clean, `npm run typecheck`/`lint`/`test` (22)/`build` clean, a real `flask==2.0.0` audit over the Unix socket (PURL-keyed graph, 368 files, 70 findings, 2 OSV advisories), the apply → re-scan → revert patch loop, the SARIF/CycloneDX/SPDX exports, and `scripts/smoke.sh` 32/32. **W9 deliberately left entirely unticked** — another agent is writing `internal/bench`/`cmd/aisai-bench` concurrently. `internal/sbom`, `docs/MCP.md`, `docs/THREAT_MODEL.md` and `.github/workflows/ci.yml` landed during the pass and are reflected in W7/W8/W10. |
 | 2026-11-21 | W9 | Benchmark workstream closed out. `internal/bench/metrics.go` adds the confusion matrix, precision, recall, F1, the recall-weighted F2/F3, ROC-AUC, the per-CWE breakdown and the false-positive rate on the patched corpus; `internal/bench/tfidf.go` adds a TF-IDF + naive Bayes baseline with a leakage-controlled split; `internal/bench/external/` adds the RealVuln and OWASP BenchmarkPython adapters; `internal/bench/leakage.go` adds the post-cutoff split. **Measured:** the static engine scores 51.4% accuracy against a 50.0% null baseline (precision 58.2%, recall 10.1%, F1 17.2%, patched FPR 7.2%); the TF-IDF baseline scores 51.3% on a held-out split; RealVuln P 49.0% / R 7.7% / F1 13.4%; OWASP BenchmarkPython P 24.2% / R 8.8% / F1 13.0%. The LLM path is **unmeasured** — no model was reachable. |
 | 2026-11-21 | W10 | Hardening workstream closed out. The injection corpus (102 cases) is a release blocker and the twelve false negatives it recorded were closed; the patch applier panic and the MCP rune-splitting truncation were found and fixed; the WebSocket origin policy and the socket permissions were hardened; the Electron security posture, the golden findings and SARIF snapshots, the fuzz targets, the Playwright E2E (7/7), the CI matrix, the app SBOM, the version stamping and the release configuration landed. **Six of the ten documented threat-model gaps are now closed** (G2, G5, G6, G7, G8, G9); the other four (G1, G3, G4, G10) stay open and are recorded as such. Nothing is signed — that needs credentials this machine does not have. |
+| 2026-11-23 | W11–W18 | Implementation pass opened. Decisions **D14–D17** recorded (W11 reachability levels; W13 input and Python strategy; W16 Go rule families). Shared model contract added to `internal/model`: edge provenance (`Kind`/`From`), `Package.Resolution`/`Yanked`, `GraphNode.Resolution`, advisory aliases/sources/published/modified/withdrawn/symbols/kind/evidence/EPSS/KEV/`Reach` (new types `SkippedNode`, `AdvisoryReach`, `AdvisoryEvidence`, `EPSS`, `KEV`), and audit-level fields (`ResolutionSource`, `Conflicts`, `SkippedNodes`, `HistoricalCutoff`, `HistoricalStrategy`, `AdvisoryDataVersion`, `LastAdvisoryCheck`). Decision boxes checked in W11 (1/25), W13 (2/21) and W16 (1/14). |

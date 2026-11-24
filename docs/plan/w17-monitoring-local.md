@@ -3,7 +3,7 @@
 **Goal:** keep audits current. New advisories and new malicious-package reports should reach
 existing audits, and a local project should be checked without a manual click.
 
-**Status:** ⬜ not started
+**Status:** 🔄 in progress (2/17 — opt-in auto-check setting for local projects implemented and tested)
 **Depends on:** W13 (historical trees), W15 (advisory sources)
 **Blocks:** —
 
@@ -17,8 +17,8 @@ existing audits, and a local project should be checked without a manual click.
 ## Tasks
 
 ### Automatic check for local projects
-- [ ] Settings option: run the dependency check automatically when a local project is opened
-- [ ] Default off, because the check sends package names and versions to osv.dev; say so in the
+- [x] Settings option: run the dependency check automatically when a local project is opened (`autoCheckLocalDeps` in `prefs.ts`, `accessibilitySettings.ts`, `app.ts`)
+- [x] Default off, because the check sends package names and versions to osv.dev; say so in the
       setting's description
 - [ ] Offline mode (W7 offline DB) never sends anything, regardless of this setting
 - [ ] The toolbar chip shows when the last check ran and against which advisory data

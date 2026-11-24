@@ -14,6 +14,8 @@ import { useAuditStore } from '../state/audit';
 import { useFindingsStore } from '../state/findings';
 import { useWorkspaceStore } from '../state/workspace';
 import { setBusy } from './toolbar';
+import { highlightCode } from '../lib/highlight';
+import { languageForFile } from '../lib/langicons';
 
 type DiffMode = 'split' | 'unified';
 
@@ -118,7 +120,7 @@ export function createDiffView(controller: AppController, container: HTMLElement
     return h('div', { class: 'hunk-header' }, ...children);
   }
 
-  const render = (): void => {
+  const render = async (): Promise<void> => {
     const patch = useWorkspaceStore.getState().patch;
     toolbar.hidden = !patch;
     splitButton.setAttribute('aria-pressed', String(mode === 'split'));
@@ -145,6 +147,28 @@ export function createDiffView(controller: AppController, container: HTMLElement
     const hunks = parseUnifiedDiff(patch.unified);
     const stats = diffStats(hunks);
 
+    // The language the diff lines are highlighted with, from the file the
+    // patch is applied to. The finding's file path is the best guess, and the
+    // path is passed to the highlighter so a file like go.mod resolves its
+    // module grammar, not the source grammar of the language.
+    const diffPath = finding?.file ?? useWorkspaceStore.getState().file?.path ?? '';
+    const diffLanguage = languageForFile(diffPath, '');
+
+    // Collect the highlight promises so the DOM is replaced only once all
+    // the lines have their spans, avoiding a flash of plain text.
+    const pending: Array<Promise<void>> = [];
+    const highlight = (textEl: HTMLElement, text: string, kind: string): void => {
+      if (diffLanguage && kind !== 'meta') {
+        pending.push(
+          highlightCode(text, diffLanguage, diffPath).then((lines) => {
+            textEl.innerHTML = lines.join('');
+          }),
+        );
+      } else {
+        textEl.textContent = text;
+      }
+    };
+
     const fragment = document.createDocumentFragment();
     fragment.append(
       h('div', { class: 'hunk-header' },
@@ -161,13 +185,15 @@ export function createDiffView(controller: AppController, container: HTMLElement
       const section = h('div', { class: 'hunk' }, hunkHeader(hunk, finding));
       if (mode === 'unified') {
         for (const line of hunk.lines) {
+          const textEl = h('span', { class: 'text' });
+          highlight(textEl, line.text, line.kind);
           section.appendChild(
             h(
               'div',
               { class: `diff-line ${line.kind}` },
               h('span', { class: 'no', text: line.newNo ? String(line.newNo) : '' }),
               h('span', { class: 'sign', text: signFor(line.kind) }),
-              h('span', { class: 'text', text: line.text }),
+              textEl,
             ),
           );
         }
@@ -176,22 +202,26 @@ export function createDiffView(controller: AppController, container: HTMLElement
         const left = h('div', {});
         const right = h('div', {});
         for (const row of toSideBySide(hunk)) {
+          const leftText = h('span', { class: 'text' });
+          highlight(leftText, row.left?.text ?? '', row.left?.kind ?? 'meta');
           left.appendChild(
             h(
               'div',
               { class: `diff-line ${row.left?.kind ?? 'meta'}` },
               h('span', { class: 'no', text: row.left?.oldNo ? String(row.left.oldNo) : '' }),
               h('span', { class: 'sign', text: row.left ? signFor(row.left.kind) : '' }),
-              h('span', { class: 'text', text: row.left?.text ?? '' }),
+              leftText,
             ),
           );
+          const rightText = h('span', { class: 'text' });
+          highlight(rightText, row.right?.text ?? '', row.right?.kind ?? 'meta');
           right.appendChild(
             h(
               'div',
               { class: `diff-line ${row.right?.kind ?? 'meta'}` },
               h('span', { class: 'no', text: row.right?.newNo ? String(row.right.newNo) : '' }),
               h('span', { class: 'sign', text: row.right ? signFor(row.right.kind) : '' }),
-              h('span', { class: 'text', text: row.right?.text ?? '' }),
+              rightText,
             ),
           );
         }
@@ -201,6 +231,9 @@ export function createDiffView(controller: AppController, container: HTMLElement
       fragment.appendChild(section);
     }
 
+    // Wait for all the highlights to finish before swapping the DOM, so
+    // the user never sees a flash of plain text.
+    await Promise.all(pending);
     body.replaceChildren(fragment);
   };
 
@@ -212,22 +245,22 @@ export function createDiffView(controller: AppController, container: HTMLElement
 
   const unsubscribe = useWorkspaceStore.subscribe((state, previous) => {
     if (state.patch !== previous.patch) {
-      render();
+      void render();
     }
   });
 
   const unsubscribeFindings = useFindingsStore.subscribe((state, previous) => {
     if (state.findings !== previous.findings) {
-      render();
+      void render();
     }
   });
 
   // Progress ticks arrive many times a second; only a change of job matters.
   const unsubscribeAudit = useAuditStore.subscribe((state, previous) => {
-    if (state.busy !== previous.busy || state.current !== previous.current) render();
+    if (state.busy !== previous.busy || state.current !== previous.current) void render();
   });
 
-  render();
+  void render();
 
   return {
     element: container,
