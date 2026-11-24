@@ -53,6 +53,10 @@ type RecheckPolicy struct {
 // AdvisoryCheck is the dated record of one advisory check of an audit.
 type AdvisoryCheck struct {
 	At time.Time `json:"at"`
+	// Tree names the dependency tree that was checked: "current", or
+	// "historical:<cutoff>" for the W13 tree. Records are compared only with
+	// records of the same tree.
+	Tree string `json:"tree"`
 	// Mode is "online" or "offline": where the data came from.
 	Mode string `json:"mode"`
 	// DataVersion names the advisory data the check used. An offline check
@@ -125,10 +129,68 @@ func dataVersion(st advisory.Status, at time.Time) string {
 	return "osv live, queried " + at.UTC().Format(time.RFC3339)
 }
 
-// storeCheck records the result of an advisory check: it updates the packages
-// and the audit's advisory list, keeps the dated record, marks advisories
-// found for the first time, and notifies the app of the ones a re-check added.
-func (m *Manager) storeCheck(a *Audit, id string, all []model.Advisory, byPkg map[string][]model.Advisory,
+// Tree labels. treeCurrent is the tree the audit was built with; a historical
+// tree is labelled with its cutoff.
+const (
+	treeCurrent    = "current"
+	treeHistorical = "historical:"
+)
+
+// ErrNoHistoricalTree is returned when a re-check asks for the historical tree
+// of an audit that has none resolved.
+var ErrNoHistoricalTree = errors.New("no historical tree is resolved for this audit: resolve one with a cutoff first")
+
+// activeTreeLocked names the tree the audit is on. The caller holds a.mu.
+func (a *Audit) activeTreeLocked() string {
+	if a.historicalOn {
+		return treeHistorical + a.historicalCutoff.UTC().Format(time.RFC3339)
+	}
+	return treeCurrent
+}
+
+// selectTreeLocked returns the label and copies of the packages and edges of
+// the tree asked for: "" is the tree the audit is on, "current" the tree the
+// audit was built with, and "historical" the W13 tree. The caller holds a.mu.
+func (a *Audit) selectTreeLocked(want string) (string, []model.Package, []model.GraphEdge, error) {
+	copyOf := func(pkgs []model.Package, edges []model.GraphEdge) ([]model.Package, []model.GraphEdge) {
+		return append([]model.Package(nil), pkgs...), append([]model.GraphEdge(nil), edges...)
+	}
+	switch want {
+	case "", a.activeTreeLocked():
+		pkgs, edges := copyOf(a.packages, a.edges)
+		return a.activeTreeLocked(), pkgs, edges, nil
+	case treeCurrent:
+		// Only a historical tree can be on while the current one is kept
+		// aside; otherwise the active tree is the current one.
+		if !a.historicalOn {
+			pkgs, edges := copyOf(a.packages, a.edges)
+			return treeCurrent, pkgs, edges, nil
+		}
+		pkgs, edges := copyOf(a.currentPackages, a.currentEdges)
+		return treeCurrent, pkgs, edges, nil
+	case "historical":
+		if !a.historicalOn {
+			return "", nil, nil, ErrNoHistoricalTree
+		}
+		pkgs, edges := copyOf(a.packages, a.edges)
+		return a.activeTreeLocked(), pkgs, edges, nil
+	}
+	return "", nil, nil, fmt.Errorf("unknown tree %q: use \"current\" or \"historical\"", want)
+}
+
+// treeLabelText is the wording of a finding's label for the tree it came from.
+func treeLabelText(tree string) string {
+	if tree == treeCurrent {
+		return "applies to the current version of this package"
+	}
+	return "applies to the audited version"
+}
+
+// storeCheck records the result of an advisory check of one tree. It keeps the
+// dated record and, per tree, marks advisories found for the first time and
+// notifies the app of the ones a later check added. The audit's own packages
+// and advisory list are updated only when the tree is the one the audit is on.
+func (m *Manager) storeCheck(a *Audit, id, tree string, all []model.Advisory, byPkg map[string][]model.Advisory,
 	checked int, failed []string, st advisory.Status, at time.Time) {
 
 	failedPkg := make(map[model.PURL]bool, len(failed))
@@ -139,49 +201,64 @@ func (m *Manager) storeCheck(a *Audit, id string, all []model.Advisory, byPkg ma
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
+	// The previous record of the same tree is the one this check is compared
+	// with. A record of the other tree never is.
 	var prev *AdvisoryCheck
-	if n := len(a.checks); n > 0 {
-		p := a.checks[n-1]
-		prev = &p
+	for i := len(a.checks) - 1; i >= 0; i-- {
+		if a.checks[i].Tree == tree {
+			p := a.checks[i]
+			prev = &p
+			break
+		}
 	}
 
-	// Track when each advisory was first seen. An advisory that a successful
-	// check no longer returns is forgotten, so it is "new" again if it comes
-	// back. An advisory of a package whose lookup failed is kept as it was.
 	if a.firstSeen == nil {
-		a.firstSeen = map[advKey]time.Time{}
-		a.newSince = map[advKey]time.Time{}
+		a.firstSeen = map[string]map[advKey]time.Time{}
+		a.newSince = map[string]map[advKey]time.Time{}
 	}
+	if a.firstSeen[tree] == nil {
+		a.firstSeen[tree] = map[advKey]time.Time{}
+		a.newSince[tree] = map[advKey]time.Time{}
+	}
+	firstSeen, newSince := a.firstSeen[tree], a.newSince[tree]
+
+	// An advisory that a successful check no longer returns is forgotten, so
+	// it is "new" again if it comes back. An advisory of a package whose lookup
+	// failed is kept as it was.
 	current := make(map[advKey]bool, len(all))
 	for _, adv := range all {
 		current[keyOf(adv)] = true
 	}
-	for k := range a.firstSeen {
+	for k := range firstSeen {
 		if !current[k] && !failedPkg[k.pkg] {
-			delete(a.firstSeen, k)
-			delete(a.newSince, k)
+			delete(firstSeen, k)
+			delete(newSince, k)
 		}
 	}
 	for _, adv := range all {
 		k := keyOf(adv)
-		if _, ok := a.firstSeen[k]; !ok {
-			a.firstSeen[k] = at
+		if _, ok := firstSeen[k]; !ok {
+			firstSeen[k] = at
 			if prev != nil {
-				a.newSince[k] = at
+				newSince[k] = at
 			}
 		}
 	}
+	label := treeLabelText(tree)
 	for i := range all {
-		all[i].NewSince = a.newSince[keyOf(all[i])]
+		all[i].NewSince = newSince[keyOf(all[i])]
+		all[i].Label = label
 	}
 	for _, advs := range byPkg {
 		for j := range advs {
-			advs[j].NewSince = a.newSince[keyOf(advs[j])]
+			advs[j].NewSince = newSince[keyOf(advs[j])]
+			advs[j].Label = label
 		}
 	}
 
 	check := AdvisoryCheck{
 		At:          at,
+		Tree:        tree,
 		Mode:        st.Mode,
 		DataVersion: dataVersion(st, at),
 		Checked:     checked,
@@ -193,25 +270,27 @@ func (m *Manager) storeCheck(a *Audit, id string, all []model.Advisory, byPkg ma
 		a.checks = append([]AdvisoryCheck(nil), a.checks[len(a.checks)-maxChecks:]...)
 	}
 
-	// The packages carry the advisories of the latest check, so a withdrawn
-	// advisory stops counting in the graph. A package whose lookup failed is
-	// left as it was.
-	for i := range a.packages {
-		advs, ok := byPkg[string(a.packages[i].PURL)]
-		if !ok {
-			continue
+	if tree == a.activeTreeLocked() {
+		// The packages carry the advisories of the latest check, so a withdrawn
+		// advisory stops counting in the graph. A package whose lookup failed is
+		// left as it was.
+		for i := range a.packages {
+			advs, ok := byPkg[string(a.packages[i].PURL)]
+			if !ok {
+				continue
+			}
+			a.packages[i].Vulnerabilities = advs
+			var max model.Severity
+			for _, adv := range advs {
+				max = model.MaxSeverity(max, adv.Severity)
+			}
+			a.packages[i].MaxSeverity = max
 		}
-		a.packages[i].Vulnerabilities = advs
-		var max model.Severity
-		for _, adv := range advs {
-			max = model.MaxSeverity(max, adv.Severity)
-		}
-		a.packages[i].MaxSeverity = max
+		a.advisories = all
+		a.advisoriesByPkg = byPkg
+		a.advisoriesFetched = true
+		a.advisoriesChecked = checked
 	}
-	a.advisories = all
-	a.advisoriesByPkg = byPkg
-	a.advisoriesFetched = true
-	a.advisoriesChecked = checked
 
 	if prev != nil {
 		var notes []Notification
@@ -320,7 +399,8 @@ func (m *Manager) Checks(id string) ([]AdvisoryCheck, error) {
 
 // ExportDiff returns, as JSON, what changed between two dated checks of an
 // audit: the advisories added, withdrawn and changed. The indexes refer to
-// the list Checks returns, oldest first.
+// the list Checks returns, oldest first. Two checks of different trees are not
+// comparable, so they are refused.
 func (m *Manager) ExportDiff(id string, from, to int) ([]byte, error) {
 	checks, err := m.Checks(id)
 	if err != nil {
@@ -329,22 +409,40 @@ func (m *Manager) ExportDiff(id string, from, to int) ([]byte, error) {
 	if from < 0 || from >= len(checks) || to < 0 || to >= len(checks) {
 		return nil, fmt.Errorf("audit %s has %d checks: indexes %d and %d are not both in range", id, len(checks), from, to)
 	}
+	if checks[from].Tree != checks[to].Tree {
+		return nil, fmt.Errorf("checks %d and %d are of different trees (%s, %s): compare checks of one tree", from, to, checks[from].Tree, checks[to].Tree)
+	}
 	return json.MarshalIndent(DiffChecks(checks[from], checks[to]), "", "  ")
 }
 
-// Recheck runs advisory matching again on the dependency list stored with an
-// audit. It does not download anything: the versions were recorded when the
-// audit was made.
+// Recheck runs advisory matching again on the dependency list of the tree the
+// audit is on. It is RecheckTree with the active tree.
+func (m *Manager) Recheck(ctx context.Context, id string) (*RecheckResult, error) {
+	return m.RecheckTree(ctx, id, "")
+}
+
+// RecheckTree runs advisory matching again on the stored dependency list of
+// one tree: "" for the tree the audit is on, "current" for the tree it was
+// built with, or "historical" for the W13 tree at its cutoff. Nothing is
+// downloaded: the versions were recorded when the audit was made. The result
+// compares the check with the previous check of the same tree.
 //
 // The check uses the advisory source in its current mode. Offline, it reads
 // the local database and sends no request. Online, it is subject to the rate
 // limit of the recheck policy.
-func (m *Manager) Recheck(ctx context.Context, id string) (*RecheckResult, error) {
-	if _, err := m.audit(id); err != nil {
+func (m *Manager) RecheckTree(ctx context.Context, id, tree string) (*RecheckResult, error) {
+	a, err := m.audit(id)
+	if err != nil {
 		return nil, err
 	}
 	if m.deps.Advisory == nil {
 		return nil, ErrNoAdvisorySource
+	}
+	a.mu.RLock()
+	label, _, _, selErr := a.selectTreeLocked(tree)
+	a.mu.RUnlock()
+	if selErr != nil {
+		return nil, selErr
 	}
 	st := m.AdvisoryStatus()
 	if !st.Available {
@@ -355,7 +453,7 @@ func (m *Manager) Recheck(ctx context.Context, id string) (*RecheckResult, error
 			return nil, err
 		}
 	}
-	if _, err := m.FetchAdvisories(ctx, id, true); err != nil {
+	if _, err := m.fetchAdvisories(ctx, id, true, tree); err != nil {
 		return nil, err
 	}
 
@@ -363,12 +461,18 @@ func (m *Manager) Recheck(ctx context.Context, id string) (*RecheckResult, error
 	if err != nil {
 		return nil, err
 	}
-	res := &RecheckResult{Check: checks[len(checks)-1]}
-	if len(checks) < 2 {
+	var same []AdvisoryCheck
+	for _, c := range checks {
+		if c.Tree == label {
+			same = append(same, c)
+		}
+	}
+	res := &RecheckResult{Check: same[len(same)-1]}
+	if len(same) < 2 {
 		res.First = true
 		res.Diff = DiffChecks(res.Check, res.Check)
 	} else {
-		res.Diff = DiffChecks(checks[len(checks)-2], res.Check)
+		res.Diff = DiffChecks(same[len(same)-2], res.Check)
 	}
 	return res, nil
 }
@@ -521,23 +625,33 @@ func (m *Manager) auditIDs() []string {
 	return ids
 }
 
-func lastCheckMode(checks []AdvisoryCheck) string {
-	if n := len(checks); n > 0 {
-		return checks[n-1].Mode
+// lastCheckOf returns the latest record of a tree, or nil.
+func lastCheckOf(checks []AdvisoryCheck, tree string) *AdvisoryCheck {
+	for i := len(checks) - 1; i >= 0; i-- {
+		if checks[i].Tree == tree {
+			return &checks[i]
+		}
+	}
+	return nil
+}
+
+func lastCheckMode(checks []AdvisoryCheck, tree string) string {
+	if c := lastCheckOf(checks, tree); c != nil {
+		return c.Mode
 	}
 	return ""
 }
 
-func lastCheckVersion(checks []AdvisoryCheck) string {
-	if n := len(checks); n > 0 {
-		return checks[n-1].DataVersion
+func lastCheckVersion(checks []AdvisoryCheck, tree string) string {
+	if c := lastCheckOf(checks, tree); c != nil {
+		return c.DataVersion
 	}
 	return ""
 }
 
-func lastCheckTime(checks []AdvisoryCheck) *time.Time {
-	if n := len(checks); n > 0 {
-		t := checks[n-1].At
+func lastCheckTime(checks []AdvisoryCheck, tree string) *time.Time {
+	if c := lastCheckOf(checks, tree); c != nil {
+		t := c.At
 		return &t
 	}
 	return nil

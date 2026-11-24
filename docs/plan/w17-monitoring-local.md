@@ -3,7 +3,7 @@
 **Goal:** keep audits current. New advisories and new malicious-package reports should reach
 existing audits, and a local project should be checked without a manual click.
 
-**Status:** 🟨 backend done (tests in `internal/audit/monitor_test.go`); UI and W13 still open
+**Status:** 🟨 backend done (tests in `internal/audit/monitor_test.go`); UI and the no-outside-notifications check still open
 **Depends on:** W13 (historical trees), W15 (advisory sources)
 **Blocks:** —
 
@@ -32,10 +32,10 @@ existing audits, and a local project should be checked without a manual click.
       audit, and the user is notified in the app
 
 ### Using historical resolution
-- [ ] A re-check can run against the historical tree from W13 as well as the current one, so the
-      user can see advisories that applied at the audit's date *(open, blocked: W13 is not built, so there is no historical tree yet)*
-- [ ] Label each finding in the re-check as `applies to the audited version` or
-      `applies to the current version of this package` *(open, blocked: needs the historical tree from W13 to label against)*
+- [x] A re-check can run against the historical tree from W13 as well as the current one, so the
+      user can see advisories that applied at the audit's date *(`Manager.RecheckTree("historical")`, test TestRecheckOfTheHistoricalTreeIsLabelledAndKeptApart)*
+- [x] Label each finding in the re-check as `applies to the audited version` or
+      `applies to the current version of this package`  *(each finding carries its tree label; same test)*
 
 ### Notifications
 - [x] In-app notification list with the audit name, the advisory ID, the severity and the date *(`Manager.Notifications`; no list view yet)*

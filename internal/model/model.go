@@ -209,6 +209,9 @@ type Advisory struct {
 	// for the package. It is zero for advisories present since the first
 	// lookup of the audit.
 	NewSince time.Time `json:"newSince,omitzero"`
+	// Label says which version the advisory applies to in the check that
+	// found it: the audited version (historical tree) or the current version.
+	Label string `json:"label,omitempty"`
 }
 
 // SkippedNode is a dependency that was not turned into a graph node, with

@@ -198,8 +198,10 @@ type Audit struct {
 	checks []AdvisoryCheck
 	// firstSeen is when each advisory was first found, and newSince the time
 	// a re-check first found it (absent for the advisories of the first check).
-	firstSeen map[advKey]time.Time
-	newSince  map[advKey]time.Time
+	// Both are kept per tree, keyed by the tree label, so a check of the
+	// historical tree never reads the current tree's history as its own.
+	firstSeen map[string]map[advKey]time.Time
+	newSince  map[string]map[advKey]time.Time
 }
 
 // NewManager creates an audit manager.
@@ -1332,9 +1334,9 @@ func (a *Audit) snapshot() *model.Audit {
 		SkippedNodes:     append([]model.SkippedNode(nil), a.skippedNodes...),
 
 		HistoricalNote:      a.historicalNote,
-		AdvisoryMode:        lastCheckMode(a.checks),
-		AdvisoryDataVersion: lastCheckVersion(a.checks),
-		AdvisoryCheckedAt:   lastCheckTime(a.checks),
+		AdvisoryMode:        lastCheckMode(a.checks, a.activeTreeLocked()),
+		AdvisoryDataVersion: lastCheckVersion(a.checks, a.activeTreeLocked()),
+		AdvisoryCheckedAt:   lastCheckTime(a.checks, a.activeTreeLocked()),
 	}
 	if a.historical != nil {
 		snap.HistoricalCutoff = a.historicalCutoff.UTC().Format(time.RFC3339)
