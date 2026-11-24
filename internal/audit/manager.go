@@ -65,6 +65,13 @@ type Deps struct {
 	// are disabled.
 	Detector *scan.Detector
 	Emit     Emitter
+	// AutoCheckLocal runs the advisory check of a local project as soon as
+	// the project is opened. Off by default: it sends package names and
+	// versions to the advisory source (never in offline mode).
+	AutoCheckLocal bool
+	// Recheck is the scheduled re-check policy and the rate limit on online
+	// advisory requests made by re-checks.
+	Recheck RecheckPolicy
 }
 
 // Manager owns the set of audits for the process.
@@ -73,6 +80,18 @@ type Manager struct {
 
 	mu     sync.RWMutex
 	audits map[string]*Audit
+
+	// now is the clock. Tests replace it to exercise the rate limit.
+	now func() time.Time
+	// rateMu guards lastOnline, the start of the last online advisory request
+	// made by a re-check.
+	rateMu     sync.Mutex
+	lastOnline time.Time
+
+	// notesMu guards the in-app notification list.
+	notesMu    sync.Mutex
+	notes      []Notification
+	nextNoteID int
 }
 
 // The sources an audit can be created from.
@@ -149,11 +168,17 @@ type Audit struct {
 	// "never fetched". Without it an audit whose packages have no known
 	// advisories would re-query the source on every request.
 	advisoriesFetched bool
+	// checks are the dated records of every advisory check, oldest first.
+	checks []AdvisoryCheck
+	// firstSeen is when each advisory was first found, and newSince the time
+	// a re-check first found it (absent for the advisories of the first check).
+	firstSeen map[advKey]time.Time
+	newSince  map[advKey]time.Time
 }
 
 // NewManager creates an audit manager.
 func NewManager(d Deps) *Manager {
-	return &Manager{deps: d, audits: map[string]*Audit{}}
+	return &Manager{deps: d, audits: map[string]*Audit{}, now: time.Now}
 }
 
 // Create allocates an audit of a published package and its workspace, but
@@ -482,7 +507,13 @@ func (m *Manager) runLocal(ctx context.Context, a *Audit) error {
 	a.skippedRepos = res.NestedRepos
 	a.mu.Unlock()
 
-	return m.finishRun(ctx, a, files)
+	if err := m.finishRun(ctx, a, files); err != nil {
+		return err
+	}
+	if m.deps.AutoCheckLocal && m.deps.Advisory != nil {
+		m.autoCheckLocal(a.ID)
+	}
+	return nil
 }
 
 // finishRun stores the parsed files of an audit, builds the retrieval index
@@ -1198,10 +1229,13 @@ func (a *Audit) snapshot() *model.Audit {
 		Source:       a.source,
 		Ecosystem:    a.ecosystem,
 
-		SandboxBytes:   a.sandboxBytes,
-		SourcesDeleted: a.sourcesDeleted,
-		Truncated:      a.truncated,
-		SkippedRepos:   append([]string(nil), a.skippedRepos...),
+		SandboxBytes:        a.sandboxBytes,
+		SourcesDeleted:      a.sourcesDeleted,
+		Truncated:           a.truncated,
+		SkippedRepos:        append([]string(nil), a.skippedRepos...),
+		AdvisoryMode:        lastCheckMode(a.checks),
+		AdvisoryDataVersion: lastCheckVersion(a.checks),
+		AdvisoryCheckedAt:   lastCheckTime(a.checks),
 	}
 }
 

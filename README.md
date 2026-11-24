@@ -158,6 +158,8 @@ Packages are sized by importance (the audited package, then direct dependencies,
 
 **Vulnerable dependencies** lists what the OSV database knows about the packages in the graph, worst first: the severity, the advisory (a link to its page), the affected package and version, a summary, the versions that fix it, and the chain that pulls it in (`chrono → time`), each name a chip that selects it in the graph. For a package you downloaded this runs by itself after the pull. For a **local project** it runs when you press *Check for vulnerabilities*, because it sends the names and versions of the locked packages to osv.dev (your code is not sent). A package that comes from git or a path, or whose version is only a range, cannot be matched and is skipped. The result also appears in the HTML and PDF report.
 
+The check can run by itself when a local project is opened: set `autoCheckLocal` in the config file, or `AISAI_AUTO_CHECK_LOCAL=true`. It is off by default, because it sends the same names and versions to osv.dev. In offline mode it reads the local database and sends nothing. Stored audits can be checked again with `Recheck`; a background re-check runs only when `recheckEvery` (or `AISAI_RECHECK_EVERY`, for example `24h`) is set, and online requests from re-checks are spaced at least a minute apart. Each check is kept as a dated record, and an advisory found by a later check is listed as new, with a notice in the app.
+
 **Why is this package here?** sits above the graph. It understands what people paste (`urllib3>=2.0; python_version<"3.12"`, `requests[socks]==2.31`, `pkg:pypi/urllib3@2.2.1`, `https://pypi.org/project/urllib3/`, `@types/node@20`), compares names the way Python normalises them (`typing-extensions` finds `typing_extensions`), suggests matches as you type, and offers close spellings when a name is mistyped. With nothing typed, it lists the packages that were pulled in indirectly. The answer shows the shortest chain from the audited package, as chips that select each package in the graph, and the other packages that also need it.
 
 ### The workspace
@@ -335,6 +337,8 @@ Configuration is read from a JSON file (`--config`, or `AISAI_CONFIG`), then ove
 | `AISAI_BYOK_API_KEY` | API key for that endpoint | none |
 | `AISAI_OSV_DB` | Path to a local OSV database directory | none |
 | `AISAI_ADVISORY_OFFLINE` | Force the offline advisory path | `false` |
+| `AISAI_AUTO_CHECK_LOCAL` | Check a local project's lockfile when it is opened (sends names and versions to osv.dev unless offline) | `false` |
+| `AISAI_RECHECK_EVERY` | Re-check stored audits in the background every interval, e.g. `24h` (empty turns it off) | off |
 | `AISAI_DISABLE_TERMINAL` | Turn off the terminal (and the debugger) | unset |
 | `AISAI_DISABLE_DEBUGGER` | Turn off the debugger | unset |
 | `AISAI_UPDATE_FEED_URL` | A private update feed | GitHub releases |

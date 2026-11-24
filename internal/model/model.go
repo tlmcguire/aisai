@@ -165,6 +165,10 @@ type Advisory struct {
 	// directly; more means it is a transitive dependency, and the chain
 	// says which direct dependency to update.
 	Via []string `json:"via,omitempty"`
+	// NewSince is the time of the first re-check that found this advisory
+	// for the package. It is zero for advisories present since the first
+	// lookup of the audit.
+	NewSince time.Time `json:"newSince,omitzero"`
 }
 
 // Package is one node of the dependency graph.
@@ -343,6 +347,13 @@ type Audit struct {
 	// SkippedRepos lists nested repositories (worktrees, submodules, copies)
 	// that were left out of a local folder's audit.
 	SkippedRepos []string `json:"skippedRepos,omitempty"`
+	// AdvisoryCheckedAt is the time of the last advisory check of the audit,
+	// and AdvisoryDataVersion the advisory data that check used. Both are
+	// empty until the first check.
+	AdvisoryCheckedAt   *time.Time `json:"advisoryCheckedAt,omitempty"`
+	AdvisoryDataVersion string     `json:"advisoryDataVersion,omitempty"`
+	// AdvisoryMode is "online" or "offline": where the last check got its data.
+	AdvisoryMode string `json:"advisoryMode,omitempty"`
 }
 
 // PackageLookup is the result of resolving a package name on the index.
