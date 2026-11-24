@@ -154,8 +154,12 @@ type Advisory struct {
 	Summary  string   `json:"summary"`
 	Severity Severity `json:"severity"`
 	CWE      []string `json:"cwe,omitempty"`
-	FixedIn  []string `json:"fixedIn,omitempty"`
-	URL      string   `json:"url,omitempty"`
+	// CVSSVector and CVSSScore are the CVSS base metrics NVD gives for a CVE
+	// (W15); empty when no source gave them.
+	CVSSVector string   `json:"cvssVector,omitempty"`
+	CVSSScore  float64  `json:"cvssScore,omitempty"`
+	FixedIn    []string `json:"fixedIn,omitempty"`
+	URL        string   `json:"url,omitempty"`
 	// Package is the PURL of the package the advisory affects. It is empty
 	// in a flat list that is not scoped to an audit.
 	Package PURL `json:"package,omitempty"`

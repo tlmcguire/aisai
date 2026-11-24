@@ -47,6 +47,9 @@ type Emitter func(model.Event)
 type Deps struct {
 	Config *config.Config
 	PyPI   *pypi.Client
+	// NVD reads CVSS vectors and CWE lists for CVEs the advisory sources lack.
+	// It is nil unless the app configures it.
+	NVD *advisory.NVDClient
 	// Registries are the package indexes sources can be downloaded from. When
 	// nil, only PyPI (through the PyPI client) is available.
 	Registries *registry.Set

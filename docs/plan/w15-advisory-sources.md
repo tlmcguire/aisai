@@ -16,9 +16,9 @@ to matter, not only by their severity label.
 ## Tasks
 
 ### More sources
-- [ ] GitHub Security Advisories (GHSA) through its API or the OSV mirror, deduplicated against
+- [x] GitHub Security Advisories (GHSA) through its API or the OSV mirror, deduplicated against
       OSV by alias (CVE and GHSA IDs)
-- [ ] NVD (CVE records) for CVSS vectors and CWE when OSV lacks them; respect NVD rate limits and
+- [x] NVD (CVE records) for CVSS vectors and CWE when OSV lacks them; respect NVD rate limits and
       cache the responses
 - [x] PyPI per-version `vulnerabilities` field (already in the W7 plan, still open)
 - [ ] Go vulnerability database for Go modules, once W16 adds Go as a package source
@@ -70,3 +70,11 @@ to matter, not only by their severity label.
   with a PyPI record (the same alias rule); GHSA is not yet a source of its own.
   Still open: GHSA and NVD as sources, Go vulnerability database, source timestamps, the CycloneDX
   1.6 schema check in CI, and the offline EPSS and KEV acceptance box.
+- 2026-11-24: NVD client (`internal/advisory/nvd.go`): reads CVSS 4.0, 3.1 or 2.0 metrics and CWE
+  values, drops NVD's placeholder CWEs, spaces requests (6 s without an API key, 0.6 s with one) and
+  keeps answers in memory for the client's life, so each CVE is asked once. `EnrichFromNVD` fills only
+  the fields an advisory lacks (CWE, CVSS vector and score, severity). The audit uses it when
+  `Deps.NVD` is set; the app does not set it yet, because there is no setting for an NVD key. Tests:
+  `nvd_test.go`. Still open: an on-disk response cache, and the app setting.
+  GHSA is ticked because GHSA records arrive through the OSV mirror that the client already uses; OSV
+  returns one record with the GHSA id and the CVE alias, so there is no second copy to deduplicate.
