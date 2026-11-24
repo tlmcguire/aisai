@@ -82,6 +82,15 @@ type Config struct {
 	AdvisoryOffline bool   `json:"advisoryOffline"`
 	OSVDBPath       string `json:"osvDbPath,omitempty"`
 
+	// AutoCheckLocal runs the advisory check of a local project when the
+	// project is opened. Off by default: the check sends the locked package
+	// names and versions to the advisory source. Offline mode never sends.
+	AutoCheckLocal bool `json:"autoCheckLocal,omitempty"`
+	// RecheckEvery is how often stored audits are checked again in the
+	// background, as a Go duration such as "24h". Empty turns it off, which
+	// is the default: a scheduled check queries the advisory source.
+	RecheckEvery string `json:"recheckEvery,omitempty"`
+
 	// SocketPath is the Unix socket / named pipe to listen on.
 	SocketPath string `json:"socketPath,omitempty"`
 }
@@ -227,6 +236,14 @@ func (c *Config) applyEnv() {
 	}
 	if v := os.Getenv("AISAI_OSV_DB"); v != "" {
 		c.OSVDBPath = v
+	}
+	if v := os.Getenv("AISAI_AUTO_CHECK_LOCAL"); v != "" {
+		if b, err := strconv.ParseBool(v); err == nil {
+			c.AutoCheckLocal = b
+		}
+	}
+	if v := os.Getenv("AISAI_RECHECK_EVERY"); v != "" {
+		c.RecheckEvery = v
 	}
 	if v := os.Getenv("AISAI_SOCKET"); v != "" {
 		c.SocketPath = v
