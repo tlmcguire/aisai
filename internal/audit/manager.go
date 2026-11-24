@@ -600,6 +600,9 @@ func (m *Manager) acquire(ctx context.Context, a *Audit, res *deps.Resolution) (
 		results   = make([]fetched, len(pkgs))
 		mu        sync.Mutex
 		completed int
+		// refused is the first archive that failed its checksum. Unlike a
+		// package that cannot be downloaded, a tampered one ends the audit.
+		refused error
 	)
 
 	pkgByDir := make(map[string]model.PURL, len(pkgs))
@@ -633,6 +636,14 @@ func (m *Manager) acquire(ctx context.Context, a *Audit, res *deps.Resolution) (
 				mu.Lock()
 				if diskErr == nil {
 					diskErr = err
+				}
+				mu.Unlock()
+				stop()
+			}
+			if err != nil && errors.Is(err, registry.ErrChecksum) {
+				mu.Lock()
+				if refused == nil {
+					refused = err
 				}
 				mu.Unlock()
 				stop()
@@ -687,6 +698,9 @@ func (m *Manager) acquire(ctx context.Context, a *Audit, res *deps.Resolution) (
 
 	if diskErr != nil {
 		return nil, explainDiskFull(diskErr, a.Root)
+	}
+	if refused != nil {
+		return nil, refused
 	}
 
 	if err := ctx.Err(); err != nil {
