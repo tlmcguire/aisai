@@ -104,6 +104,11 @@ func (m *Manager) FetchAdvisories(ctx context.Context, id string, refresh bool) 
 	seen := map[string]bool{}
 	var all []model.Advisory
 	checked := 0
+	// The mode and the time are taken before the lookups, so the dated record
+	// says when the data was asked for, not when the answers came back.
+	status := m.AdvisoryStatus()
+	at := m.now()
+	var failed []string
 
 	// The lookups are independent, so they run side by side: a project with
 	// hundreds of locked packages took about a minute one at a time. The
@@ -169,6 +174,9 @@ func (m *Manager) FetchAdvisories(ctx context.Context, id string, refresh bool) 
 		}
 		advs, qerr := results[i].advs, results[i].err
 		if qerr != nil {
+			// A failed lookup is recorded, so a later comparison does not read
+			// the missing answer as "withdrawn".
+			failed = append(failed, string(p.PURL))
 			// Keep going: one unreachable package must not lose the rest.
 			m.emit(model.Event{
 				Type:    model.EventAuditProgress,
@@ -246,27 +254,7 @@ func (m *Manager) FetchAdvisories(ctx context.Context, id string, refresh bool) 
 		}
 	}
 
-	a.mu.Lock()
-	for i := range a.packages {
-		key := string(a.packages[i].PURL)
-		advs, ok := byPkg[key]
-		if !ok {
-			continue
-		}
-		if len(advs) > 0 {
-			a.packages[i].Vulnerabilities = advs
-			max := a.packages[i].MaxSeverity
-			for _, adv := range advs {
-				max = model.MaxSeverity(max, adv.Severity)
-			}
-			a.packages[i].MaxSeverity = max
-		}
-	}
-	a.advisories = all
-	a.advisoriesByPkg = byPkg
-	a.advisoriesFetched = true
-	a.advisoriesChecked = checked
-	a.mu.Unlock()
+	m.storeCheck(a, id, all, byPkg, checked, failed, status, at)
 
 	return all, nil
 }

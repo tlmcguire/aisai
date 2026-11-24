@@ -200,6 +200,10 @@ type Advisory struct {
 	// Reach is the reachability classification of the advisory's symbols
 	// against the audited code (W11).
 	Reach *AdvisoryReach `json:"reach,omitempty"`
+	// NewSince is the time of the first re-check that found this advisory
+	// for the package. It is zero for advisories present since the first
+	// lookup of the audit.
+	NewSince time.Time `json:"newSince,omitzero"`
 }
 
 // SkippedNode is a dependency that was not turned into a graph node, with
@@ -479,6 +483,12 @@ type Audit struct {
 	AdvisoryDataVersion string `json:"advisoryDataVersion,omitempty"`
 	// LastAdvisoryCheck is when advisories were last fetched for the audit.
 	LastAdvisoryCheck string `json:"lastAdvisoryCheck,omitempty"`
+	// AdvisoryCheckedAt is the time of the last advisory check of the audit,
+	// and AdvisoryDataVersion the advisory data that check used. Both are
+	// empty until the first check.
+	AdvisoryCheckedAt *time.Time `json:"advisoryCheckedAt,omitempty"`
+	// AdvisoryMode is "online" or "offline": where the last check got its data.
+	AdvisoryMode string `json:"advisoryMode,omitempty"`
 }
 
 // PackageLookup is the result of resolving a package name on the index.
