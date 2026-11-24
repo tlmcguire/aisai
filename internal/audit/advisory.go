@@ -150,6 +150,11 @@ func (m *Manager) FetchAdvisories(ctx context.Context, id string, refresh bool) 
 			if qerr == nil && p.Source == "" && m.deps.PyPI != nil && registry.Normalize(p.Ecosystem) == registry.PyPI {
 				advs = advisory.MergeAdvisories(advs, m.pypiAdvisories(ctx, p))
 			}
+			// NVD fills in the CWE list and CVSS vector that OSV leaves out.
+			// It is rate limited, so it runs only when the app configured it.
+			if qerr == nil && m.deps.NVD != nil {
+				advisory.EnrichFromNVD(ctx, m.deps.NVD, advs)
+			}
 			results[i] = lookup{advs: advs, err: qerr, done: true}
 		}(i, p)
 	}
