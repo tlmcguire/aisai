@@ -11,7 +11,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -25,6 +27,8 @@ const (
 	PyPI  = "pypi"
 	NPM   = "npm"
 	Crate = "cargo"
+	// Go is the Go module proxy. Its PURL type is "golang" (pkg:golang/...).
+	Go = "golang"
 )
 
 // Info describes a project on an index.
@@ -52,6 +56,11 @@ type Registry interface {
 	// returned version is the one that was downloaded.
 	Download(ctx context.Context, name, version, destDir string) (path, resolved string, err error)
 }
+
+// ErrChecksum marks an archive whose contents do not match the checksum the
+// registry or its checksum database records. Such an archive is refused, and
+// the audit that asked for it stops rather than skipping the package.
+var ErrChecksum = errors.New("checksum mismatch")
 
 // ErrUnknownEcosystem is returned for an ecosystem AISAI cannot download from.
 var ErrUnknownEcosystem = errors.New("unknown package ecosystem")
@@ -112,18 +121,18 @@ func Normalize(id string) string {
 		return NPM
 	case "cargo", "crates", "crates.io", "rust":
 		return Crate
+	case "golang", "go", "gomod", "go-modules":
+		return Go
 	}
 	return strings.ToLower(strings.TrimSpace(id))
 }
 
 // OSVEcosystem is the name the OSV database uses for an ecosystem.
 func OSVEcosystem(id string) string {
-	// Go modules are not one of the registries AISAI downloads from, but a
-	// local project's go.mod lists them and OSV knows them as "Go".
-	if strings.EqualFold(id, "go") {
-		return "Go"
-	}
+	// OSV knows Go modules as "Go", whichever spelling the caller used.
 	switch Normalize(id) {
+	case Go:
+		return "Go"
 	case NPM:
 		return "npm"
 	case Crate:
@@ -140,6 +149,8 @@ func DepsDevSystem(id string) string {
 		return "NPM"
 	case Crate:
 		return "CARGO"
+	case Go:
+		return "GO"
 	default:
 		return "PYPI"
 	}
@@ -170,7 +181,46 @@ func newHTTP(timeout time.Duration, agent string) *httpClient {
 	if strings.TrimSpace(agent) == "" {
 		agent = "aisai (+https://github.com/tlmcguire/aisai)"
 	}
-	return &httpClient{http: &http.Client{Timeout: timeout}, userAgent: agent}
+	return &httpClient{http: &http.Client{Timeout: timeout, CheckRedirect: checkRedirect}, userAgent: agent}
+}
+
+// maxRedirects bounds the redirects of one request.
+const maxRedirects = 5
+
+// checkRedirect refuses a redirect to anything but HTTPS. A registry that
+// redirects to plain HTTP could have its archive altered on the way, and the
+// checksum of an archive is only as good as the channel it came over.
+func checkRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) >= maxRedirects {
+		return fmt.Errorf("stopped after %d redirects", maxRedirects)
+	}
+	if err := RequireHTTPS(req.URL.String()); err != nil {
+		return err
+	}
+	return nil
+}
+
+// RequireHTTPS returns an error unless raw is an https URL. Plain HTTP is
+// allowed only for a loopback host, which is how the tests reach their
+// httptest servers.
+func RequireHTTPS(raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return fmt.Errorf("invalid registry URL %q: %w", raw, err)
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "https":
+		return nil
+	case "http":
+		host := u.Hostname()
+		if host == "localhost" {
+			return nil
+		}
+		if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
+			return nil
+		}
+	}
+	return fmt.Errorf("registry URL %q must use https", raw)
 }
 
 // ErrNotFound marks a project or version the index does not have.

@@ -35,8 +35,8 @@ Last verified: **2026-11-23**.
 | W13 | Historical dependency resolution | [w13-historical-resolution.md](w13-historical-resolution.md) | 🔄 in progress | 6/21 | W1, W14 |
 | W14 | Transitive coverage & lockfiles | [w14-transitive-lockfiles.md](w14-transitive-lockfiles.md) | ✅ done | 23/23 | W1 |
 | W15 | Advisory & risk sources | [w15-advisory-sources.md](w15-advisory-sources.md) | 🔄 in progress | 9/20 | W7 |
-| W16 | More ecosystems | [w16-ecosystems.md](w16-ecosystems.md) | 🔄 in progress | 1/14 | W1, W14, W15 |
-| W17 | Monitoring, re-checks & local projects | [w17-monitoring-local.md](w17-monitoring-local.md) | 🔄 in progress | 2/17 | W13, W15 |
+| W16 | More ecosystems | [w16-ecosystems.md](w16-ecosystems.md) | 🔄 in progress (Go modules) | 8/14 | W1, W14, W15 |
+| W17 | Monitoring, re-checks & local projects | [w17-monitoring-local.md](w17-monitoring-local.md) | 🔄 in progress (re-checks, notifications, local auto-check) | 12/17 | W13, W15 |
 | W18 | Syntax highlighting & inline diagnostics | [w18-syntax-highlighting.md](w18-syntax-highlighting.md) | ✅ done | 30/30 | W3 |
 | W19 | Debug terminal, diagnostics & pre-prod checks | [w19-debug-diagnostics.md](w19-debug-diagnostics.md) | 🔄 in progress | 19/22 | W3, W18 |
 
