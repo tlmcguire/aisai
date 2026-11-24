@@ -56,6 +56,12 @@ func (m *Manager) AdvisoryStatus() advisory.Status {
 // results for the others; the error is reported per package so the UI can
 // show that the count is partial rather than silently reporting zero.
 func (m *Manager) FetchAdvisories(ctx context.Context, id string, refresh bool) ([]model.Advisory, error) {
+	return m.fetchAdvisories(ctx, id, refresh, "")
+}
+
+// fetchAdvisories is FetchAdvisories for one tree: want is "" for the tree the
+// audit is on, "current" or "historical" (see selectTreeLocked).
+func (m *Manager) fetchAdvisories(ctx context.Context, id string, refresh bool, want string) ([]model.Advisory, error) {
 	a, err := m.audit(id)
 	if err != nil {
 		return nil, err
@@ -65,9 +71,13 @@ func (m *Manager) FetchAdvisories(ctx context.Context, id string, refresh bool) 
 	}
 
 	a.mu.RLock()
-	cached := a.advisoriesFetched && !refresh
+	label, selPkgs, selEdges, selErr := a.selectTreeLocked(want)
+	cached := selErr == nil && label == a.activeTreeLocked() && a.advisoriesFetched && !refresh
 	list := a.advisories
 	a.mu.RUnlock()
+	if selErr != nil {
+		return nil, selErr
+	}
 	if cached {
 		return list, nil
 	}
@@ -81,9 +91,8 @@ func (m *Manager) FetchAdvisories(ctx context.Context, id string, refresh bool) 
 		a.mu.Unlock()
 	}()
 
+	pkgs, edges := selPkgs, selEdges
 	a.mu.RLock()
-	pkgs := append([]model.Package(nil), a.packages...)
-	edges := append([]model.GraphEdge(nil), a.edges...)
 	rootName := purl.NormalizeName(a.Package)
 	local := a.source == sourceLocal
 	a.mu.RUnlock()
@@ -254,7 +263,7 @@ func (m *Manager) FetchAdvisories(ctx context.Context, id string, refresh bool) 
 		}
 	}
 
-	m.storeCheck(a, id, all, byPkg, checked, failed, status, at)
+	m.storeCheck(a, id, label, all, byPkg, checked, failed, status, at)
 
 	return all, nil
 }

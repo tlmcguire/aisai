@@ -16,6 +16,7 @@ import (
 	"github.com/tlmcguire/aisai/internal/advisory"
 	"github.com/tlmcguire/aisai/internal/config"
 	"github.com/tlmcguire/aisai/internal/model"
+	"github.com/tlmcguire/aisai/internal/registry"
 )
 
 // fakeOSV is a stub OSV API whose answers can be changed between checks. It
@@ -36,6 +37,7 @@ func newFakeOSV(t *testing.T) *fakeOSV {
 			Package struct {
 				Name string `json:"name"`
 			} `json:"package"`
+			Version string `json:"version"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&req)
 		f.mu.Lock()
@@ -45,8 +47,13 @@ func newFakeOSV(t *testing.T) *fakeOSV {
 			http.Error(w, "unavailable", http.StatusServiceUnavailable)
 			return
 		}
+		// An answer keyed "name@version" wins over the one keyed by name.
+		vulns, ok := f.vuln[req.Package.Name+"@"+req.Version]
+		if !ok {
+			vulns = f.vuln[req.Package.Name]
+		}
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{"vulns": f.vuln[req.Package.Name]})
+		_ = json.NewEncoder(w).Encode(map[string]any{"vulns": vulns})
 	}))
 	t.Cleanup(f.srv.Close)
 	return f
@@ -481,5 +488,106 @@ func TestLocalAutoCheckInOfflineModeSendsNothing(t *testing.T) {
 	snap, _ := m.Snapshot(id)
 	if snap.AdvisoryMode != "offline" {
 		t.Errorf("chip mode = %q, want offline", snap.AdvisoryMode)
+	}
+}
+
+// The historical tree and the current tree of one audit are checked apart:
+// each check is labelled with its tree, a diff never crosses trees, and a check
+// of the tree that is not on leaves the audit's own advisory list alone.
+func TestRecheckOfTheHistoricalTreeIsLabelledAndKeptApart(t *testing.T) {
+	osv := newFakeOSV(t)
+	osv.set("left-pad@1.0.0", osvVulnWith("GHSA-old-0001", "HIGH"))
+	osv.set("left-pad@1.1.0", osvVulnWith("GHSA-new-0001", "LOW"))
+	adv := advisory.New(advisory.Options{BaseURL: osv.srv.URL})
+	npm := registry.NewNPM(registry.NPMOptions{BaseURL: npmHistoryServer(t, false).URL})
+	m := NewManager(Deps{
+		Config:     &config.Config{Workspace: t.TempDir()},
+		Registries: registry.NewSet(npm),
+		Advisory:   adv,
+	})
+	id := "historical"
+	m.audits[id] = &Audit{
+		ID: id, Package: "app", Version: "1.0.0", source: "npm", ecosystem: "npm",
+		status: model.AuditReady, Root: t.TempDir(),
+		packages: []model.Package{
+			{PURL: "pkg:npm/app@1.0.0", Name: "app", Version: "1.0.0", Ecosystem: "npm", Direct: true},
+			{PURL: "pkg:npm/left-pad@1.1.0", Name: "left-pad", Version: "1.1.0", Ecosystem: "npm"},
+		},
+	}
+	ctx := context.Background()
+
+	if _, err := m.FetchAdvisories(ctx, id, false); err != nil {
+		t.Fatalf("current lookup: %v", err)
+	}
+	if _, err := m.ResolveHistorical(ctx, id, time.Date(2021, 1, 1, 0, 0, 0, 0, time.UTC)); err != nil {
+		t.Fatalf("ResolveHistorical: %v", err)
+	}
+
+	// The historical tree is the one on: its check is the baseline of its own
+	// tree, labelled as the audited version, and the audit's list follows it.
+	hist, err := m.RecheckTree(ctx, id, "historical")
+	if err != nil {
+		t.Fatalf("historical RecheckTree: %v", err)
+	}
+	if !hist.First || !strings.HasPrefix(hist.Check.Tree, "historical:") {
+		t.Fatalf("historical check = tree %q first=%v; want a first historical record", hist.Check.Tree, hist.First)
+	}
+	if len(hist.Check.Advisories) != 1 || hist.Check.Advisories[0].ID != "GHSA-old-0001" ||
+		hist.Check.Advisories[0].Label != "applies to the audited version" {
+		t.Errorf("historical advisories = %+v", hist.Check.Advisories)
+	}
+	if got := mustAdvisories(t, m, id); len(got) != 1 || got[0].ID != "GHSA-old-0001" {
+		t.Errorf("the audit's list = %+v, want the historical advisory", got)
+	}
+
+	// The current tree is checked from its stored packages without touching
+	// the list the audit shows, and its findings carry the current label.
+	cur, err := m.RecheckTree(ctx, id, "current")
+	if err != nil {
+		t.Fatalf("current RecheckTree: %v", err)
+	}
+	if cur.Check.Tree != treeCurrent || cur.First || len(cur.Diff.Added) != 0 {
+		t.Errorf("current check = tree %q first=%v added=%d; want a comparison with the earlier current record",
+			cur.Check.Tree, cur.First, len(cur.Diff.Added))
+	}
+	if cur.Check.Advisories[0].Label != "applies to the current version of this package" {
+		t.Errorf("current label = %q", cur.Check.Advisories[0].Label)
+	}
+	if got := mustAdvisories(t, m, id); len(got) != 1 || got[0].ID != "GHSA-old-0001" {
+		t.Errorf("checking the current tree changed the audit's list: %+v", got)
+	}
+
+	// A new current advisory is compared with the earlier current record only,
+	// and is notified once: the historical record never counts as a baseline.
+	osv.set("left-pad@1.1.0", osvVulnWith("GHSA-new-0001", "LOW"), osvVulnWith("GHSA-new-0002", "HIGH"))
+	cur2, err := m.RecheckTree(ctx, id, "current")
+	if err != nil {
+		t.Fatalf("second current RecheckTree: %v", err)
+	}
+	if len(cur2.Diff.Added) != 1 || cur2.Diff.Added[0].ID != "GHSA-new-0002" {
+		t.Errorf("current diff added = %+v, want GHSA-new-0002", cur2.Diff.Added)
+	}
+	if notes := m.Notifications(); len(notes) != 1 || notes[0].AdvisoryID != "GHSA-new-0002" {
+		t.Errorf("notifications = %+v, want one for GHSA-new-0002", notes)
+	}
+
+	// Two checks of different trees cannot be exported as a diff.
+	checks, _ := m.Checks(id)
+	if _, err := m.ExportDiff(id, 0, 1); err == nil {
+		t.Errorf("ExportDiff compared a current check with a historical one")
+	}
+	if len(checks) < 3 {
+		t.Fatalf("got %d records, want at least three", len(checks))
+	}
+	if _, err := m.ExportDiff(id, 0, len(checks)-1); err != nil {
+		t.Errorf("ExportDiff of two current checks: %v", err)
+	}
+
+	// With the historical tree cleared, asking for it is refused.
+	if err := m.ClearHistorical(id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.RecheckTree(ctx, id, "historical"); !errors.Is(err, ErrNoHistoricalTree) {
+		t.Errorf("RecheckTree(historical) after clearing = %v, want ErrNoHistoricalTree", err)
 	}
 }
