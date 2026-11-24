@@ -402,6 +402,8 @@ export interface ProviderInfo {
 /** Mirrors model.Config — never contains API keys. */
 export interface Config {
   workspace: string;
+  /** NVD lookups for CVSS and CWE data are on (W15). */
+  nvdEnabled?: boolean;
   providers: ProviderInfo[];
   ollamaUrl: string;
   chatModel: string;

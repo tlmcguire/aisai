@@ -78,3 +78,11 @@ to matter, not only by their severity label.
   `nvd_test.go`. Still open: an on-disk response cache, and the app setting.
   GHSA is ticked because GHSA records arrive through the OSV mirror that the client already uses; OSV
   returns one record with the GHSA id and the CVE alias, so there is no second copy to deduplicate.
+- 2026-11-24: NVD setting. Off by default. `config.NVDEnabled` is saved in the config file; the key is
+  `NVDAPIKey`, memory only, read from `AISAI_NVD_API_KEY`. `POST /api/config/nvd` with
+  `{enabled, apiKey, clearKey}` turns NVD on or off and sets or clears the key; `audit.NVDClientFor`
+  returns no client when disabled or offline. The desktop app keeps the key in the keychain under the
+  kind `nvd` (`saveSecret`, injected at launch), and the settings section "Sources" shows the toggle,
+  the key field, and whether a key is saved. Tests: `internal/audit/nvd_config_test.go`.
+  Still open: an on-disk NVD cache; the server package tests do not build at HEAD, so the new route has
+  no HTTP-level test.

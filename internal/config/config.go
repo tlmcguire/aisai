@@ -82,6 +82,15 @@ type Config struct {
 	AdvisoryOffline bool   `json:"advisoryOffline"`
 	OSVDBPath       string `json:"osvDbPath,omitempty"`
 
+	// NVDEnabled looks up CVSS vectors and CWE lists for CVEs the advisory
+	// sources lack. Off by default: each CVE identifier is sent to NVD. It
+	// never runs in offline mode.
+	NVDEnabled bool `json:"nvdEnabled,omitempty"`
+	// NVDAPIKey raises NVD's rate limit. It is kept in memory only: the
+	// desktop app stores it in the keychain and passes it back through
+	// AISAI_NVD_API_KEY at launch.
+	NVDAPIKey string `json:"-"`
+
 	// SocketPath is the Unix socket / named pipe to listen on.
 	SocketPath string `json:"socketPath,omitempty"`
 }
@@ -228,6 +237,9 @@ func (c *Config) applyEnv() {
 	if v := os.Getenv("AISAI_OSV_DB"); v != "" {
 		c.OSVDBPath = v
 	}
+	if v := os.Getenv("AISAI_NVD_API_KEY"); v != "" {
+		c.NVDAPIKey = v
+	}
 	if v := os.Getenv("AISAI_SOCKET"); v != "" {
 		c.SocketPath = v
 	}
@@ -328,6 +340,7 @@ func (c *Config) EnsureWorkspace() error {
 func (c *Config) Redacted() *Config {
 	cp := *c
 	cp.BYOKAPIKey = ""
+	cp.NVDAPIKey = ""
 	cp.OllamaURLs = append([]string(nil), c.OllamaURLs...)
 	return &cp
 }

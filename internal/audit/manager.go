@@ -48,7 +48,7 @@ type Deps struct {
 	Config *config.Config
 	PyPI   *pypi.Client
 	// NVD reads CVSS vectors and CWE lists for CVEs the advisory sources lack.
-	// It is nil unless the app configures it.
+	// It is nil unless the configuration enables it; see SetNVD.
 	NVD *advisory.NVDClient
 	// Registries are the package indexes sources can be downloaded from. When
 	// nil, only PyPI (through the PyPI client) is available.
@@ -76,6 +76,11 @@ type Manager struct {
 
 	mu     sync.RWMutex
 	audits map[string]*Audit
+
+	// nvd is the NVD client in use, set by SetNVD; nvdMu guards it because the
+	// configuration can change while the server runs.
+	nvd   *advisory.NVDClient
+	nvdMu sync.RWMutex
 }
 
 // The sources an audit can be created from.

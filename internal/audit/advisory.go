@@ -152,8 +152,8 @@ func (m *Manager) FetchAdvisories(ctx context.Context, id string, refresh bool) 
 			}
 			// NVD fills in the CWE list and CVSS vector that OSV leaves out.
 			// It is rate limited, so it runs only when the app configured it.
-			if qerr == nil && m.deps.NVD != nil {
-				advisory.EnrichFromNVD(ctx, m.deps.NVD, advs)
+			if nvd := m.nvdClient(); qerr == nil && nvd != nil {
+				advisory.EnrichFromNVD(ctx, nvd, advs)
 			}
 			results[i] = lookup{advs: advs, err: qerr, done: true}
 		}(i, p)

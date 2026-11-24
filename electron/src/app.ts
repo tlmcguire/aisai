@@ -1062,6 +1062,27 @@ export class AppController {
   }
 
   /** Switch the assistant's web access on or off. */
+  /**
+   * Turns the NVD lookup on or off (W15). A key is sent only when one was typed,
+   * and the desktop app keeps it in the keychain; clearKey drops it from the
+   * backend's memory as well.
+   */
+  async setNVD(
+    enabled: boolean,
+    options: { apiKey?: string; clearKey?: boolean } = {},
+  ): Promise<{ enabled: boolean; keySet: boolean; saved: boolean; error?: string } | null> {
+    try {
+      return await this.client.request<{ enabled: boolean; keySet: boolean; saved: boolean; error?: string }>(
+        'POST',
+        '/api/config/nvd',
+        { enabled, apiKey: options.apiKey ?? '', clearKey: options.clearKey ?? false },
+      );
+    } catch (err) {
+      useAuditStore.getState().setError(messageOf(err));
+      return null;
+    }
+  }
+
   async setWebSearch(enabled: boolean): Promise<boolean> {
     try {
       const response = await this.client.request<{ enabled: boolean }>('POST', '/api/config/web-search', { enabled });

@@ -377,6 +377,11 @@ async function startBackend(): Promise<void> {
   // backend reads it from its environment and never writes it to disk.
   const savedKey = activeSecret();
   if (savedKey && !process.env.AISAI_BYOK_API_KEY) process.env.AISAI_BYOK_API_KEY = savedKey;
+  // The NVD key (W15) is saved on its own, not as the active provider's key.
+  if (hasSecret('nvd') && !process.env.AISAI_NVD_API_KEY) {
+    const nvdKey = readSecret('nvd');
+    if (nvdKey) process.env.AISAI_NVD_API_KEY = nvdKey;
+  }
 
   try {
     sidecar = await startSidecar({
@@ -576,6 +581,11 @@ function registerIpc(): void {
 
       // A provider the backend accepted becomes the active one; a key typed
       // for it is kept in the keychain.
+      // A typed NVD key is kept in the keychain, as a provider key is (W15).
+      if (ok && apiPath === '/api/config/nvd') {
+        const typed = (body as { apiKey?: unknown } | undefined)?.apiKey;
+        if (typeof typed === 'string' && typed.trim()) saveSecret('nvd', typed.trim());
+      }
       if (ok && apiPath === '/api/providers' && providerKind) {
         const typed = (body as { apiKey?: unknown }).apiKey;
         if (typeof typed === 'string' && typed.trim()) saveSecret(providerKind, typed.trim());
