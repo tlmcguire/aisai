@@ -23,7 +23,7 @@ Starting list, to confirm with the user:
 1. [ ] Go modules: module proxy (`proxy.golang.org`), `go.sum`, Go vulnerability database.
        Highest fit, because the app is written in Go and W11 call-graph work starts there.
        Built (registry client, audit wiring, OSV and PURL mapping, tests). Left open until the
-       live run below and the historical resolution (W13) are done.
+       live run below is done.
 2. [ ] Maven: Maven Central, `pom.xml` and the Gradle lockfile format
 3. [ ] RubyGems: `Gemfile.lock`
 4. [ ] Packagist (PHP): `composer.lock`
@@ -48,9 +48,13 @@ Starting list, to confirm with the user:
 - [x] Lockfile parser (W14 pattern), or manifest resolution when no lockfile exists
       (`go.mod` require lines via the W14 parser, `TestParsePoetryPipfileGoAndPinned`; for a
       published module, the tree comes from deps.dev, `TestGoAuditRunsEndToEndOnAFakeIndex`)
-- [ ] Historical resolution where the registry has timestamps (W13 pattern). **Blocked:** W13 is
-      not in the repository (`internal/registry/resolve.go` does not exist and no historical
-      resolution code is present). Left open.
+- [x] Historical resolution where the registry has timestamps (W13 pattern). Go implements
+      `Historian` (`Timeline`, `Requirements`) and `ResolveAt` dispatches to minimal version
+      selection (D20): `TestGoHistoricalTreeUsesMinimalVersionSelection`,
+      `TestGoHistoricalTreeNamesWhatCannotHaveBeenFetched`, `TestGoTimelineDatesEveryVersion`.
+      Each go.mod is checked against the sum database (`TestGoHistoricalTreeRefusesATamperedGoMod`),
+      and the go.mod hash matches the go tool (`TestGoModFileHashMatchesTheGoTool`). The audit
+      calls the same path through `historicalTree`; that call is not separately tested for Go.
 
 ### Advisories
 - [ ] Map the ecosystem to its OSV name and check that OSV covers it; if not, use the ecosystem's
@@ -98,8 +102,8 @@ Starting list, to confirm with the user:
   `golang` ecosystem id (it used `go`, which produced `pkg:go/` PURLs).
 - `go.mod` and `go.sum` are kept when an archive is extracted, so they are scanned as manifests.
 - Server: the Go index is registered in `cmd/aisai-server/main.go`.
-- Not done: the signed tree note from sum.golang.org is not verified (D19); historical resolution
-  (W13) is not in the repository; `deps` still dedupes Go packages by a PyPI-style normalized name
+- Historical resolution: `internal/registry/golang_history.go` (W13, merged from `improvements`).
+- Not done: the signed tree note from sum.golang.org is not verified (D19); `deps` still dedupes Go packages by a PyPI-style normalized name
   (`purl.NormalizeName`), so two module paths that differ only in case or in `_`/`.` would be
   treated as one package in the graph's conflict count. Dedupe for Go should use the raw path.
 
