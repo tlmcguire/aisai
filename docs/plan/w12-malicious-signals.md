@@ -66,17 +66,17 @@ behaviour, publishing history or whether a published artifact matches its source
 
 ### Presentation
 - [x] `MAL-` advisories appear at the top of the advisory list with their own label (`electron/src/state/advisories.ts`, `graphView.ts`)
-- [ ] The UI separates three kinds of risk: known CVE, malicious-package signal, and code finding.
+- [x] The UI separates three kinds of risk: known CVE, malicious-package signal, and code finding.
       They must not be merged into one severity
 - [ ] Reports and SARIF carry each kind with its own rule ID
 
 ## Acceptance criteria
 
-- [ ] An npm fixture with a `postinstall` that fetches and runs remote code is flagged with the
+- [x] An npm fixture with a `postinstall` that fetches and runs remote code is flagged with the
       file and line
-- [ ] A PyPI fixture whose sdist contains a file missing from its tagged source is reported by the
+- [x] A PyPI fixture whose sdist contains a file missing from its tagged source is reported by the
       source-to-artifact comparison
-- [ ] A benign fixture with a build script produces a note, not a malicious finding
+- [x] A benign fixture with a build script produces a note, not a malicious finding
 - [ ] Every signal states its evidence and what would make it a false positive
 
 ## Notes
@@ -85,3 +85,15 @@ behaviour, publishing history or whether a published artifact matches its source
   catch the attacks that CVE data misses, such as the xz-style tampering.
 - Keep the wording of these signals cautious. A typosquat or a new publisher is a reason to look,
   and the app should say so.
+
+- 2026-11-24: acceptance boxes 1-3 are ticked on the library tests in `internal/malicious/malicious_test.go`
+  (npm `postinstall` with `curl | sh` flagged at package.json:4; sdist-only file flagged by
+  `CompareArtifactToSource`; benign `prepare` and `build.rs` give info notes).
+- 2026-11-24: signals are wired into the audit. `internal/audit/signals.go` runs `ScanInstallHooks`
+  on each fetched dependency (its extraction root and immediate subfolders) and `CheckTyposquat` on
+  every registry dependency. `FetchAdvisories` appends them to the advisory list with `Kind:
+  "malicious"`; they are not in the per-package vulnerability counts (`internal/audit/signals_test.go`).
+  Limits: the signals are produced only when an advisory source is configured, because
+  `FetchAdvisories` returns early without one; and `CompareArtifactToSource`, `CheckReleaseMetadata`
+  and the Scorecard are not yet called from the audit, so the publishing and artifact-versus-source
+  checks are still open.

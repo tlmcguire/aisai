@@ -97,10 +97,12 @@ func NewClient(opts ClientOptions) *Client {
 
 // releaseFile is one distribution file of a release.
 type releaseFile struct {
-	Packagetype string `json:"packagetype"`
-	Filename    string `json:"filename"`
-	URL         string `json:"url"`
-	Size        int64  `json:"size"`
+	Packagetype   string `json:"packagetype"`
+	Filename      string `json:"filename"`
+	URL           string `json:"url"`
+	Size          int64  `json:"size"`
+	UploadTimeISO string `json:"upload_time_iso_8601"`
+	Yanked        bool   `json:"yanked"`
 }
 
 // releaseInfo is the "info" object of a PyPI JSON response.

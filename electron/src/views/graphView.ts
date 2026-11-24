@@ -27,6 +27,7 @@ import {
   type VisNodeData,
 } from '../lib/vis';
 import { useAuditStore } from '../state/audit';
+import { graphStats } from '../lib/graphStats';
 import { filterAdvisories, isMaliciousAdvisory, packageLabel, splitAdvisoriesByCutoff, useAdvisoryStore } from '../state/advisories';
 import { useUiStore } from '../state/ui';
 import { dependentsOf, findPath, matchPackage, useGraphStore } from '../state/graph';
@@ -298,7 +299,7 @@ export interface GraphView {
   dispose: () => void;
 }
 
-export function createGraphView(_controller: AppController, container: HTMLElement): GraphView {
+export function createGraphView(controller: AppController, container: HTMLElement): GraphView {
   const canvas = h('div', { class: 'graph-canvas' });
   const status = h('div', { class: 'empty-state' }, t('graph.loading'));
 
@@ -347,11 +348,13 @@ export function createGraphView(_controller: AppController, container: HTMLEleme
   const exportPngButton = h('button', { class: 'tiny', type: 'button', title: t('graph.exportPng') }, 'PNG');
   const exportSvgButton = h('button', { class: 'tiny', type: 'button', title: t('graph.exportSvg') }, 'SVG');
 
-  // The expanded window shows the same graph with room to breathe.
+  // The expanded window shows the same graph with room to breathe. The button
+  // floats over the top-right corner of the graph itself, so it is found where
+  // the eye already is, and it stays transparent until it is pointed at.
   const expandButton = h(
     'button',
     {
-      class: 'tiny icon-button',
+      class: 'graph-expand',
       type: 'button',
       title: t('graph.expandTitle'),
       'aria-label': t('graph.expand'),
@@ -359,6 +362,68 @@ export function createGraphView(_controller: AppController, container: HTMLEleme
     },
     icon('expand'),
   );
+
+  /* ---- historical cutoff (W13): the tree as it stood on a date ---- */
+  const cutoffInput = h('input', { type: 'date', class: 'cutoff-input', 'aria-label': t('graph.cutoffLabel') });
+  const cutoffApply = h('button', { class: 'tiny', type: 'button', title: t('graph.cutoffApplyTitle') }, t('graph.cutoffApply'));
+  const cutoffCurrent = h('button', { class: 'tiny ghost', type: 'button', title: t('graph.cutoffCurrentTitle') }, t('graph.cutoffCurrent'));
+  const cutoffStatus = h('div', { class: 'cutoff-status muted', 'aria-live': 'polite', text: '' });
+  const cutoffBox = h(
+    'div',
+    { class: 'cutoff-box' },
+    h(
+      'div',
+      { class: 'row' },
+      h('span', { class: 'row-label', text: t('graph.cutoffRowLabel') }),
+      cutoffInput,
+      cutoffApply,
+      cutoffCurrent,
+    ),
+    cutoffStatus,
+  );
+  let cutoffBusy = false;
+  const renderCutoff = (): void => {
+    const audit = useAuditStore.getState().current;
+    const local = !audit || audit.source === 'local' || audit.source === 'git';
+    cutoffInput.disabled = local || cutoffBusy;
+    cutoffApply.disabled = local || cutoffBusy;
+    cutoffCurrent.disabled = local || cutoffBusy || !audit?.historicalCutoff;
+    cutoffApply.textContent = cutoffBusy ? t('graph.cutoffBusy') : t('graph.cutoffApply');
+    if (audit?.historicalCutoff) {
+      const date = audit.historicalCutoff.slice(0, 10);
+      cutoffInput.value = date;
+      cutoffStatus.textContent = t('graph.cutoffShowing', { date });
+    } else if (audit?.historicalNote) {
+      cutoffStatus.textContent = t('graph.cutoffFallback', { reason: audit.historicalNote.replace(/^current, not historical: /, '') });
+    } else {
+      cutoffStatus.textContent = local && audit ? t('graph.cutoffUnavailable') : '';
+    }
+  };
+  const runCutoff = (work: () => Promise<void>): void => {
+    cutoffBusy = true;
+    renderCutoff();
+    work()
+      .catch((err: unknown) => {
+        cutoffStatus.textContent = err instanceof Error ? err.message : String(err);
+      })
+      .finally(() => {
+        cutoffBusy = false;
+        renderCutoff();
+      });
+  };
+  cutoffApply.addEventListener('click', () => {
+    const date = cutoffInput.value;
+    if (!date) {
+      cutoffStatus.textContent = t('graph.cutoffNeedDate');
+      return;
+    }
+    runCutoff(() => controller.setHistoricalCutoff(date));
+  });
+  cutoffCurrent.addEventListener('click', () => {
+    runCutoff(() => controller.clearHistoricalCutoff());
+  });
+  const unsubscribeCutoff = useAuditStore.subscribe(() => renderCutoff());
+  renderCutoff();
 
   const cycleBadge = h('span', { class: 'badge neutral', text: '' });
   const resolutionBadge = h('span', { class: 'badge neutral', hidden: true, text: '' });
@@ -370,6 +435,7 @@ export function createGraphView(_controller: AppController, container: HTMLEleme
     // The findings rail has its own severity row; the label tells the two apart.
     h('div', { class: 'row' }, h('span', { class: 'row-label', text: t('graph.filterLabel') }), ...severityChips),
     whyBox,
+    cutoffBox,
     pathResult,
     h(
       'div',
@@ -377,8 +443,6 @@ export function createGraphView(_controller: AppController, container: HTMLEleme
       h('span', { class: 'legend-item', text: t('graph.export') }),
       exportPngButton,
       exportSvgButton,
-      h('span', { class: 'grow' }),
-      expandButton,
     ),
   );
 
@@ -444,7 +508,7 @@ export function createGraphView(_controller: AppController, container: HTMLEleme
     vulnCount.className = `badge vuln-count ${adv.list.length ? 'bad' : 'neutral'}`;
 
     const check = (label: string): HTMLElement =>
-      h('button', { class: 'tiny primary', type: 'button', onclick: () => void _controller.checkDependencies() }, label);
+      h('button', { class: 'tiny primary', type: 'button', onclick: () => void controller.checkDependencies() }, label);
 
     if (adv.status === 'checking') {
       vulnBody.replaceChildren(h('p', { class: 'vuln-note', role: 'status' }, h('span', { class: 'spinner', 'aria-hidden': 'true' }), ' ', t('graph.checkingDependencies')));
@@ -628,7 +692,26 @@ export function createGraphView(_controller: AppController, container: HTMLEleme
 
   canvas.dataset.tour = 'graph';
   whyBox.dataset.tour = 'why';
-  container.append(controls, canvas, status, vulnBox, listBox, legend);
+  // The counts above the canvas; hidden when the setting is off or no graph is shown.
+  const statsLine = h('div', { class: 'graph-stats muted', 'aria-live': 'polite' });
+  const renderStats = (): void => {
+    const { nodes, edges } = useGraphStore.getState();
+    const on = useUiStore.getState().showGraphStats && nodes.length > 0;
+    statsLine.hidden = !on;
+    if (!on) return;
+    const s = graphStats(nodes, edges);
+    statsLine.textContent = t('graph.statsLine', { ...s });
+  };
+  container.append(controls, statsLine, canvas, status, vulnBox, listBox, legend);
+  const unsubscribeStats = useGraphStore.subscribe((state, previous) => {
+    if (state.nodes !== previous.nodes || state.edges !== previous.edges) renderStats();
+  });
+  const unsubscribeStatsPref = useUiStore.subscribe((state, previous) => {
+    if (state.showGraphStats !== previous.showGraphStats) renderStats();
+  });
+  renderStats();
+  // Shown from the start, so the empty graph can be opened in the big window too.
+  canvas.append(expandButton);
   renderVulns();
 
   let network: VisNetwork | null = null;
@@ -637,6 +720,7 @@ export function createGraphView(_controller: AppController, container: HTMLEleme
   let destroyed = false;
 
   const applyFilters = (): void => {
+    renderStats();
     if (!nodeSet) return;
     const state = useGraphStore.getState();
     nodeSet.update(dependencyFilterUpdates(state));
@@ -958,6 +1042,8 @@ export function createGraphView(_controller: AppController, container: HTMLEleme
     .then(() => {
       if (destroyed) return;
       const created = createNetwork(canvas, [], [], dependencyNetworkOptions());
+      // Added after the network so the canvas library cannot push it out of view.
+      canvas.append(expandButton);
       network = created.network;
       // Once the layout has settled, stop the simulation and glide the view to fit.
       network.on('stabilizationIterationsDone', () => {
@@ -1000,6 +1086,9 @@ export function createGraphView(_controller: AppController, container: HTMLEleme
       unsubscribeVulnAudit();
       unsubscribe();
       unsubscribeTheme();
+      unsubscribeCutoff();
+      unsubscribeStats();
+      unsubscribeStatsPref();
       network?.destroy();
       network = null;
     },

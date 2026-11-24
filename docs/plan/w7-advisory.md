@@ -34,6 +34,8 @@
 - [ ] Record the source-specific severity alongside the normalized one
 
 ### Reachability
+
+> Superseded: this section moved to [W11](w11-reachability.md), which is where the reachability work is tracked.
 - [ ] `internal/audit/reachability.go` — compute reachability of a vulnerable dependency from the
       audited package
 - [ ] Use the import graph (ported from the legacy `recursiveTree.py` logic)

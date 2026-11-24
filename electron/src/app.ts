@@ -1279,6 +1279,30 @@ export class AppController {
   }
 
   /** Reads the advisories already looked up for this audit (no network). */
+  /** Resolves the audit's dependency tree as it stood on a date (W13). */
+  async setHistoricalCutoff(date: string): Promise<void> {
+    const id = this.auditId;
+    if (!id) return;
+    const snapshot = await this.client.request<Audit>('POST', `/api/audits/${id}/historical`, { cutoff: date });
+    await this.showHistoricalSnapshot(id, snapshot);
+  }
+
+  /** Returns the audit to its current dependency tree (W13). */
+  async clearHistoricalCutoff(): Promise<void> {
+    const id = this.auditId;
+    if (!id) return;
+    const snapshot = await this.client.request<Audit>('DELETE', `/api/audits/${id}/historical`);
+    await this.showHistoricalSnapshot(id, snapshot);
+  }
+
+  private async showHistoricalSnapshot(id: string, snapshot: Audit): Promise<void> {
+    if (this.auditId !== id) return;
+    useAuditStore.getState().setCurrent(snapshot);
+    // The advisories were looked up for the other tree, so they are asked for again.
+    await this.client.request('POST', `/api/audits/${id}/advisories`, { background: true }).catch(() => undefined);
+    await Promise.all([this.loadGraph(), this.loadAdvisories()]);
+  }
+
   async loadAdvisories(): Promise<void> {
     if (!this.auditId) return;
     const id = this.auditId;

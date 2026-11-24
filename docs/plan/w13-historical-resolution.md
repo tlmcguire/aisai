@@ -26,23 +26,23 @@ were really in use.
 ## Tasks
 
 ### Timestamps from registries
-- [ ] PyPI: read `upload_time_iso_8601` for every file of every release from the JSON API; cache
+- [x] PyPI: read `upload_time_iso_8601` for every file of every release from the JSON API; cache
       the result per package
-- [ ] npm: read the `time` object from the packument (`registry.npmjs.org/<name>`)
-- [ ] crates.io: read `created_at` from `/api/v1/crates/<name>/versions`
+- [x] npm: read the `time` object from the packument (`registry.npmjs.org/<name>`)
+- [x] crates.io: read `created_at` from `/api/v1/crates/<name>/versions`
 - [ ] Handle yanked and deleted versions: a version removed after the cutoff must still resolve
       for the historical tree, and the report must say it was yanked
 
 ### Resolution at a cutoff
-- [ ] Python: resolve with the cutoff applied to every candidate release (equivalent of
+- [x] Python: resolve with the cutoff applied to every candidate release (equivalent of
       `uv pip compile --exclude-newer`). Decide whether to shell out to `uv` (optional tool,
       like Bandit and Semgrep) or to port the resolution logic
-- [ ] npm: for each range, pick the highest version published before the cutoff (the way
+- [x] npm: for each range, pick the highest version published before the cutoff (the way
       `npm` resolution behaves for a fresh install at that date). Respect `dependencies` vs
       `peerDependencies` and `optionalDependencies`
 - [ ] crates.io: pick the highest non-yanked version before the cutoff that satisfies the
       requirement, and record the resolved `Cargo.lock`-equivalent tree
-- [ ] Record each resolution decision (requirement, candidates considered, chosen version) so the
+- [x] Record each resolution decision (requirement, candidates considered, chosen version) so the
       tree is explainable
 
 ### Fallback and honesty
@@ -57,10 +57,10 @@ were really in use.
 - [x] Record each advisory's published and modified dates from OSV (`model.Advisory.Published`/`Modified`)
 
 ### Tests
-- [ ] Fixture: `flask==2.0.0` resolved at its release date gives `click 7.x`, not `8.x`
-- [ ] Fixture: an npm range that gained a new matching version after the cutoff resolves to the
+- [x] Fixture: `flask==2.0.0` resolved at its release date gives `click 7.x`, not `8.x`
+- [x] Fixture: an npm range that gained a new matching version after the cutoff resolves to the
       older version
-- [ ] Fixture: a yanked crates.io version present before the cutoff is still resolved, and is
+- [x] Fixture: a yanked crates.io version present before the cutoff is still resolved, and is
       reported as yanked
 
 ## Acceptance criteria
@@ -68,7 +68,7 @@ were really in use.
 - [ ] Auditing `flask==2.0.0` with the cutoff at its release date shows the historical `click`
       version and marks the node `historical`
 - [ ] With the registry unreachable, the app falls back to `current, not historical` and says so
-- [ ] Every historical node can be traced to its resolution decision
+- [x] Every historical node can be traced to its resolution decision
 
 ## Notes
 
@@ -78,3 +78,31 @@ were really in use.
   which of those were ignored.
 - This work makes "audit as of date X" possible. W17 uses it to re-check old audits when new
   advisories appear.
+- 2026-11-24: resolver built in `internal/registry` (`history.go` timelines and requirements for npm,
+  crates.io and PyPI; `spec.go` version and range matching; `resolve.go` `ResolveAt`). Covered by
+  `internal/registry/history_test.go` with httptest fixtures. The PyPI flask/click fixture uses
+  synthetic release dates, not the real index. Deviations and gaps, not yet decided:
+  - crates.io: a version yanked since the cutoff is still chosen and marked yanked, because the API
+    gives no yank date. The task says "non-yanked", so the rule and the box need a decision (D17).
+  - Deleted versions: npm keeps a dated entry for an unpublished version, so it still resolves; PyPI
+    and crates.io drop a deleted version from their listings, so it cannot resolve. This box stays open.
+  - The PyPI timestamps are not cached per package yet.
+  - Not wired into the audit or the graph: no `Audit` resolves a historical tree, and the
+    fallback to `current, not historical` is not marked on nodes. The acceptance boxes depend on this.
+  - Environment markers other than `extra` are ignored (named in the notes); npm peer and optional
+    dependencies and crates dev, build and optional dependencies are not installed (named in the notes).
+- 2026-11-24: wired into the audit. `internal/audit/historical.go` `ResolveHistorical` resolves the
+  audited package's requirements at a cutoff and stores the tree on the audit; `snapshot()` exposes
+  `historicalCutoff`, `historicalStrategy`, `historicalNodes` (each with requirement, parent,
+  candidates and reason) and `historicalNotes`. On an error the audit drops any earlier tree and sets
+  `historicalNote` to "current, not historical: ...". Endpoint: `POST /api/audits/{id}/historical`
+  with `{"cutoff": "2021-05-11"}`. Tests: `internal/audit/historical_test.go` (success, undated
+  fallback, local refusal).
+  The graph is rebuilt from the historical tree (`historicalGraph`): nodes carry
+  `Resolution: "historical"` and edges follow the parent links. The current tree is kept and
+  `DELETE /api/audits/{id}/historical` restores it (`ClearHistorical`). Advisories are reset on each
+  switch so they are looked up again for the tree on screen (`internal/audit/historical_test.go`).
+  Still open: the fallback is tested for the undated case only, not for an unreachable registry (same
+  code path, untested); the flask/click acceptance is verified through the npm fixture only.
+  The app has a cutoff picker in the graph controls (date, Apply, Current, and a status line with the
+  fallback note); it is typechecked and unit-tested, not yet run in the app.

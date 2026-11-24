@@ -3,6 +3,7 @@ package audit
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -11,6 +12,7 @@ import (
 	"github.com/tlmcguire/aisai/internal/findings"
 	"github.com/tlmcguire/aisai/internal/model"
 	"github.com/tlmcguire/aisai/internal/purl"
+	"github.com/tlmcguire/aisai/internal/reach"
 	"github.com/tlmcguire/aisai/internal/registry"
 )
 
@@ -197,12 +199,42 @@ func (m *Manager) FetchAdvisories(ctx context.Context, id string, refresh bool) 
 		byPkg[string(p.PURL)] = uniq
 	}
 
+	// W12 malicious-package signals join the advisory list, but not the
+	// per-package vulnerability counts: a signal is a reason to look, not a
+	// known vulnerability, and must not be merged into the CVE severity.
+	signals := m.dependencySignalAdvisories(a, pkgs)
+	for _, p := range pkgs {
+		for _, adv := range signals[p.PURL] {
+			adv.Via = chainTo(edges, names, rootPURL, p.PURL)
+			all = append(all, adv)
+		}
+	}
+
 	sort.Slice(all, func(i, j int) bool {
 		if all[i].Severity != all[j].Severity {
 			return model.MaxSeverity(all[i].Severity, all[j].Severity) == all[i].Severity
 		}
 		return all[i].ID < all[j].ID
 	})
+
+	// Reachability (W11) asks whether the audited project calls what each
+	// advisory names. Only a local project has code of its own to ask about; a
+	// registry package's source is a dependency, not the audited code.
+	if local {
+		reachFor := m.projectReach(a, pkgs, all)
+		for i := range all {
+			if r, ok := reachFor[reachKey(all[i])]; ok {
+				all[i].Reach = r
+			}
+		}
+		for _, list := range byPkg {
+			for i := range list {
+				if r, ok := reachFor[reachKey(list[i])]; ok {
+					list[i].Reach = r
+				}
+			}
+		}
+	}
 
 	a.mu.Lock()
 	for i := range a.packages {
@@ -227,6 +259,39 @@ func (m *Manager) FetchAdvisories(ctx context.Context, id string, refresh bool) 
 	a.mu.Unlock()
 
 	return all, nil
+}
+
+func reachKey(adv model.Advisory) string {
+	return adv.ID + "|" + string(adv.Package)
+}
+
+// projectReach runs the reachability analysis of W11 for every advisory against
+// the copy of the local project in the workspace. It returns nothing when the
+// copy cannot be read, so the advisories keep no reachability and the UI
+// treats them as unanalysed rather than as proven unreachable.
+func (m *Manager) projectReach(a *Audit, pkgs []model.Package, advs []model.Advisory) map[string]*model.AdvisoryReach {
+	out := map[string]*model.AdvisoryReach{}
+	dir := filepath.Join(sandboxDir(a.Root), safeDirName(a.Package, ""))
+	files, _, err := reach.LoadProjectFiles(dir, reach.Options{})
+	if err != nil || len(files) == 0 {
+		return out
+	}
+	byPURL := make(map[model.PURL]model.Package, len(pkgs))
+	for _, p := range pkgs {
+		byPURL[p.PURL] = p
+	}
+	for _, adv := range advs {
+		// Malicious-package signals (W12) are not vulnerabilities in a symbol.
+		if adv.Kind == "malicious" {
+			continue
+		}
+		pkg, ok := byPURL[adv.Package]
+		if !ok {
+			continue
+		}
+		out[reachKey(adv)] = reach.Analyze(files, pkg, adv, reach.Options{})
+	}
+	return out
 }
 
 // AdvisoriesRunning reports whether an advisory lookup is in flight for an audit.

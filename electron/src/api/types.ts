@@ -304,8 +304,25 @@ export interface Audit {
   skippedNodes?: SkippedNode[];
   historicalCutoff?: string;
   historicalStrategy?: string;
+  /** Why a historical tree was not used ("current, not historical: ..."). */
+  historicalNote?: string;
+  /** The historical tree, when one is shown. */
+  historicalNodes?: HistoricalNode[];
+  historicalNotes?: string[];
   advisoryDataVersion?: string;
   lastAdvisoryCheck?: string;
+}
+
+/** One package of a historical (W13) tree, with the reason its version was chosen. */
+export interface HistoricalNode {
+  name: string;
+  version: string;
+  requirement?: string;
+  parent?: string;
+  candidates: number;
+  yanked?: boolean;
+  removed?: boolean;
+  reason: string;
 }
 
 /** The package indexes an audit can start from. */
