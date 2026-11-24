@@ -145,6 +145,11 @@ func (m *Manager) FetchAdvisories(ctx context.Context, id string, refresh bool) 
 			default:
 				advs, qerr = m.deps.Advisory.QueryFor(ctx, registry.OSVEcosystem(p.Ecosystem), p.Name, p.Version)
 			}
+			// PyPI also records vulnerabilities per release. They are a second
+			// source for the same packages, merged with OSV by shared alias.
+			if qerr == nil && p.Source == "" && m.deps.PyPI != nil && registry.Normalize(p.Ecosystem) == registry.PyPI {
+				advs = advisory.MergeAdvisories(advs, m.pypiAdvisories(ctx, p))
+			}
 			results[i] = lookup{advs: advs, err: qerr, done: true}
 		}(i, p)
 	}
