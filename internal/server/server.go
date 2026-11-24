@@ -211,6 +211,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/health", s.handleHealth)
 	mux.HandleFunc("GET /api/config", s.handleConfig)
 	mux.HandleFunc("POST /api/config/web-search", s.handleSetWebSearch)
+	mux.HandleFunc("POST /api/config/nvd", s.handleSetNVD)
 	mux.HandleFunc("GET /api/providers", s.handleProviders)
 	mux.HandleFunc("POST /api/providers/test", s.handleProviderTest)
 	mux.HandleFunc("POST /api/providers", s.handleSetProvider)
@@ -358,6 +359,7 @@ func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
 			"workspace":   redacted.Workspace,
 			"providers":   s.providerInfos(r.Context()),
 			"ollamaUrl":   strings.Join(redacted.OllamaURLs, ","),
+			"nvdEnabled":  redacted.NVDEnabled,
 			"chatModel":   s.models.Chat(),
 			"embedModel":  s.models.Embed(),
 			"scanModel":   s.models.Scan(),

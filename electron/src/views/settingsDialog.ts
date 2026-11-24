@@ -1123,6 +1123,82 @@ export function createSettingsDialog(
   const armed = new Set<string>();
   const removedSources = new Set<string>();
 
+  /* ---- NVD (W15): CVSS and CWE data for CVEs the advisory sources lack ---- */
+  let nvdLoaded = false;
+  let nvdKeySaved = false;
+  let nvdKeyAvailable = true;
+  const renderNVDSetting = (): HTMLElement => {
+    if (!nvdLoaded) {
+      nvdLoaded = true;
+      void window.aisai
+        .providerKeyStatus('nvd')
+        .then((status) => {
+          nvdKeySaved = status.saved;
+          nvdKeyAvailable = status.available;
+          if (dialog.open && useUiStore.getState().settingsSection === 'sources') renderSection();
+        })
+        .catch(() => undefined);
+    }
+    const enabled = Boolean(lastConfig?.nvdEnabled);
+    const setStatus = (text: string): void => {
+      nvdNote.textContent = text;
+    };
+    const nvdNote = h('p', { class: 'pref-hint', role: 'status', text: '' });
+
+    const toggle = h('input', { type: 'checkbox', id: 'pref-nvd', checked: enabled });
+    toggle.addEventListener('change', () => {
+      void controller.setNVD(toggle.checked).then((result) => {
+        if (!result) return;
+        if (lastConfig) lastConfig = { ...lastConfig, nvdEnabled: result.enabled };
+        setStatus(result.saved ? '' : result.error ?? '');
+      });
+    });
+
+    const keyInput = h('input', {
+      type: 'password',
+      id: 'pref-nvd-key',
+      placeholder: nvdKeySaved ? t('settings.keyPlaceholderSaved') : t('settings.nvdKeyPlaceholder'),
+      autocomplete: 'off',
+      spellcheck: 'false',
+    });
+    const saveKey = h('button', { class: 'tiny', type: 'button' }, t('settings.nvdSaveKey'));
+    saveKey.addEventListener('click', () => {
+      const typed = keyInput.value.trim();
+      if (!typed) {
+        setStatus(t('settings.nvdKeyEmpty'));
+        return;
+      }
+      void controller.setNVD(toggle.checked, { apiKey: typed }).then((result) => {
+        if (!result) return;
+        keyInput.value = '';
+        nvdKeySaved = result.saved && nvdKeyAvailable;
+        renderSection();
+      });
+    });
+    const forget = nvdKeySaved
+      ? h('button', { class: 'tiny ghost', type: 'button' }, t('settings.forgetKey'))
+      : null;
+    forget?.addEventListener('click', () => {
+      void window.aisai.forgetProviderKey('nvd').then(() => controller.setNVD(toggle.checked, { clearKey: true })).then(() => {
+        nvdKeySaved = false;
+        renderSection();
+      });
+    });
+
+    return h(
+      'div',
+      { class: 'nvd-setting' },
+      h('h3', { class: 'pref-subtitle', text: t('settings.nvdTitle') }),
+      h('div', { class: 'pref-check' }, h('label', { for: 'pref-nvd' }, toggle, ' ', t('settings.nvdLabel')), h('p', { class: 'pref-hint', text: t('settings.nvdHint') })),
+      h('div', { class: 'pref-actions' }, keyInput, saveKey, ...(forget ? [forget] : [])),
+      h('p', {
+        class: 'pref-hint',
+        text: nvdKeySaved ? t('settings.nvdKeySaved') : t('settings.nvdKeyNotSaved'),
+      }),
+      nvdNote,
+    );
+  };
+
   const renderSources = (): HTMLElement => {
     // A source that was deleted is no longer a source: drop it at once,
     // without waiting for the audit list to come back from the backend.
@@ -1196,6 +1272,7 @@ export function createSettingsDialog(
         text: tn('settings.auditsOnDisk', audits.length, { size: formatBytes(total) }),
       }),
       h('div', { class: 'pref-actions' }, openFolder),
+      renderNVDSetting(),
       audits.length
         ? h(
             'div',

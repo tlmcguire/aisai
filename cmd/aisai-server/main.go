@@ -203,6 +203,8 @@ func run(socketPath, cfgPath, workspaceOverride string, exitWithParent bool) err
 			srv.Hub().Broadcast(ev)
 		},
 	})
+	// NVD is off unless the configuration enables it (W15).
+	mgr.SetNVD(audit.NVDClientFor(cfg))
 	srv.SetManager(mgr)
 
 	// The chat's tools are scoped to one audit, so a chat engine is built
