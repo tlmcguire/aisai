@@ -165,25 +165,8 @@ export function createToolbar(controller: AppController, container: HTMLElement)
     updateButton.title = status.message ?? t('toolbar.updateBackgroundTitle');
   });
 
-  picker.onScan((packageName, version, ecosystem) => {
-    void controller.startAudit(packageName, version, ecosystem);
-  });
-
-  picker.onPullLink((url) => {
-    void controller.startLinkAudit(url);
-  });
-
   scanButton.addEventListener('click', () => {
-    const pkg = picker.packageName();
-    if (!pkg) {
-      picker.promptForName();
-      return;
-    }
-    if (picker.repoUrl()) {
-      void controller.startLinkAudit(pkg);
-      return;
-    }
-    void controller.startAudit(pkg, picker.version(), picker.ecosystem());
+    void picker.submit();
   });
 
   staticButton.addEventListener('click', () => {

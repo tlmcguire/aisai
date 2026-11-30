@@ -656,6 +656,8 @@ export const en = {
   'picker.sourcePypi': 'PyPI (pip)',
   'picker.suggestionsAria': 'Package suggestions',
   'picker.searchRegistry': 'Search registry',
+  'picker.loadVersions': 'Load versions',
+  'picker.loadVersionsHint': 'Send the package name to its registry to list published versions',
   'picker.searchingRegistry': 'Searching…',
   'picker.noRegistryResults': 'No packages found',
   'picker.version': 'Version',
