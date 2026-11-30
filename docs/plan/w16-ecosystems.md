@@ -26,8 +26,8 @@ Starting list, to confirm with the user:
        Highest fit, because the app is written in Go and W11 call-graph work starts there.
        Built (registry client, audit wiring, OSV and PURL mapping, tests). Left open until the
        live run below is done.
-2. [ ] Maven: Maven Central source acquisition, Gradle lockfiles, local parent POMs and BOMs
-       are implemented. Live registry verification, remote POMs and profile activation remain open.
+2. [ ] Maven: Maven Central source acquisition, Gradle lockfiles, parent POMs and BOMs
+       are implemented. Live registry verification and profile activation remain open.
 3. [x] RubyGems: `Gemfile.lock` and checksummed `.gem` acquisition.
 4. [x] Packagist (PHP): `composer.lock` and verified release acquisition.
 5. [x] NuGet: `packages.lock.json` and checksummed `.nupkg` acquisition.
@@ -131,6 +131,11 @@ Starting list, to confirm with the user:
   source JARs are reported in acquisition progress, while resolved graph nodes remain visible.
 - deps.dev resolves published Maven dependency graphs. Its coordinates are preserved for the
   registry and OSV; PURLs retain the Maven group as the namespace.
+- A checkout audit reads matching local parent POMs and BOMs first. When online dependency
+  resolution is enabled it can read missing pinned descriptors from Maven Central, verifies
+  their published checksums and ignores repositories declared by the POM. Replay tests cover
+  both offline behavior and resolving a dependency through a remote parent and BOM.
+  [Maven model reference](https://maven.apache.org/ref/current/maven-model/maven.html)
 - `TestMavenAuditAcquiresSourceAndJoinsAdvisories` covers version lookup, a three-package graph,
   checksummed Java extraction and scanning, and OSV attribution against replayed responses.
   A live Maven Central run and a redistributable public Maven source fixture remain open.

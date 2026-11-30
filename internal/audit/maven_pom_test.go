@@ -2,11 +2,17 @@ package audit
 
 import (
 	"context"
+	"crypto/sha256"
+	"fmt"
+	"io"
+	"net/http"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/tlmcguire/aisai/internal/config"
 	"github.com/tlmcguire/aisai/internal/model"
+	"github.com/tlmcguire/aisai/internal/registry"
 )
 
 func TestLocalMavenGraphUsesParentPropertiesAndManagement(t *testing.T) {
@@ -61,7 +67,7 @@ func TestLocalMavenParentMustMatchAndStayInCheckout(t *testing.T) {
 	writeFile(t, base, "pom.xml", parent)
 	writeFile(t, root, "pom.xml", parent)
 	dir := filepath.Join(root, "app")
-	read := localMavenParents([]string{root, dir})
+	read := projectMavenDeclarations(context.Background(), []string{root, dir}, nil)
 	for _, test := range []struct{ name, version, relative, want string }{
 		{"default path", "1", "", "2.0"},
 		{"mismatched coordinates", "3", "", ""},
@@ -139,5 +145,55 @@ func TestLocalMavenGraphImportsBOMsInOrder(t *testing.T) {
 	}
 	if len(want) != 0 {
 		t.Errorf("missing packages %v", want)
+	}
+}
+
+func TestMavenOnlineResolutionFetchesVerifiedParentsAndBOMs(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, dir, "pom.xml", `<project>
+  <parent><groupId>example</groupId><artifactId>parent</artifactId><version>1</version><relativePath/></parent>
+  <artifactId>app</artifactId>
+  <repositories><repository><id>untrusted</id><url>https://ignored.example.test/</url></repository></repositories>
+  <dependencies><dependency><groupId>example</groupId><artifactId>library</artifactId></dependency></dependencies>
+</project>`)
+	poms := map[string]string{
+		"/maven2/example/parent/1/parent-1.pom": `<project>
+  <groupId>example</groupId><artifactId>parent</artifactId><version>1</version>
+  <dependencyManagement><dependencies>
+    <dependency><groupId>example</groupId><artifactId>bom</artifactId><version>1</version><type>pom</type><scope>import</scope></dependency>
+  </dependencies></dependencyManagement></project>`,
+		"/maven2/example/bom/1/bom-1.pom": `<project>
+  <groupId>example</groupId><artifactId>bom</artifactId><version>1</version>
+  <dependencyManagement><dependencies>
+    <dependency><groupId>example</groupId><artifactId>library</artifactId><version>2</version></dependency>
+  </dependencies></dependencyManagement></project>`,
+	}
+	requests := 0
+	reg, err := registry.NewMaven(registry.MavenOptions{Transport: registryFixtureTransport(func(req *http.Request) (*http.Response, error) {
+		requests++
+		path, checksum := strings.CutSuffix(req.URL.Path, ".sha256")
+		body, ok := poms[path]
+		if !ok || req.URL.Host != "repo.maven.apache.org" {
+			t.Errorf("unexpected request %s", req.URL)
+			return nil, fmt.Errorf("unexpected request %s", req.URL)
+		}
+		if checksum {
+			body = fmt.Sprintf("%x", sha256.Sum256([]byte(body)))
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	root := model.Package{PURL: "pkg:generic/app", Name: "app", Ecosystem: "local"}
+	m := NewManager(Deps{Config: &config.Config{Workspace: t.TempDir()}, Registries: registry.NewSet(reg)})
+	m.buildProjectGraph(ctx, dir, root, false)
+	if requests != 0 {
+		t.Fatalf("opening a local folder without opt-in made %d requests", requests)
+	}
+	packages, _, skipped, _ := m.buildProjectGraph(ctx, dir, root, true)
+	if requests != 4 || len(packages) != 2 || packages[1].Version != "2" || len(skipped) != 0 {
+		t.Fatalf("got %d requests, packages %+v, skipped %+v", requests, packages, skipped)
 	}
 }

@@ -97,3 +97,33 @@ func TestMavenRejectsUnsafeCoordinatesBeforeNetwork(t *testing.T) {
 		}
 	}
 }
+
+func TestMavenPOMRejectsTamperingAndOversizeContent(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		body string
+		want string
+	}{
+		{"tampered", "<project/>", "checksum"},
+		{"oversize", strings.Repeat(" ", maxMavenPOMBytes+1), "exceeds"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reg, err := NewMaven(MavenOptions{Transport: mavenTransport(func(req *http.Request) (*http.Response, error) {
+				body := tc.body
+				if strings.HasSuffix(req.URL.Path, ".sha256") {
+					body = fmt.Sprintf("%x", sha256.Sum256([]byte("original")))
+				}
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
+			})})
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := reg.(interface {
+				POM(context.Context, string, string) (string, error)
+			}).POM(context.Background(), "org.example:library", "1.0")
+			if got != "" || err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("expected %s error with no POM, got %v, %d bytes", tc.want, err, len(got))
+			}
+		})
+	}
+}
