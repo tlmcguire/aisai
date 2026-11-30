@@ -61,7 +61,9 @@ function signalGroup(signal) {
   try {
     process.kill(-dev.pid, signal);
   } catch (error) {
-    if (error.code !== 'ESRCH') throw error;
+    if (error.code === 'ESRCH') return;
+    if (error.code === 'EPERM' && (dev.exitCode !== null || dev.signalCode !== null)) return;
+    throw error;
   }
 }
 
