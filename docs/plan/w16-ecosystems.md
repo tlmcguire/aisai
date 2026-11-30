@@ -83,11 +83,12 @@ Starting list, to confirm with the user:
       forms and namespaced PURLs. Replay tests cover all five providers, the offline gate, and
       selecting a result with the keyboard. Live endpoint verification is tracked below.
       [Go Packages](https://pkg.go.dev/v1/api) · [Maven Central](https://central.sonatype.org/search/rest-api-guide/) · [RubyGems](https://guides.rubygems.org/rubygems-org-api/) · [Packagist](https://packagist.org/apidoc) · [NuGet](https://learn.microsoft.com/en-us/nuget/api/search-query-service-resource)
-- [ ] Fixtures for a real package from each ecosystem, kept small, with licence noted.
+- [x] Fixtures for a real package from each ecosystem, kept small, with licence noted.
       Go has the published MIT-licensed `github.com/mitchellh/go-homedir@v1.1.0` ZIP and a
       synthetic module for graph edges and checksum rejection. RubyGems has the published
-      `power_assert@1.1.3` archive with BSD-2-Clause and Ruby licenses. Real Maven, Packagist
-      and NuGet fixtures remain open.
+      `power_assert@1.1.3` archive with BSD-2-Clause and Ruby licenses. Maven, Packagist and
+      NuGet use the published [SLF4J, PSR Log and Humanizer archives](../../internal/audit/testdata/registries/README.md).
+      `TestPublishedRegistryFixturesExtract` checks the archive hashes and known entries.
 
 ## Acceptance criteria (per ecosystem)
 
@@ -138,7 +139,7 @@ Starting list, to confirm with the user:
   [Maven model reference](https://maven.apache.org/ref/current/maven-model/maven.html)
 - `TestMavenAuditAcquiresSourceAndJoinsAdvisories` covers version lookup, a three-package graph,
   checksummed Java extraction and scanning, and OSV attribution against replayed responses.
-  A live Maven Central run and a redistributable public Maven source fixture remain open.
+  A live Maven Central run remains open.
 
 ## Notes
 
