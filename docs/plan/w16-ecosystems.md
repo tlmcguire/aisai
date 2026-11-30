@@ -22,10 +22,10 @@ audit runs and effective Maven POM resolution remain open.
 Rank by how often a user would audit that ecosystem, then by how cheap the registry is to read.
 Starting list, to confirm with the user:
 
-1. [ ] Go modules: module proxy (`proxy.golang.org`), `go.sum`, Go vulnerability database.
+1. [x] Go modules: module proxy (`proxy.golang.org`), `go.sum`, Go vulnerability database.
        Highest fit, because the app is written in Go and W11 call-graph work starts there.
-       Built (registry client, audit wiring, OSV and PURL mapping, tests). Left open until the
-       live run below is done.
+       Live desktop verification downloaded `golang.org/x/text@v0.3.7`, verified its
+       `go.mod`, and showed the pinned `golang.org/x/tools` dependency and live OSV advisories.
 2. [ ] Maven: Maven Central source acquisition, Gradle lockfiles, parent POMs and BOMs
        are implemented. Live registry verification and runtime-selected profiles remain open.
 3. [x] RubyGems: `Gemfile.lock` and checksummed `.gem` acquisition.
@@ -100,6 +100,10 @@ Starting list, to confirm with the user:
       package in the graph. The test replays the proxy, checksum and dependency HTTP endpoints.
       `TestRubyGemsAuditWithPublishedReleaseFixture` verifies the published archive digest,
       scans the extracted files and joins an offline advisory using replayed registry responses.
+      The Go run completed source acquisition, dependency display and OSV lookup in the native
+      desktop on 2026-11-30, with 1,014 files, one declared dependency, and CVE-2022-32149
+      among the advisories. Full transitive topology for current Go registry audits remains
+      unavailable when only the root module's manifest was resolved.
 - [x] A tampered artifact (wrong checksum) is refused with a clear error
       (`TestGoAuditRefusesATamperedArchive`: the audit fails with "failed its checksum check",
       and nothing is extracted. `TestMavenRequiresAValidPublishedSourceChecksum` covers
