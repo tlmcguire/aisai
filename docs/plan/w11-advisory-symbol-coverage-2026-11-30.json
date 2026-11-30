@@ -1,0 +1,1559 @@
+{
+  "sample_size": 200,
+  "seed": "aisai-w11-symbol-coverage-v1",
+  "by_ecosystem": {
+    "Go": {
+      "archive_sha256": "800c1d9927b1494a3248e6c8ac764c98bea6d3b7efec36138f2159638740e3be",
+      "eligible_records": 9873,
+      "coverage": {
+        "records": 50,
+        "symbol_records": 6,
+        "module_records": 6,
+        "any_named_records": 6,
+        "percent_with_symbols": 12.0,
+        "percent_with_modules": 12.0,
+        "percent_with_any_name": 12.0
+      },
+      "sample": [
+        {
+          "id": "GO-2025-3798",
+          "ecosystem": "Go",
+          "origin": "Go vulnerability database",
+          "names_symbols": true,
+          "names_modules": true
+        },
+        {
+          "id": "GHSA-w6v2-qchm-grj7",
+          "ecosystem": "Go",
+          "origin": "GitHub Advisory Database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GHSA-375p-5qhx-8wq4",
+          "ecosystem": "Go",
+          "origin": "GitHub Advisory Database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GO-2022-1189",
+          "ecosystem": "Go",
+          "origin": "Go vulnerability database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GO-2023-2080",
+          "ecosystem": "Go",
+          "origin": "Go vulnerability database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GHSA-7m35-vw2c-696v",
+          "ecosystem": "Go",
+          "origin": "GitHub Advisory Database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GO-2022-0640",
+          "ecosystem": "Go",
+          "origin": "Go vulnerability database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GO-2026-4461",
+          "ecosystem": "Go",
+          "origin": "Go vulnerability database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GHSA-r7fm-3pqm-ww5w",
+          "ecosystem": "Go",
+          "origin": "GitHub Advisory Database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GHSA-5m9m-j5p7-m7f9",
+          "ecosystem": "Go",
+          "origin": "GitHub Advisory Database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GHSA-rfjg-6m84-crj2",
+          "ecosystem": "Go",
+          "origin": "GitHub Advisory Database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GO-2026-6346",
+          "ecosystem": "Go",
+          "origin": "Go vulnerability database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GHSA-5v7c-xpfp-p65m",
+          "ecosystem": "Go",
+          "origin": "GitHub Advisory Database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GHSA-7f6p-phw2-8253",
+          "ecosystem": "Go",
+          "origin": "GitHub Advisory Database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GO-2022-1213",
+          "ecosystem": "Go",
+          "origin": "Go vulnerability database",
+          "names_symbols": true,
+          "names_modules": true
+        },
+        {
+          "id": "GO-2025-3848",
+          "ecosystem": "Go",
+          "origin": "Go vulnerability database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GO-2023-2398",
+          "ecosystem": "Go",
+          "origin": "Go vulnerability database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GHSA-qfxw-v8qx-vj3v",
+          "ecosystem": "Go",
+          "origin": "GitHub Advisory Database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GO-2024-2809",
+          "ecosystem": "Go",
+          "origin": "Go vulnerability database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GO-2026-4996",
+          "ecosystem": "Go",
+          "origin": "Go vulnerability database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GHSA-3hfq-cx9j-923w",
+          "ecosystem": "Go",
+          "origin": "GitHub Advisory Database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GHSA-ffx7-34p2-vm3w",
+          "ecosystem": "Go",
+          "origin": "GitHub Advisory Database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GHSA-5vpr-4fgw-f69h",
+          "ecosystem": "Go",
+          "origin": "GitHub Advisory Database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GHSA-m69r-9g56-7mv8",
+          "ecosystem": "Go",
+          "origin": "GitHub Advisory Database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GHSA-q9w6-cwj4-gf4p",
+          "ecosystem": "Go",
+          "origin": "GitHub Advisory Database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GHSA-fv2r-r8mp-pg48",
+          "ecosystem": "Go",
+          "origin": "GitHub Advisory Database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GHSA-jcqq-g64v-gcm7",
+          "ecosystem": "Go",
+          "origin": "GitHub Advisory Database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GO-2024-3190",
+          "ecosystem": "Go",
+          "origin": "Go vulnerability database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GHSA-jp32-vmm6-3vf5",
+          "ecosystem": "Go",
+          "origin": "GitHub Advisory Database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GHSA-5gmf-x7hg-97wf",
+          "ecosystem": "Go",
+          "origin": "GitHub Advisory Database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GHSA-xmgr-9pqc-h5vw",
+          "ecosystem": "Go",
+          "origin": "GitHub Advisory Database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GO-2026-5493",
+          "ecosystem": "Go",
+          "origin": "Go vulnerability database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GO-2026-5531",
+          "ecosystem": "Go",
+          "origin": "Go vulnerability database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GHSA-rpg2-jvhp-h354",
+          "ecosystem": "Go",
+          "origin": "GitHub Advisory Database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GHSA-r7x5-4969-99p7",
+          "ecosystem": "Go",
+          "origin": "GitHub Advisory Database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GO-2026-5233",
+          "ecosystem": "Go",
+          "origin": "Go vulnerability database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GO-2026-6433",
+          "ecosystem": "Go",
+          "origin": "Go vulnerability database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GO-2022-0413",
+          "ecosystem": "Go",
+          "origin": "Go vulnerability database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GO-2025-4129",
+          "ecosystem": "Go",
+          "origin": "Go vulnerability database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GO-2024-2887",
+          "ecosystem": "Go",
+          "origin": "Go vulnerability database",
+          "names_symbols": true,
+          "names_modules": true
+        },
+        {
+          "id": "GO-2026-5635",
+          "ecosystem": "Go",
+          "origin": "Go vulnerability database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GO-2021-0095",
+          "ecosystem": "Go",
+          "origin": "Go vulnerability database",
+          "names_symbols": true,
+          "names_modules": true
+        },
+        {
+          "id": "GHSA-j6v5-g24h-vg4j",
+          "ecosystem": "Go",
+          "origin": "GitHub Advisory Database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GHSA-xxjv-752h-3vp2",
+          "ecosystem": "Go",
+          "origin": "GitHub Advisory Database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GO-2023-1595",
+          "ecosystem": "Go",
+          "origin": "Go vulnerability database",
+          "names_symbols": true,
+          "names_modules": true
+        },
+        {
+          "id": "GHSA-r3rm-qphw-hh76",
+          "ecosystem": "Go",
+          "origin": "GitHub Advisory Database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GO-2025-4215",
+          "ecosystem": "Go",
+          "origin": "Go vulnerability database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GHSA-rrfc-gjm9-cgrj",
+          "ecosystem": "Go",
+          "origin": "GitHub Advisory Database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GO-2026-6878",
+          "ecosystem": "Go",
+          "origin": "Go vulnerability database",
+          "names_symbols": true,
+          "names_modules": true
+        },
+        {
+          "id": "GHSA-pm3w-vxp9-ccwc",
+          "ecosystem": "Go",
+          "origin": "GitHub Advisory Database",
+          "names_symbols": false,
+          "names_modules": false
+        }
+      ]
+    },
+    "npm": {
+      "archive_sha256": "62e523692362039b018476477f7d6e773eff43e3830060dd7696e9acc6031d08",
+      "eligible_records": 7779,
+      "coverage": {
+        "records": 50,
+        "symbol_records": 0,
+        "module_records": 0,
+        "any_named_records": 0,
+        "percent_with_symbols": 0.0,
+        "percent_with_modules": 0.0,
+        "percent_with_any_name": 0.0
+      },
+      "sample": [
+        {
+          "id": "GHSA-g8f2-4f4f-5jqw",
+          "ecosystem": "npm",
+          "origin": "GitHub Advisory Database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GHSA-wrjc-x8rr-h8h6",
+          "ecosystem": "npm",
+          "origin": "GitHub Advisory Database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GHSA-cg2g-xh64-v4q7",
+          "ecosystem": "npm",
+          "origin": "GitHub Advisory Database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GHSA-48ww-j4fc-435p",
+          "ecosystem": "npm",
+          "origin": "GitHub Advisory Database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GHSA-39pv-4j6c-2g6v",
+          "ecosystem": "npm",
+          "origin": "GitHub Advisory Database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GHSA-m8fm-mv5w-33pv",
+          "ecosystem": "npm",
+          "origin": "GitHub Advisory Database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GHSA-4233-7q5q-m7p6",
+          "ecosystem": "npm",
+          "origin": "GitHub Advisory Database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GHSA-cr84-xvw4-qx3c",
+          "ecosystem": "npm",
+          "origin": "GitHub Advisory Database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GHSA-jp6r-xcjj-5h7r",
+          "ecosystem": "npm",
+          "origin": "GitHub Advisory Database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GHSA-p6mr-pxg4-68hx",
+          "ecosystem": "npm",
+          "origin": "GitHub Advisory Database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GHSA-pgf8-28gg-vpr6",
+          "ecosystem": "npm",
+          "origin": "GitHub Advisory Database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GHSA-xv83-x443-7rmw",
+          "ecosystem": "npm",
+          "origin": "GitHub Advisory Database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GHSA-gvmj-g25r-r7wr",
+          "ecosystem": "npm",
+          "origin": "GitHub Advisory Database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GHSA-hxhm-96pp-2m43",
+          "ecosystem": "npm",
+          "origin": "GitHub Advisory Database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GHSA-m428-jqc4-2p5j",
+          "ecosystem": "npm",
+          "origin": "GitHub Advisory Database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GHSA-62vx-hpcr-m9ch",
+          "ecosystem": "npm",
+          "origin": "GitHub Advisory Database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GHSA-92qm-hc53-jjrj",
+          "ecosystem": "npm",
+          "origin": "GitHub Advisory Database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GHSA-wr4h-v87w-p3r7",
+          "ecosystem": "npm",
+          "origin": "GitHub Advisory Database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GHSA-v82v-rq72-phq9",
+          "ecosystem": "npm",
+          "origin": "GitHub Advisory Database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GHSA-wvqj-9wv4-7ff5",
+          "ecosystem": "npm",
+          "origin": "GitHub Advisory Database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GHSA-wvhq-wp8g-c7vq",
+          "ecosystem": "npm",
+          "origin": "GitHub Advisory Database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GHSA-8gw3-rxh4-v6jx",
+          "ecosystem": "npm",
+          "origin": "GitHub Advisory Database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GHSA-44qr-rrjg-2cqq",
+          "ecosystem": "npm",
+          "origin": "GitHub Advisory Database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GHSA-mwp4-54f8-5fhr",
+          "ecosystem": "npm",
+          "origin": "GitHub Advisory Database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GHSA-98f7-p5rc-jx67",
+          "ecosystem": "npm",
+          "origin": "GitHub Advisory Database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GHSA-77xc-hjv8-ww97",
+          "ecosystem": "npm",
+          "origin": "GitHub Advisory Database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GHSA-gf43-24g3-5hw2",
+          "ecosystem": "npm",
+          "origin": "GitHub Advisory Database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GHSA-jpq4-7fmq-q5fj",
+          "ecosystem": "npm",
+          "origin": "GitHub Advisory Database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GHSA-7h42-5vj2-cq39",
+          "ecosystem": "npm",
+          "origin": "GitHub Advisory Database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GHSA-hcpx-6fm6-wx23",
+          "ecosystem": "npm",
+          "origin": "GitHub Advisory Database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GHSA-x426-x7cc-3fpc",
+          "ecosystem": "npm",
+          "origin": "GitHub Advisory Database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GHSA-j965-2qgj-vjmq",
+          "ecosystem": "npm",
+          "origin": "GitHub Advisory Database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GHSA-qw6h-vgh9-j6wx",
+          "ecosystem": "npm",
+          "origin": "GitHub Advisory Database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GHSA-77m7-9wvw-87fx",
+          "ecosystem": "npm",
+          "origin": "GitHub Advisory Database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GHSA-j8j5-7r4h-vj2g",
+          "ecosystem": "npm",
+          "origin": "GitHub Advisory Database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GHSA-pp7h-53gx-mx7r",
+          "ecosystem": "npm",
+          "origin": "GitHub Advisory Database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GHSA-vjf3-2gpj-233v",
+          "ecosystem": "npm",
+          "origin": "GitHub Advisory Database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GHSA-j4r7-8ph4-43g3",
+          "ecosystem": "npm",
+          "origin": "GitHub Advisory Database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GHSA-c5xx-h28h-f682",
+          "ecosystem": "npm",
+          "origin": "GitHub Advisory Database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GHSA-664h-gpgq-h6xx",
+          "ecosystem": "npm",
+          "origin": "GitHub Advisory Database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GHSA-2hhw-p8mg-jrm6",
+          "ecosystem": "npm",
+          "origin": "GitHub Advisory Database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GHSA-83rp-q473-j88c",
+          "ecosystem": "npm",
+          "origin": "GitHub Advisory Database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GHSA-2vqv-hp3p-fmv8",
+          "ecosystem": "npm",
+          "origin": "GitHub Advisory Database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GHSA-7q8q-rj6j-mhjq",
+          "ecosystem": "npm",
+          "origin": "GitHub Advisory Database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GHSA-h355-hm5h-cm8h",
+          "ecosystem": "npm",
+          "origin": "GitHub Advisory Database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GHSA-fw5f-7c6c-3vmv",
+          "ecosystem": "npm",
+          "origin": "GitHub Advisory Database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GHSA-7p6h-3fmw-539q",
+          "ecosystem": "npm",
+          "origin": "GitHub Advisory Database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GHSA-h4j5-c7cj-74xg",
+          "ecosystem": "npm",
+          "origin": "GitHub Advisory Database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GHSA-pwhx-cvv3-qj5c",
+          "ecosystem": "npm",
+          "origin": "GitHub Advisory Database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GHSA-m9g3-3g99-mhpx",
+          "ecosystem": "npm",
+          "origin": "GitHub Advisory Database",
+          "names_symbols": false,
+          "names_modules": false
+        }
+      ]
+    },
+    "PyPI": {
+      "archive_sha256": "2f6ca70168138a42bd4f1fee6d4334013ccd22ae269209468d4ee20676a48594",
+      "eligible_records": 14371,
+      "coverage": {
+        "records": 50,
+        "symbol_records": 0,
+        "module_records": 0,
+        "any_named_records": 0,
+        "percent_with_symbols": 0.0,
+        "percent_with_modules": 0.0,
+        "percent_with_any_name": 0.0
+      },
+      "sample": [
+        {
+          "id": "GHSA-qppv-j76h-2rpx",
+          "ecosystem": "PyPI",
+          "origin": "GitHub Advisory Database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GHSA-mrfp-p49p-3hf2",
+          "ecosystem": "PyPI",
+          "origin": "GitHub Advisory Database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "PYSEC-2026-841",
+          "ecosystem": "PyPI",
+          "origin": "Other feeds via OSV",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "PYSEC-2026-2100",
+          "ecosystem": "PyPI",
+          "origin": "Other feeds via OSV",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "PYSEC-2021-17",
+          "ecosystem": "PyPI",
+          "origin": "Other feeds via OSV",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GHSA-34wm-4hw7-qfjv",
+          "ecosystem": "PyPI",
+          "origin": "GitHub Advisory Database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GHSA-q4c8-9gwf-255x",
+          "ecosystem": "PyPI",
+          "origin": "GitHub Advisory Database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "PYSEC-2026-4379",
+          "ecosystem": "PyPI",
+          "origin": "Other feeds via OSV",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GHSA-6v92-r5mx-h5fx",
+          "ecosystem": "PyPI",
+          "origin": "GitHub Advisory Database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GHSA-mfr4-mq8w-vmg6",
+          "ecosystem": "PyPI",
+          "origin": "GitHub Advisory Database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GHSA-xm59-rqc7-hhvf",
+          "ecosystem": "PyPI",
+          "origin": "GitHub Advisory Database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "PYSEC-2024-313",
+          "ecosystem": "PyPI",
+          "origin": "Other feeds via OSV",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GHSA-3hhw-38pf-pxj6",
+          "ecosystem": "PyPI",
+          "origin": "GitHub Advisory Database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GHSA-3g9q-v48f-hh9w",
+          "ecosystem": "PyPI",
+          "origin": "GitHub Advisory Database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "PYSEC-2026-409",
+          "ecosystem": "PyPI",
+          "origin": "Other feeds via OSV",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GHSA-76rv-2r9v-c5m6",
+          "ecosystem": "PyPI",
+          "origin": "GitHub Advisory Database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GHSA-r8hm-w5f7-wj39",
+          "ecosystem": "PyPI",
+          "origin": "GitHub Advisory Database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "PYSEC-2026-1648",
+          "ecosystem": "PyPI",
+          "origin": "Other feeds via OSV",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GHSA-h7xg-cmpp-48hf",
+          "ecosystem": "PyPI",
+          "origin": "GitHub Advisory Database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GHSA-2p9h-ccw7-33gf",
+          "ecosystem": "PyPI",
+          "origin": "GitHub Advisory Database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "PYSEC-2026-2109",
+          "ecosystem": "PyPI",
+          "origin": "Other feeds via OSV",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "PYSEC-2026-2772",
+          "ecosystem": "PyPI",
+          "origin": "Other feeds via OSV",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GHSA-344m-qcjq-xgrf",
+          "ecosystem": "PyPI",
+          "origin": "GitHub Advisory Database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GHSA-w832-gg5g-x44m",
+          "ecosystem": "PyPI",
+          "origin": "GitHub Advisory Database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GHSA-w853-jp5j-5j7f",
+          "ecosystem": "PyPI",
+          "origin": "GitHub Advisory Database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "PYSEC-2026-3569",
+          "ecosystem": "PyPI",
+          "origin": "Other feeds via OSV",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "PYSEC-2026-1958",
+          "ecosystem": "PyPI",
+          "origin": "Other feeds via OSV",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GHSA-3wxx-q3gv-pvvv",
+          "ecosystem": "PyPI",
+          "origin": "GitHub Advisory Database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "PYSEC-2021-489",
+          "ecosystem": "PyPI",
+          "origin": "Other feeds via OSV",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "PYSEC-2021-458",
+          "ecosystem": "PyPI",
+          "origin": "Other feeds via OSV",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GHSA-p2cq-cprg-frvm",
+          "ecosystem": "PyPI",
+          "origin": "GitHub Advisory Database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GHSA-7mj9-2mp8-4m2p",
+          "ecosystem": "PyPI",
+          "origin": "GitHub Advisory Database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "PYSEC-2026-4384",
+          "ecosystem": "PyPI",
+          "origin": "Other feeds via OSV",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GHSA-r277-3xc5-c79v",
+          "ecosystem": "PyPI",
+          "origin": "GitHub Advisory Database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "PYSEC-2026-3023",
+          "ecosystem": "PyPI",
+          "origin": "Other feeds via OSV",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GHSA-xvg9-69gf-fjrf",
+          "ecosystem": "PyPI",
+          "origin": "GitHub Advisory Database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "PYSEC-2026-1916",
+          "ecosystem": "PyPI",
+          "origin": "Other feeds via OSV",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GHSA-89g2-xw5c-v95p",
+          "ecosystem": "PyPI",
+          "origin": "GitHub Advisory Database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "PYSEC-2024-275",
+          "ecosystem": "PyPI",
+          "origin": "Other feeds via OSV",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "PYSEC-2026-2043",
+          "ecosystem": "PyPI",
+          "origin": "Other feeds via OSV",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "PYSEC-2024-40",
+          "ecosystem": "PyPI",
+          "origin": "Other feeds via OSV",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GHSA-83jg-m2pm-4jxj",
+          "ecosystem": "PyPI",
+          "origin": "GitHub Advisory Database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "PYSEC-2021-621",
+          "ecosystem": "PyPI",
+          "origin": "Other feeds via OSV",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GHSA-q3cj-2r34-2cwc",
+          "ecosystem": "PyPI",
+          "origin": "GitHub Advisory Database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "PYSEC-2026-1024",
+          "ecosystem": "PyPI",
+          "origin": "Other feeds via OSV",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GHSA-rpcg-f9q6-2mq6",
+          "ecosystem": "PyPI",
+          "origin": "GitHub Advisory Database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "PYSEC-2026-1025",
+          "ecosystem": "PyPI",
+          "origin": "Other feeds via OSV",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GHSA-c2jg-2778-ggm4",
+          "ecosystem": "PyPI",
+          "origin": "GitHub Advisory Database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "PYSEC-2021-381",
+          "ecosystem": "PyPI",
+          "origin": "Other feeds via OSV",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GHSA-fh55-r93g-j68g",
+          "ecosystem": "PyPI",
+          "origin": "GitHub Advisory Database",
+          "names_symbols": false,
+          "names_modules": false
+        }
+      ]
+    },
+    "crates.io": {
+      "archive_sha256": "df398d07cfc54868b067cf27782a9915317c56c6328ce49e835d2df085d515ce",
+      "eligible_records": 3093,
+      "coverage": {
+        "records": 50,
+        "symbol_records": 0,
+        "module_records": 0,
+        "any_named_records": 0,
+        "percent_with_symbols": 0.0,
+        "percent_with_modules": 0.0,
+        "percent_with_any_name": 0.0
+      },
+      "sample": [
+        {
+          "id": "RUSTSEC-2026-0102",
+          "ecosystem": "crates.io",
+          "origin": "Other feeds via OSV",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "RUSTSEC-2026-0542",
+          "ecosystem": "crates.io",
+          "origin": "Other feeds via OSV",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "RUSTSEC-2020-0083",
+          "ecosystem": "crates.io",
+          "origin": "Other feeds via OSV",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GHSA-8fgg-5v78-6g76",
+          "ecosystem": "crates.io",
+          "origin": "GitHub Advisory Database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "RUSTSEC-2024-0407",
+          "ecosystem": "crates.io",
+          "origin": "Other feeds via OSV",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "RUSTSEC-2020-0063",
+          "ecosystem": "crates.io",
+          "origin": "Other feeds via OSV",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GHSA-3288-cwgw-ch86",
+          "ecosystem": "crates.io",
+          "origin": "GitHub Advisory Database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "RUSTSEC-2025-0079",
+          "ecosystem": "crates.io",
+          "origin": "Other feeds via OSV",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GHSA-32v7-ghpr-c8hg",
+          "ecosystem": "crates.io",
+          "origin": "GitHub Advisory Database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "RUSTSEC-2026-0506",
+          "ecosystem": "crates.io",
+          "origin": "Other feeds via OSV",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "RUSTSEC-2026-0051",
+          "ecosystem": "crates.io",
+          "origin": "Other feeds via OSV",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "RUSTSEC-2021-0141",
+          "ecosystem": "crates.io",
+          "origin": "Other feeds via OSV",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GHSA-qx2v-8332-m4fv",
+          "ecosystem": "crates.io",
+          "origin": "GitHub Advisory Database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GHSA-7jjx-3qw9-j6h6",
+          "ecosystem": "crates.io",
+          "origin": "GitHub Advisory Database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "RUSTSEC-2021-0113",
+          "ecosystem": "crates.io",
+          "origin": "Other feeds via OSV",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "RUSTSEC-2021-0152",
+          "ecosystem": "crates.io",
+          "origin": "Other feeds via OSV",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GHSA-3358-4f7f-p4j4",
+          "ecosystem": "crates.io",
+          "origin": "GitHub Advisory Database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GHSA-2gw2-qgjg-xh6p",
+          "ecosystem": "crates.io",
+          "origin": "GitHub Advisory Database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GHSA-5w5r-mf82-595p",
+          "ecosystem": "crates.io",
+          "origin": "GitHub Advisory Database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GHSA-6v24-6wgf-8vj6",
+          "ecosystem": "crates.io",
+          "origin": "GitHub Advisory Database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "RUSTSEC-2019-0009",
+          "ecosystem": "crates.io",
+          "origin": "Other feeds via OSV",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GHSA-c3cw-c387-pj65",
+          "ecosystem": "crates.io",
+          "origin": "GitHub Advisory Database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "RUSTSEC-2022-0061",
+          "ecosystem": "crates.io",
+          "origin": "Other feeds via OSV",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "RUSTSEC-2023-0096",
+          "ecosystem": "crates.io",
+          "origin": "Other feeds via OSV",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GHSA-5x78-73v4-xg6w",
+          "ecosystem": "crates.io",
+          "origin": "GitHub Advisory Database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GHSA-6fgx-x7m2-74qm",
+          "ecosystem": "crates.io",
+          "origin": "GitHub Advisory Database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GHSA-wq8f-46ww-6c2h",
+          "ecosystem": "crates.io",
+          "origin": "GitHub Advisory Database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GHSA-xm67-587q-r2vw",
+          "ecosystem": "crates.io",
+          "origin": "GitHub Advisory Database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GHSA-6jmw-6mxw-w4jc",
+          "ecosystem": "crates.io",
+          "origin": "GitHub Advisory Database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GHSA-9f9p-cp3c-72jf",
+          "ecosystem": "crates.io",
+          "origin": "GitHub Advisory Database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GHSA-6p3c-v8vc-c244",
+          "ecosystem": "crates.io",
+          "origin": "GitHub Advisory Database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "RUSTSEC-2025-0156",
+          "ecosystem": "crates.io",
+          "origin": "Other feeds via OSV",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GHSA-5frw-4rwq-xhcr",
+          "ecosystem": "crates.io",
+          "origin": "GitHub Advisory Database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GHSA-655h-hg88-5qmf",
+          "ecosystem": "crates.io",
+          "origin": "GitHub Advisory Database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GHSA-2wq5-g96f-mv3v",
+          "ecosystem": "crates.io",
+          "origin": "GitHub Advisory Database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GHSA-96ff-gc8g-wpvg",
+          "ecosystem": "crates.io",
+          "origin": "GitHub Advisory Database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GHSA-8vxc-r5wp-vgvc",
+          "ecosystem": "crates.io",
+          "origin": "GitHub Advisory Database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "RUSTSEC-2023-0044",
+          "ecosystem": "crates.io",
+          "origin": "Other feeds via OSV",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GHSA-9f3p-wvj7-q82x",
+          "ecosystem": "crates.io",
+          "origin": "GitHub Advisory Database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GHSA-6v2j-vr4h-f632",
+          "ecosystem": "crates.io",
+          "origin": "GitHub Advisory Database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GHSA-p4cr-64x4-f92f",
+          "ecosystem": "crates.io",
+          "origin": "GitHub Advisory Database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "RUSTSEC-2026-0246",
+          "ecosystem": "crates.io",
+          "origin": "Other feeds via OSV",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "RUSTSEC-2024-0423",
+          "ecosystem": "crates.io",
+          "origin": "Other feeds via OSV",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "RUSTSEC-2025-0136",
+          "ecosystem": "crates.io",
+          "origin": "Other feeds via OSV",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "RUSTSEC-2026-0450",
+          "ecosystem": "crates.io",
+          "origin": "Other feeds via OSV",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GHSA-qv97-5qr8-2266",
+          "ecosystem": "crates.io",
+          "origin": "GitHub Advisory Database",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "RUSTSEC-2026-0473",
+          "ecosystem": "crates.io",
+          "origin": "Other feeds via OSV",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "RUSTSEC-2026-0130",
+          "ecosystem": "crates.io",
+          "origin": "Other feeds via OSV",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "RUSTSEC-2026-0569",
+          "ecosystem": "crates.io",
+          "origin": "Other feeds via OSV",
+          "names_symbols": false,
+          "names_modules": false
+        },
+        {
+          "id": "GHSA-xcr2-h8hv-6227",
+          "ecosystem": "crates.io",
+          "origin": "GitHub Advisory Database",
+          "names_symbols": false,
+          "names_modules": false
+        }
+      ]
+    }
+  },
+  "by_ecosystem_and_origin": [
+    {
+      "ecosystem": "Go",
+      "origin": "GitHub Advisory Database",
+      "coverage": {
+        "records": 26,
+        "symbol_records": 0,
+        "module_records": 0,
+        "any_named_records": 0,
+        "percent_with_symbols": 0.0,
+        "percent_with_modules": 0.0,
+        "percent_with_any_name": 0.0
+      }
+    },
+    {
+      "ecosystem": "Go",
+      "origin": "Go vulnerability database",
+      "coverage": {
+        "records": 24,
+        "symbol_records": 6,
+        "module_records": 6,
+        "any_named_records": 6,
+        "percent_with_symbols": 25.0,
+        "percent_with_modules": 25.0,
+        "percent_with_any_name": 25.0
+      }
+    },
+    {
+      "ecosystem": "PyPI",
+      "origin": "GitHub Advisory Database",
+      "coverage": {
+        "records": 27,
+        "symbol_records": 0,
+        "module_records": 0,
+        "any_named_records": 0,
+        "percent_with_symbols": 0.0,
+        "percent_with_modules": 0.0,
+        "percent_with_any_name": 0.0
+      }
+    },
+    {
+      "ecosystem": "PyPI",
+      "origin": "Other feeds via OSV",
+      "coverage": {
+        "records": 23,
+        "symbol_records": 0,
+        "module_records": 0,
+        "any_named_records": 0,
+        "percent_with_symbols": 0.0,
+        "percent_with_modules": 0.0,
+        "percent_with_any_name": 0.0
+      }
+    },
+    {
+      "ecosystem": "crates.io",
+      "origin": "GitHub Advisory Database",
+      "coverage": {
+        "records": 27,
+        "symbol_records": 0,
+        "module_records": 0,
+        "any_named_records": 0,
+        "percent_with_symbols": 0.0,
+        "percent_with_modules": 0.0,
+        "percent_with_any_name": 0.0
+      }
+    },
+    {
+      "ecosystem": "crates.io",
+      "origin": "Other feeds via OSV",
+      "coverage": {
+        "records": 23,
+        "symbol_records": 0,
+        "module_records": 0,
+        "any_named_records": 0,
+        "percent_with_symbols": 0.0,
+        "percent_with_modules": 0.0,
+        "percent_with_any_name": 0.0
+      }
+    },
+    {
+      "ecosystem": "npm",
+      "origin": "GitHub Advisory Database",
+      "coverage": {
+        "records": 50,
+        "symbol_records": 0,
+        "module_records": 0,
+        "any_named_records": 0,
+        "percent_with_symbols": 0.0,
+        "percent_with_modules": 0.0,
+        "percent_with_any_name": 0.0
+      }
+    }
+  ]
+}
