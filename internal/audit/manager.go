@@ -467,6 +467,15 @@ func (m *Manager) run(ctx context.Context, a *Audit) error {
 		a.fail(fmt.Errorf("resolve dependencies: %w", err))
 		return err
 	}
+	if eco == registry.Go && res.Source == deps.SourceRootOnly {
+		if err := addGoModuleRequirements(ctx, reg, res); err != nil {
+			if errors.Is(err, registry.ErrChecksum) {
+				a.fail(err)
+				return err
+			}
+			res.Conflicts = append(res.Conflicts, "Go module dependency metadata unavailable: "+err.Error())
+		}
+	}
 	if res.Source == deps.SourceDepsDev && !m.deps.Config.AdvisoryOffline {
 		for i, pkg := range res.Packages {
 			if pkg.Direct && strings.EqualFold(pkg.Name, a.Package) {
@@ -497,6 +506,8 @@ func (m *Manager) run(ctx context.Context, a *Audit) error {
 	case "deps.dev", "pypi-metadata":
 		a.resolutionSource = "registry"
 	case deps.SourceComposerMetadata:
+		a.resolutionSource = res.Source
+	case "go-mod":
 		a.resolutionSource = res.Source
 	case deps.SourceGemRegistry, deps.SourceNuGetRegistry:
 		a.resolutionSource = deps.SourceGemRegistry
