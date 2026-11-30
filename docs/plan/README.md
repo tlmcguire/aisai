@@ -108,7 +108,9 @@ reason is given inline.
 ### Security
 - [x] No path traversal in any file-serving endpoint
 - [ ] No network egress without an explicit, visible opt-in. Local advisory checks can use an
-      offline OSV snapshot. Registry downloads and remote resolvers still use the network.
+      offline OSV snapshot. Typing a package name, choosing a suggestion or parsing a pasted
+      link stays local. **Search registry**, **Load versions** and **Pull** start registry
+      requests. Startup update and provider discovery still need an opt-in review.
 - [x] LLM prompts treat retrieved code as data, never instructions
 - [x] Tool calls are allowlisted and audit-workspace-scoped
 - [x] No secrets in logs, events, or error strings
