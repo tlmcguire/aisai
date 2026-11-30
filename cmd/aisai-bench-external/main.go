@@ -62,6 +62,7 @@ func run(args []string) error {
 		engine      = fs.String("engine", "", "engine to run: static | llm | both (default: static, plus the LLM when one is reachable)")
 		modelName   = fs.String("model", "", "name of the LLM model (default: the configured scan model)")
 		language    = fs.String("language", "python", "language of the RealVuln repositories to run")
+		cohortPath  = fs.String("cohort", "", "RealVuln JSON object mapping repository IDs to pinned commit SHAs")
 		cfgPath     = fs.String("config", "", "path of the config file")
 		cutoff      = fs.String("cutoff", "", "cutoff date of the corpus, as YYYY-MM-DD (recorded in the report)")
 		modelCutoff = fs.String("model-cutoff", "", "training cutoff of the evaluated model, as YYYY-MM-DD (recorded in the report)")
@@ -84,6 +85,25 @@ that a number can always be tied to the bytes it was read from.
 	}
 	if *corpus == "" {
 		return fmt.Errorf("no corpus given: use --corpus realvuln or --corpus benchmarkpython")
+	}
+	if *limit < 0 {
+		return fmt.Errorf("--limit cannot be negative")
+	}
+	var cohort map[string]string
+	if *cohortPath != "" {
+		if !strings.EqualFold(*corpus, external.RealVulnBenchmarkName) {
+			return fmt.Errorf("--cohort requires --corpus realvuln")
+		}
+		data, err := os.ReadFile(*cohortPath)
+		if err != nil {
+			return fmt.Errorf("read cohort: %w", err)
+		}
+		if err := json.Unmarshal(data, &cohort); err != nil {
+			return fmt.Errorf("decode cohort: %w", err)
+		}
+		if len(cohort) == 0 {
+			return fmt.Errorf("cohort must name at least one repository and its commit")
+		}
 	}
 
 	cfg, err := config.Load(*cfgPath)
@@ -111,15 +131,20 @@ that a number can always be tied to the bytes it was read from.
 		SchemaVersion: reportSchemaVersion,
 		Corpus:        strings.ToLower(*corpus),
 		GeneratedAt:   time.Now().UTC().Format(time.RFC3339),
+		FileLimit:     *limit,
 	}
 
 	switch strings.ToLower(*corpus) {
 	case external.RealVulnBenchmarkName:
-		corpus, digest, err := fetchRealVuln(ctx, *cacheDir, *language, *offline)
+		corpus, digest, err := fetchRealVuln(ctx, *cacheDir, *language, *offline, cohort)
 		if err != nil {
 			return err
 		}
 		report.CorpusSHA256 = digest
+		report.RealVulnRepositories = make(map[string]string, len(corpus.Repos))
+		for _, repo := range corpus.Repos {
+			report.RealVulnRepositories[repo.RepoID] = repo.CommitSHA
+		}
 		for _, d := range detectors {
 			run, err := external.RunRealVuln(ctx, corpus, d, *limit)
 			if err != nil {
@@ -156,8 +181,8 @@ that a number can always be tied to the bytes it was read from.
 
 // fetchRealVuln fetches the RealVuln corpus and returns it with the digest
 // of the benchmark archive it was read from.
-func fetchRealVuln(ctx context.Context, cacheDir, language string, offline bool) (*external.RealVulnCorpus, string, error) {
-	corpus, err := external.FetchRealVuln(ctx, cacheDir, language, offline)
+func fetchRealVuln(ctx context.Context, cacheDir, language string, offline bool, cohort map[string]string) (*external.RealVulnCorpus, string, error) {
+	corpus, err := external.FetchRealVuln(ctx, cacheDir, language, offline, cohort)
 	if err != nil {
 		return nil, "", err
 	}
@@ -315,6 +340,10 @@ type Report struct {
 	CorpusSHA256 string `json:"corpus_sha256"`
 	// GeneratedAt is the moment of the run.
 	GeneratedAt string `json:"generated_at"`
+	// FileLimit records a partial run when --limit was set.
+	FileLimit int `json:"file_limit,omitempty"`
+	// RealVulnRepositories records the selected repository IDs and commits.
+	RealVulnRepositories map[string]string `json:"realvuln_repositories,omitempty"`
 	// Engines holds the results of every engine of the run.
 	Engines []EngineReport `json:"engines"`
 	// Leakage records the provenance of the run.

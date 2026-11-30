@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"compress/gzip"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -572,9 +573,10 @@ type RealVulnCorpus struct {
 // archive is recorded.
 //
 // Only the repositories of the requested language are fetched; "python"
-// selects the ones the AISAI engines can read. In offline mode nothing is
-// downloaded and only what the cache already holds is used.
-func FetchRealVuln(ctx context.Context, cacheDir string, language string, offline bool) (*RealVulnCorpus, error) {
+// selects the ones the AISAI engines can read. A non-nil cohort restricts
+// the run to repository IDs and exact commits from the manifest. In offline
+// mode nothing is downloaded and only what the cache already holds is used.
+func FetchRealVuln(ctx context.Context, cacheDir string, language string, offline bool, cohort map[string]string) (*RealVulnCorpus, error) {
 	if cacheDir == "" {
 		cacheDir = DefaultCacheDir
 	}
@@ -588,7 +590,7 @@ func FetchRealVuln(ctx context.Context, cacheDir string, language string, offlin
 		return nil, err
 	}
 
-	extractDir := filepath.Join(rvCache, "benchmark")
+	extractDir := filepath.Join(rvCache, "benchmark-"+archive.SHA256)
 	if _, err := os.Stat(extractDir); err != nil {
 		if !os.IsNotExist(err) {
 			return nil, fmt.Errorf("external: stat %s: %w", extractDir, err)
@@ -614,14 +616,10 @@ func FetchRealVuln(ctx context.Context, cacheDir string, language string, offlin
 		GroundTruthContentHash: manifest.GroundTruthContentHash,
 	}
 
-	ids := make([]string, 0, len(manifest.Repos))
-	for id, r := range manifest.Repos {
-		if language != "" && !strings.EqualFold(r.Language, language) {
-			continue
-		}
-		ids = append(ids, id)
+	ids, err := realVulnRepositoryIDs(manifest, language, cohort)
+	if err != nil {
+		return nil, err
 	}
-	sort.Strings(ids)
 
 	for _, id := range ids {
 		repo := manifest.Repos[id]
@@ -629,7 +627,7 @@ func FetchRealVuln(ctx context.Context, cacheDir string, language string, offlin
 		if err != nil {
 			return nil, err
 		}
-		sourceDir, err := fetchRealVulnSource(ctx, rvCache, id, repo, offline)
+		sourceDir, err := fetchRealVulnSource(ctx, rvCache, repo, offline)
 		if err != nil {
 			return nil, err
 		}
@@ -645,18 +643,52 @@ func FetchRealVuln(ctx context.Context, cacheDir string, language string, offlin
 	return corpus, nil
 }
 
+func realVulnRepositoryIDs(manifest *RealVulnManifest, language string, cohort map[string]string) ([]string, error) {
+	matchesLanguage := func(repo RealVulnManifestRepo) bool {
+		return language == "" || strings.EqualFold(repo.Language, language)
+	}
+	var ids []string
+	if cohort == nil {
+		for id, repo := range manifest.Repos {
+			if matchesLanguage(repo) {
+				ids = append(ids, id)
+			}
+		}
+		sort.Strings(ids)
+		return ids, nil
+	}
+	for id := range cohort {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	if len(ids) == 0 {
+		return nil, fmt.Errorf("external: the RealVuln cohort is empty")
+	}
+	for _, id := range ids {
+		repo, ok := manifest.Repos[id]
+		if !ok || !matchesLanguage(repo) {
+			return nil, fmt.Errorf("external: RealVuln repository %q is missing from the requested language cohort", id)
+		}
+		if repo.CommitSHA == "" || !strings.EqualFold(cohort[id], repo.CommitSHA) {
+			return nil, fmt.Errorf("external: RealVuln repository %q has commit %q, cohort requires %q", id, repo.CommitSHA, cohort[id])
+		}
+	}
+	return ids, nil
+}
+
 // fetchRealVulnSource downloads and extracts one target repository.
-func fetchRealVulnSource(ctx context.Context, cacheDir, id string, repo RealVulnManifestRepo, offline bool) (string, error) {
+func fetchRealVulnSource(ctx context.Context, cacheDir string, repo RealVulnManifestRepo, offline bool) (string, error) {
 	url, err := RealVulnSourceURL(repo.RepoURL, repo.CommitSHA)
 	if err != nil {
 		return "", err
 	}
-	name := id + ".tar.gz"
-	res, err := Fetch(ctx, filepath.Join(cacheDir, "sources"), Artefact{Name: name, URL: url}, offline)
+	// Tie cached bytes to the URL's exact revision, even across manifest updates.
+	sourceKey := fmt.Sprintf("%x", sha256.Sum256([]byte(url)))
+	res, err := Fetch(ctx, filepath.Join(cacheDir, "sources"), Artefact{Name: sourceKey + ".tar.gz", URL: url}, offline)
 	if err != nil {
 		return "", err
 	}
-	dir := filepath.Join(cacheDir, "sources", id)
+	dir := filepath.Join(cacheDir, "sources", sourceKey+"-"+res.SHA256)
 	if _, err := os.Stat(dir); err != nil {
 		if !os.IsNotExist(err) {
 			return "", fmt.Errorf("external: stat %s: %w", dir, err)

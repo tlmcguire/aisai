@@ -69,6 +69,10 @@ corpora. The remaining open boxes are listed in **Notes** with the reason for ea
   - [ ] Compare AISAI against published scanner baselines on a common pinned cohort. The
         [paper's Table 4](https://arxiv.org/html/2604.13764v1) reports 15 scanners on 26
         repositories. The AISAI adapter used the 66-repository Python corpus from v3.1.1.
+        The runner accepts `--cohort` with a JSON object mapping repository IDs to full commit
+        SHAs. It verifies each pin against the benchmark manifest before loading source
+        archives and records the selected IDs, commits and any file limit in the report. The
+        published scanner comparison still needs the matching cohort and a complete run.
 - [x] **OWASP BenchmarkPython** adapter (1,230 cases, per-case TP/FP labels, GPL-3.0)
   - [x] Keep the corpus out of the shipped binary; fetch at benchmark time
 - [x] Keep the adapters in a separate package so the licensing stays clean
