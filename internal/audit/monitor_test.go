@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -267,16 +268,16 @@ func TestDiffAndExportShowAddedWithdrawnAndChangedAdvisories(t *testing.T) {
 }
 
 func TestOfflineRecheckReadsTheDatabaseAndSendsNoRequest(t *testing.T) {
-	osv := newFakeOSV(t)
-	adv := advisory.New(advisory.Options{BaseURL: osv.srv.URL, OfflineDBPath: offlineDatabase(t)})
+	var transport blockedAdvisoryTransport
+	adv := advisory.New(advisory.Options{Transport: &transport, OfflineDBPath: offlineDatabase(t)})
 	m, id, _ := newStoredAudit(t, adv, RecheckPolicy{MinGap: time.Hour}, "offline", flaskPackage())
 
 	res, err := m.Recheck(context.Background(), id)
 	if err != nil {
 		t.Fatalf("offline Recheck: %v", err)
 	}
-	if osv.count() != 0 {
-		t.Fatalf("offline re-check sent %d requests, want 0", osv.count())
+	if sent := transport.requests.Load(); sent != 0 {
+		t.Fatalf("offline re-check sent %d requests, want 0", sent)
 	}
 	if res.Check.Mode != "offline" || !strings.HasPrefix(res.Check.DataVersion, "offline:") {
 		t.Errorf("check = mode %q version %q; want offline and the database version", res.Check.Mode, res.Check.DataVersion)
@@ -294,17 +295,17 @@ func TestOfflineRecheckReadsTheDatabaseAndSendsNoRequest(t *testing.T) {
 }
 
 func TestOfflineRecheckWithAMissingDatabaseRefusesWithoutSending(t *testing.T) {
-	osv := newFakeOSV(t)
+	var transport blockedAdvisoryTransport
 	missing := filepath.Join(t.TempDir(), "not-there")
-	adv := advisory.New(advisory.Options{BaseURL: osv.srv.URL, OfflineDBPath: missing})
+	adv := advisory.New(advisory.Options{Transport: &transport, OfflineDBPath: missing})
 	m, id, _ := newStoredAudit(t, adv, RecheckPolicy{}, "missing", flaskPackage())
 
 	_, err := m.Recheck(context.Background(), id)
 	if err == nil || !strings.Contains(err.Error(), "offline advisory database") {
 		t.Fatalf("Recheck err = %v, want the missing database reported", err)
 	}
-	if osv.count() != 0 {
-		t.Errorf("sent %d requests while offline", osv.count())
+	if sent := transport.requests.Load(); sent != 0 {
+		t.Errorf("sent %d requests while offline", sent)
 	}
 	checks, _ := m.Checks(id)
 	if len(checks) != 0 {
@@ -472,8 +473,8 @@ func TestLocalProjectIsNotCheckedOnOpenByDefault(t *testing.T) {
 }
 
 func TestLocalAutoCheckInOfflineModeSendsNothing(t *testing.T) {
-	osv := newFakeOSV(t)
-	adv := advisory.New(advisory.Options{BaseURL: osv.srv.URL, OfflineDBPath: offlineDatabase(t)})
+	var transport blockedAdvisoryTransport
+	adv := advisory.New(advisory.Options{Transport: &transport, OfflineDBPath: offlineDatabase(t)})
 	m := NewManager(Deps{
 		Config:         &config.Config{Workspace: t.TempDir()},
 		Advisory:       adv,
@@ -482,13 +483,23 @@ func TestLocalAutoCheckInOfflineModeSendsNothing(t *testing.T) {
 
 	id := openLocal(t, m, localProject(t))
 	waitForAdvisories(t, m, id)
-	if osv.count() != 0 {
-		t.Fatalf("offline auto-check sent %d requests", osv.count())
+	if sent := transport.requests.Load(); sent != 0 {
+		t.Fatalf("offline auto-check attempted %d requests", sent)
+	}
+	if list := mustAdvisories(t, m, id); len(list) != 1 || list[0].ID != "GHSA-offline-0001" {
+		t.Fatalf("offline auto-check returned %+v, want the local Flask advisory", list)
 	}
 	snap, _ := m.Snapshot(id)
 	if snap.AdvisoryMode != "offline" {
 		t.Errorf("chip mode = %q, want offline", snap.AdvisoryMode)
 	}
+}
+
+type blockedAdvisoryTransport struct{ requests atomic.Int32 }
+
+func (t *blockedAdvisoryTransport) RoundTrip(*http.Request) (*http.Response, error) {
+	t.requests.Add(1)
+	return nil, errors.New("offline advisory check attempted an HTTP request")
 }
 
 // The historical tree and the current tree of one audit are checked apart:
@@ -589,5 +600,46 @@ func TestRecheckOfTheHistoricalTreeIsLabelledAndKeptApart(t *testing.T) {
 	}
 	if _, err := m.RecheckTree(ctx, id, "historical"); !errors.Is(err, ErrNoHistoricalTree) {
 		t.Errorf("RecheckTree(historical) after clearing = %v, want ErrNoHistoricalTree", err)
+	}
+}
+
+func TestOfflineChecksUseConfiguredRiskSnapshots(t *testing.T) {
+	const cve = "CVE-2026-1234"
+	source := t.TempDir()
+	writeFile(t, source, "requirements.txt", "Flask==2.0.0\n")
+	root := offlineDatabase(t)
+	record := `{"vulns":[{"id":"GHSA-offline-0001","aliases":["CVE-2026-1234"],
+		"affected":[{"package":{"name":"flask","ecosystem":"PyPI"},"versions":["2.0.0"]}]}]}`
+	writeFile(t, root, "PyPI/flask.json", record)
+	snapshots := t.TempDir()
+	writeFile(t, snapshots, "epss.json", `{"data":[{"cve":"CVE-2026-1234","epss":"0.872","percentile":"0.991","date":"2026-11-20"}]}`)
+	writeFile(t, snapshots, "kev.json", `{"dateReleased":"2026-11-21","vulnerabilities":[{"cveID":"CVE-2026-1234","dateAdded":"2026-10-05"}]}`)
+	cfg := &config.Config{
+		Workspace:    t.TempDir(),
+		EPSSSnapshot: filepath.Join(snapshots, "epss.json"),
+		KEVSnapshot:  filepath.Join(snapshots, "kev.json"),
+	}
+	m := NewManager(Deps{Config: cfg, Advisory: advisory.New(advisory.Options{OfflineDBPath: root})})
+	ctx := context.Background()
+	a, err := m.CreateLocal(ctx, source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Run(ctx, a.ID); err != nil {
+		t.Fatal(err)
+	}
+	recheck, err := m.Recheck(ctx, a.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := recheck.Check.Advisories
+	if recheck.Check.Mode != "offline" || len(got) != 1 || got[0].ID != cve {
+		t.Fatalf("expected offline advisory %s, got %+v", cve, recheck.Check)
+	}
+	if got[0].EPSS == nil || got[0].EPSS.Score != 0.872 || got[0].EPSS.Date != "2026-11-20" {
+		t.Errorf("EPSS = %+v", got[0].EPSS)
+	}
+	if got[0].KEV == nil || got[0].KEV.ListedOn != "2026-10-05" {
+		t.Errorf("KEV = %+v", got[0].KEV)
 	}
 }

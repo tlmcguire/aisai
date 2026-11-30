@@ -1,0 +1,54 @@
+name: Verify Bandit parity and advisory coverage
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  legacy-parity:
+    name: Legacy Bandit parity
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: "1.26"
+      - name: Verify against the legacy Bandit filters
+        env:
+          AISAI_VERIFY_LEGACY_PARITY: "1"
+        run: |
+          venv="$RUNNER_TEMP/aisai-bandit"
+          python3 -m venv "$venv"
+          "$venv/bin/pip" install 'bandit==1.7.5' 'pbr==5.11.1'
+          "$venv/bin/bandit" --version
+          PATH="$venv/bin:$PATH" go test ./internal/audit -run '^TestLegacyBanditParity$' -count=1 -v
+
+  advisory-symbols:
+    name: Survey 200 public advisories
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - name: Take OSV snapshots and survey structured symbol coverage
+        run: |
+          archive_dir="$RUNNER_TEMP/osv-source"
+          mkdir -p "$archive_dir"
+          for ecosystem in Go npm PyPI crates.io; do
+            curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+              --retry 2 --max-time 120 --max-filesize 134217728 \
+              "https://storage.googleapis.com/osv-vulnerabilities/$ecosystem/all.zip" \
+              --output "$archive_dir/$ecosystem.zip"
+          done
+          python3 scripts/survey-advisory-symbols.py \
+            --go "$archive_dir/Go.zip" --npm "$archive_dir/npm.zip" \
+            --pypi "$archive_dir/PyPI.zip" --crates "$archive_dir/crates.io.zip" \
+            > "$archive_dir/advisory-symbol-coverage.json"
+          jq -e '.sample_size == 200' "$archive_dir/advisory-symbol-coverage.json"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: advisory-symbol-coverage
+          path: ${{ runner.temp }}/osv-source/advisory-symbol-coverage.json
+          if-no-files-found: error

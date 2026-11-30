@@ -27,9 +27,12 @@ func TestGoPURLSurvivesCycloneDXExport(t *testing.T) {
 	}
 	var doc struct {
 		Components []struct {
-			PURL       string   `json:"purl"`
-			Advisories []string `json:"advisories"`
+			PURL string `json:"purl"`
 		} `json:"components"`
+		Vulnerabilities []struct {
+			ID      string              `json:"id"`
+			Affects []affectedComponent `json:"affects"`
+		} `json:"vulnerabilities"`
 	}
 	if err := json.Unmarshal(raw, &doc); err != nil {
 		t.Fatal(err)
@@ -41,7 +44,7 @@ func TestGoPURLSurvivesCycloneDXExport(t *testing.T) {
 	if got.PURL != string(want) {
 		t.Errorf("exported purl = %q, want %q", got.PURL, want)
 	}
-	if len(got.Advisories) != 1 || got.Advisories[0] != "GO-2024-0001" {
-		t.Errorf("advisory join = %v, want GO-2024-0001", got.Advisories)
+	if len(doc.Vulnerabilities) != 1 || doc.Vulnerabilities[0].ID != "GO-2024-0001" || len(doc.Vulnerabilities[0].Affects) != 1 || doc.Vulnerabilities[0].Affects[0].Ref != string(want) {
+		t.Errorf("advisory join = %+v, want GO-2024-0001 on %s", doc.Vulnerabilities, want)
 	}
 }

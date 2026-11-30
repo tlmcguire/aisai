@@ -43,17 +43,18 @@ func ftsQuery(query string) string {
 }
 
 // keywordSearch returns the chunk identifiers matching the query, best first.
-func (ix *Index) keywordSearch(auditID, query string, limit int) ([]string, error) {
+func (ix *Index) keywordSearch(ctx context.Context, auditID, query, pathFilter string, limit int) ([]string, error) {
 	match := ftsQuery(query)
 	if match == "" {
 		return nil, nil
 	}
-	rows, err := ix.db.Query(`SELECT f.chunk_id
+	rows, err := ix.db.QueryContext(ctx, `SELECT f.chunk_id
 		FROM chunk_fts f
 		JOIN chunks c ON c.chunk_id = f.chunk_id
 		WHERE chunk_fts MATCH ? AND c.audit_id = ?
+			AND (? = '' OR instr(lower(c.file), lower(?)) > 0)
 		ORDER BY bm25(chunk_fts)
-		LIMIT ?`, match, auditID, limit)
+		LIMIT ?`, match, auditID, pathFilter, pathFilter, limit)
 	if err != nil {
 		return nil, fmt.Errorf("index: keyword search: %w", err)
 	}
@@ -75,11 +76,11 @@ func (ix *Index) keywordSearch(auditID, query string, limit int) ([]string, erro
 
 // vectorSearch returns the chunk identifiers closest to the query vector,
 // best first.
-func (ix *Index) vectorSearch(auditID string, queryVec []float32, limit int) ([]string, error) {
-	rows, err := ix.db.Query(`SELECT v.chunk_id, v.dim, v.vec
+func (ix *Index) vectorSearch(ctx context.Context, auditID, pathFilter string, queryVec []float32, limit int) ([]string, error) {
+	rows, err := ix.db.QueryContext(ctx, `SELECT v.chunk_id, v.dim, v.vec
 		FROM chunk_vec v
 		JOIN chunks c ON c.chunk_id = v.chunk_id
-		WHERE c.audit_id = ?`, auditID)
+		WHERE c.audit_id = ? AND (? = '' OR instr(lower(c.file), lower(?)) > 0)`, auditID, pathFilter, pathFilter)
 	if err != nil {
 		return nil, fmt.Errorf("index: load vectors: %w", err)
 	}
@@ -119,9 +120,10 @@ func (ix *Index) vectorSearch(auditID string, queryVec []float32, limit int) ([]
 }
 
 // vectorCount reports how many chunks of the audit have a stored vector.
-func (ix *Index) vectorCount(auditID string) (int, error) {
+func (ix *Index) vectorCount(ctx context.Context, auditID, pathFilter string) (int, error) {
 	var n int
-	err := ix.db.QueryRow(`SELECT COUNT(*) FROM chunk_vec v JOIN chunks c ON c.chunk_id = v.chunk_id WHERE c.audit_id = ?`, auditID).Scan(&n)
+	err := ix.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM chunk_vec v JOIN chunks c ON c.chunk_id = v.chunk_id
+		WHERE c.audit_id = ? AND (? = '' OR instr(lower(c.file), lower(?)) > 0)`, auditID, pathFilter, pathFilter).Scan(&n)
 	if err != nil {
 		return 0, fmt.Errorf("index: count vectors: %w", err)
 	}
@@ -151,6 +153,12 @@ func (ix *Index) embedQuery(ctx context.Context, query string) ([]float32, error
 // Fusion (k=60). When the audit has no vectors, or the query cannot be
 // embedded, retrieval falls back to keyword-only and keywordOnly is true.
 func (ix *Index) Search(auditID, query string, limit int) ([]Hit, bool, error) {
+	return ix.SearchInPath(context.Background(), auditID, query, "", limit)
+}
+
+// SearchInPath limits both rankings to audit files containing the supplied
+// literal path fragment. An empty fragment searches the whole audit.
+func (ix *Index) SearchInPath(ctx context.Context, auditID, query, pathFilter string, limit int) ([]Hit, bool, error) {
 	if strings.TrimSpace(auditID) == "" {
 		return nil, false, errors.New("index: empty audit id")
 	}
@@ -162,12 +170,12 @@ func (ix *Index) Search(auditID, query string, limit int) ([]Hit, bool, error) {
 		pool = 50
 	}
 
-	keywordIDs, err := ix.keywordSearch(auditID, query, pool)
+	keywordIDs, err := ix.keywordSearch(ctx, auditID, query, pathFilter, pool)
 	if err != nil {
 		return nil, false, err
 	}
 
-	vectorCount, err := ix.vectorCount(auditID)
+	vectorCount, err := ix.vectorCount(ctx, auditID, pathFilter)
 	if err != nil {
 		return nil, false, err
 	}
@@ -175,16 +183,19 @@ func (ix *Index) Search(auditID, query string, limit int) ([]Hit, bool, error) {
 
 	var vectorIDs []string
 	if !keywordOnly {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		queryVec, err := ix.embedQuery(ctx, query)
+		embeddingContext, cancel := context.WithTimeout(ctx, 30*time.Second)
+		queryVec, err := ix.embedQuery(embeddingContext, query)
 		cancel()
+		if err := ctx.Err(); err != nil {
+			return nil, false, err
+		}
 		if err != nil {
 			// The semantic side degrades to keyword-only; the failure is
 			// logged because it is a provider problem, not a user error.
 			log.Printf("index: query embedding failed for audit %s, using keyword-only search: %v", auditID, err)
 			keywordOnly = true
 		} else {
-			vectorIDs, err = ix.vectorSearch(auditID, queryVec, pool)
+			vectorIDs, err = ix.vectorSearch(ctx, auditID, pathFilter, queryVec, pool)
 			if err != nil {
 				return nil, false, err
 			}
@@ -192,35 +203,37 @@ func (ix *Index) Search(auditID, query string, limit int) ([]Hit, bool, error) {
 	}
 
 	// Reciprocal Rank Fusion over the two rankings.
-	scores := map[string]float64{}
-	addRanking := func(ids []string) {
-		for i, id := range ids {
-			scores[id] += 1 / (rrfK + float64(i+1))
-		}
+	scores := map[string]fusedChunk{}
+	for i, id := range keywordIDs {
+		scores[id] = fusedChunk{id: id, keywordScore: 1 / (rrfK + float64(i+1))}
 	}
-	addRanking(keywordIDs)
-	addRanking(vectorIDs)
+	for i, id := range vectorIDs {
+		item := scores[id]
+		item.id = id
+		item.vectorScore = 1 / (rrfK + float64(i+1))
+		scores[id] = item
+	}
 
 	if len(scores) == 0 {
 		return nil, keywordOnly, nil
 	}
 
-	type fused = fusedChunk
-	fusedList := make([]fused, 0, len(scores))
-	for id, s := range scores {
-		fusedList = append(fusedList, fused{id: id, score: s})
+	fusedList := make([]fusedChunk, 0, len(scores))
+	for _, item := range scores {
+		fusedList = append(fusedList, item)
 	}
 	sort.SliceStable(fusedList, func(i, j int) bool {
-		if fusedList[i].score == fusedList[j].score {
+		left, right := fusedList[i].score(), fusedList[j].score()
+		if left == right {
 			return fusedList[i].id < fusedList[j].id
 		}
-		return fusedList[i].score > fusedList[j].score
+		return left > right
 	})
 	if len(fusedList) > limit {
 		fusedList = fusedList[:limit]
 	}
 
-	chunks, err := ix.loadChunks(fusedList)
+	chunks, err := ix.loadChunks(ctx, auditID, fusedList)
 	if err != nil {
 		return nil, keywordOnly, err
 	}
@@ -230,30 +243,38 @@ func (ix *Index) Search(auditID, query string, limit int) ([]Hit, bool, error) {
 		if !ok {
 			continue
 		}
-		hits = append(hits, Hit{Chunk: c, Score: f.score})
+		hits = append(hits, Hit{
+			Chunk: c, Score: f.score(), KeywordScore: f.keywordScore, VectorScore: f.vectorScore,
+		})
 	}
 	return hits, keywordOnly, nil
 }
 
 // fusedChunk is an identifier paired with its fused score.
 type fusedChunk struct {
-	id    string
-	score float64
+	id           string
+	keywordScore float64
+	vectorScore  float64
+}
+
+func (f fusedChunk) score() float64 {
+	return f.keywordScore + f.vectorScore
 }
 
 // loadChunks loads the chunks of the given identifiers.
-func (ix *Index) loadChunks(items []fusedChunk) (map[string]model.Chunk, error) {
+func (ix *Index) loadChunks(ctx context.Context, auditID string, items []fusedChunk) (map[string]model.Chunk, error) {
 	if len(items) == 0 {
 		return map[string]model.Chunk{}, nil
 	}
 	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(items)), ",")
-	args := make([]any, 0, len(items))
+	args := make([]any, 0, len(items)+1)
+	args = append(args, auditID)
 	for _, it := range items {
 		args = append(args, it.id)
 	}
-	rows, err := ix.db.Query(`SELECT chunk_id, audit_id, file, start_line, end_line, chunk_type,
+	rows, err := ix.db.QueryContext(ctx, `SELECT chunk_id, COALESCE(NULLIF(source_id, ''), chunk_id), audit_id, file, start_line, end_line, chunk_type,
 		symbol_path, docstring, content, parent_id, calls, imports, language
-		FROM chunks WHERE chunk_id IN (`+placeholders+`)`, args...)
+		FROM chunks WHERE audit_id = ? AND chunk_id IN (`+placeholders+`)`, args...)
 	if err != nil {
 		return nil, fmt.Errorf("index: load chunks: %w", err)
 	}
@@ -262,8 +283,8 @@ func (ix *Index) loadChunks(items []fusedChunk) (map[string]model.Chunk, error) 
 	out := map[string]model.Chunk{}
 	for rows.Next() {
 		var c model.Chunk
-		var calls, imports string
-		if err := rows.Scan(&c.ID, &c.AuditID, &c.File, &c.StartLine, &c.EndLine, &c.Type,
+		var key, calls, imports string
+		if err := rows.Scan(&key, &c.ID, &c.AuditID, &c.File, &c.StartLine, &c.EndLine, &c.Type,
 			&c.SymbolPath, &c.Docstring, &c.Content, &c.ParentID, &calls, &imports, &c.Language); err != nil {
 			return nil, fmt.Errorf("index: scan chunk: %w", err)
 		}
@@ -273,7 +294,7 @@ func (ix *Index) loadChunks(items []fusedChunk) (map[string]model.Chunk, error) 
 		if imports != "" {
 			_ = json.Unmarshal([]byte(imports), &c.Imports)
 		}
-		out[c.ID] = c
+		out[key] = c
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("index: load chunks: %w", err)

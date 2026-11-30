@@ -3,7 +3,7 @@
 **Goal:** replace the legacy AST modal (an illegible blob with no source view) with a real file
 viewer: code, syntax tree, and proposed diffs, beside a triage rail.
 
-**Status:** 🔄 in progress — app shipped and verified; 9 boxes open (see Notes).
+**Status:** 🔄 In progress. Two desktop acceptance checks remain open.
 **Depends on:** W1, W2
 **Blocks:** W6
 
@@ -23,14 +23,14 @@ viewer: code, syntax tree, and proposed diffs, beside a triage rail.
 - [x] Collapsible chat panel docked at the bottom
 - [x] Resizable panes (drag handles), persisted per user
 - [x] Works from 1280×720 up to 4K; usable at 1024 wide
-- [ ] Keyboard shortcuts: `⌘K` command palette, `⌘F` filter findings, `g f` focus file tree
+- [x] Keyboard shortcuts: `⌘K` command palette, `⌘F` filter findings, `g f` focus file tree
 
 ### Dependency graph (vis-network)
 - [x] Reuse the vendored `web/vis-9.1.2/vis-network.min.js` (MIT/Apache-2.0)
 - [x] Reuse `web/bindings/utils.js` for neighbourhood highlighting
 - [x] Node = PURL; label = `name\nvX.Y.Z`
 - [x] Color by max severity; distinct shape for direct dependencies
-- [ ] Click node → load that package's files + findings
+- [x] Click node → load that package's files + findings
 - [x] Search box, filter by severity
 - [x] **Path finder**: "why is X in my tree?" — highlight the dependency path from root to X
 - [x] Cycle detection surfaced as a badge
@@ -44,10 +44,10 @@ viewer: code, syntax tree, and proposed diffs, beside a triage rail.
 - [x] Click → open in the code pane
 
 ### Code pane
-- [ ] Line-numbered source, syntax highlighted (CodeMirror 6 or Monaco — evaluate size)
+- [x] Line-numbered syntax-highlighted source in CodeMirror 6, covered by W18
 - [x] Findings highlighted inline, severity-colored gutter marker
 - [x] Click a finding → scroll to and flash the line
-- [ ] **F§2.1** — source is visible beside the AST, not replaced by it
+- [x] **F§2.1** — source is visible beside the AST, not replaced by it
 - [x] Large files: virtualized rendering, no editor freeze
 
 ### AST pane
@@ -56,11 +56,11 @@ viewer: code, syntax tree, and proposed diffs, beside a triage rail.
 - [x] Click a node → jump to the corresponding source line
 - [x] Depth limit control; "expand all" / "collapse all"
 - [x] Findings on a node highlighted
-- [ ] Option to keep the force-graph view for the export workflow
+- [x] Optional force layout in the AST graph, shared with the expanded PNG/SVG export view
 
 ### Findings rail
 - [x] Sortable by severity, confidence, CWE, file, tool
-- [ ] Filter chips: severity, CWE, tool, package, state
+- [x] Filter chips: severity, CWE, tool, package, state
 - [x] Search box
 - [x] **F§2.7** — triage actions: confirm, suppress (with expiry), mark fixed
 - [x] Suppression persists and shows an expiry date
@@ -82,7 +82,7 @@ viewer: code, syntax tree, and proposed diffs, beside a triage rail.
 
 ## Acceptance criteria
 
-- [ ] Clicking a package node loads its file tree and findings
+- [x] Clicking a package node loads its file tree and findings
 - [x] Clicking a finding opens the file at the right line with the line highlighted
 - [ ] The AST tree is readable at 100% zoom without horizontal scrolling
 - [x] A proposed fix renders as a valid unified diff with correct colors
@@ -91,6 +91,14 @@ viewer: code, syntax tree, and proposed diffs, beside a triage rail.
 - [ ] The app is usable with keyboard only for the main flows
 
 ## Notes
+
+- The dependency graph scopes both panes by PURL. The `package-scope` regression covers applying and
+  clearing the scope. The command palette opens with Cmd+K outside editable controls and Cmd+Shift+P
+  everywhere. Cmd+F focuses findings and G then F focuses files. The AST tab shows the current file
+  beside the tree. The visual 100% zoom and keyboard-only desktop walkthrough remain open.
+- `test/keyboard-navigation.test.ts` covers the keyboard commands in the renderer, including
+  moving from AST children to parents, expanding and collapsing nodes, and opening the source line.
+  `e2e/audit-flow.spec.ts` runs the keyboard path and checks AST overflow in the desktop shell.
 
 - The legacy Dash app had **16 React style properties silently dropped** because they used
   hyphenated CSS names (`margin-right`, `align-items`, …). React ignores those. The rewrite uses

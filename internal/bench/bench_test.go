@@ -318,6 +318,38 @@ func TestWriteReportKeepsInputColumns(t *testing.T) {
 	}
 }
 
+func TestRunReplacesPriorResultColumns(t *testing.T) {
+	input := filepath.Join(t.TempDir(), "prior-results.csv")
+	prior := "code_sample,sample_label,benchmark_input_mode,expected_label,llm_classification,llm_classification,bandit_model,source\n" +
+		"pass,safe,paired,vulnerable,vulnerable,vulnerable,earlier-scanner,fixture\n"
+	if err := os.WriteFile(input, []byte(prior), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	report, err := Run(context.Background(), Options{Input: input, Baseline: "always_safe"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	header, rows := BuildRows(report)
+	values := make(map[string]string, len(header))
+	for i, column := range header {
+		if _, exists := values[column]; exists {
+			t.Fatalf("duplicate output column %q", column)
+		}
+		values[column] = rows[0][i]
+	}
+	for column, want := range map[string]string{
+		ColumnInputMode:               string(ModeSingle),
+		ColumnExpectedLabel:           ClassificationSafe,
+		PrefixLLM + "_classification": ClassificationSafe,
+		PrefixStatic + "_model":       "earlier-scanner",
+		"source":                      "fixture",
+	} {
+		if got := values[column]; got != want {
+			t.Errorf("%s = %q, want %q", column, got, want)
+		}
+	}
+}
+
 func TestRunDryRunWritesEveryColumn(t *testing.T) {
 	dir := t.TempDir()
 	in := filepath.Join(dir, "in.csv")

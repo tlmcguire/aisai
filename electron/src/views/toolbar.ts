@@ -49,7 +49,7 @@ export interface Toolbar {
 
 export function createToolbar(controller: AppController, container: HTMLElement): Toolbar {
   const picker = createPackagePicker(controller);
-  const brand = h('div', { class: 'brand' }, brandMark(), h('span', { class: 'brand-name', text: 'aisai' }));
+  const brand = h('div', { class: 'brand', 'data-tauri-drag-region': '' }, brandMark(), h('span', { class: 'brand-name', text: 'aisai' }));
 
   // The project being inspected, always visible: name, version and where it came from.
   const projectLabel = h('span', { class: 'project-label', text: t('toolbar.inspecting') });
@@ -71,6 +71,42 @@ export function createToolbar(controller: AppController, container: HTMLElement)
   staticButton.title = t('toolbar.staticScanTitle');
   staticButton.dataset.tour = 'static-scan';
   staticButton.setAttribute('aria-keyshortcuts', isMac() ? 'Meta+Shift+S' : 'Control+Shift+S');
+  const scanOptionsButton = h('button', {
+    class: 'ghost icon',
+    type: 'button',
+    title: t('toolbar.staticScanOptions'),
+    'aria-label': t('toolbar.staticScanOptions'),
+    'aria-haspopup': 'dialog',
+    disabled: true,
+  }, icon('chevron-down'));
+  const scanOptions = h('dialog', { class: 'confirm-dialog', 'aria-label': t('toolbar.staticScanOptions') });
+  const scanTools = (['bandit', 'semgrep'] as const).map((tool) => ({
+    tool,
+    input: h('input', { type: 'checkbox' }),
+  }));
+  const scanOptionsCancel = h('button', { type: 'button', class: 'tiny', onclick: () => scanOptions.close() }, t('confirm.cancel'));
+  scanOptions.append(
+    h('h2', { class: 'confirm-title', text: t('toolbar.staticScanOptions') }),
+    h('p', { class: 'confirm-message', text: t('toolbar.staticScanExternalHint') }),
+    ...scanTools.map(({ input, tool }) => h('div', { class: 'row' }, h('label', {}, input, ' ', tool === 'bandit' ? 'Bandit' : 'Semgrep'))),
+    h('div', { class: 'confirm-actions' }, scanOptionsCancel,
+      h('button', {
+        type: 'button',
+        class: 'primary tiny',
+        onclick: () => {
+          scanOptions.close();
+          if (!staticButton.disabled) {
+            void controller.runScan('sast', undefined, scanTools.filter(({ input }) => input.checked).map(({ tool }) => tool));
+          }
+        },
+      }, t('toolbar.staticScan')),
+    ),
+  );
+  scanOptionsButton.addEventListener('click', () => {
+    for (const { input } of scanTools) input.checked = false;
+    scanOptions.showModal();
+    scanOptionsCancel.focus();
+  });
   const llmButton = button(t('toolbar.llmScan'));
   llmButton.title = t('toolbar.llmScanTitle');
   llmButton.dataset.tour = 'llm-scan';
@@ -197,6 +233,12 @@ export function createToolbar(controller: AppController, container: HTMLElement)
         useAuditStore.getState().setError(err instanceof Error ? err.message : String(err));
       });
   };
+  const onNativeDrop = (event: Event): void => {
+    const folder = (event as CustomEvent<string | null>).detail;
+    if (folder) void controller.startFolderAudit(folder);
+    else useAuditStore.getState().setError(t('toolbar.dropFolderNotFile'));
+  };
+  window.addEventListener('aisai:native-folder-drop', onNativeDrop);
   document.addEventListener('dragover', onDragOver);
   document.addEventListener('dragleave', onDragLeave);
   document.addEventListener('drop', onDrop);
@@ -209,8 +251,9 @@ export function createToolbar(controller: AppController, container: HTMLElement)
   // narrow, and the status and settings buttons, which always stay in view at
   // the right edge.
   container.append(
-    h('div', { class: 'toolbar-main' }, brand, picker.element, scanButton, folderButton, staticButton, llmButton, preProdButton, projectChip),
-    h('div', { class: 'toolbar-end' }, problemsBadgeBtn, updateButton, mockBadge, providerChip, terminalButton, settingsButton),
+    h('div', { class: 'toolbar-main', 'data-tauri-drag-region': '' }, brand, picker.element, scanButton, folderButton, staticButton, scanOptionsButton, llmButton, preProdButton, projectChip),
+    h('div', { class: 'toolbar-end', 'data-tauri-drag-region': '' }, problemsBadgeBtn, updateButton, mockBadge, providerChip, terminalButton, settingsButton),
+    scanOptions,
   );
 
   const refreshProviders = async (): Promise<void> => {
@@ -227,7 +270,7 @@ export function createToolbar(controller: AppController, container: HTMLElement)
         ? t('toolbar.sourceFolder')
         : audit.source === 'git' || audit.source === 'repo'
           ? t('toolbar.sourceRepository')
-          : ({ npm: 'npm', cargo: 'crates.io', pypi: 'PyPI' } as Record<string, string>)[audit.ecosystem ?? ''] ?? 'PyPI';
+          : ({ npm: 'npm', cargo: 'crates.io', golang: 'Go', pypi: 'PyPI' } as Record<string, string>)[audit.ecosystem ?? ''] ?? 'PyPI';
     // Deleted sources leave nothing to inspect: say so and point to the way back.
     projectChip.classList.toggle('is-deleted', Boolean(audit.sourcesDeleted));
     projectLabel.textContent = audit.sourcesDeleted ? t('toolbar.sourcesDeleted') : t('toolbar.inspecting');
@@ -239,12 +282,17 @@ export function createToolbar(controller: AppController, container: HTMLElement)
     }
     projectName.textContent = audit.package;
     const nested = audit.skippedRepos?.length ?? 0;
+    const checkedAt = audit.advisoryCheckedAt ? new Date(audit.advisoryCheckedAt) : undefined;
+    const checked = checkedAt && Number.isFinite(checkedAt.valueOf())
+      ? t('toolbar.advisoriesChecked', { date: checkedAt.toLocaleString() })
+      : '';
     projectMeta.textContent = joinMessages(
       [
         audit.version && audit.version !== 'local' ? `v${audit.version}` : '',
         from,
         audit.truncated ? t('toolbar.partialCopy') : '',
         nested ? tn('toolbar.nestedReposSkipped', nested) : '',
+        checked,
       ].filter(Boolean),
       t('toolbar.dotSeparator'),
     );
@@ -256,6 +304,8 @@ export function createToolbar(controller: AppController, container: HTMLElement)
     if (audit.fileCount) parts.push(tn('toolbar.projectFiles', audit.fileCount));
     if (audit.truncated) parts.push(t('toolbar.projectTruncated'));
     if (nested) parts.push(t('toolbar.projectNested', { repos: audit.skippedRepos?.join(', ') ?? '' }));
+    if (checked) parts.push(checked);
+    if (audit.advisoryDataVersion) parts.push(audit.advisoryDataVersion);
     projectChip.title = joinMessages(parts, t('toolbar.dotSeparator'));
   };
 
@@ -269,6 +319,7 @@ export function createToolbar(controller: AppController, container: HTMLElement)
     setBusy(staticButton, state.busy === 'scan:sast');
     setBusy(llmButton, state.busy === 'scan:llm');
     staticButton.disabled = !ready || state.busy !== null;
+    scanOptionsButton.disabled = staticButton.disabled;
     llmButton.disabled = !ready || state.busy !== null;
     const why = ready ? '' : t('toolbar.pullFirst');
     staticButton.title = why || t('toolbar.staticScanTitle');
@@ -324,6 +375,7 @@ export function createToolbar(controller: AppController, container: HTMLElement)
       unsubscribeUi();
       unsubscribeBackend();
       unsubscribeUpdate();
+      window.removeEventListener('aisai:native-folder-drop', onNativeDrop);
       document.removeEventListener('dragover', onDragOver);
       document.removeEventListener('dragleave', onDragLeave);
       document.removeEventListener('drop', onDrop);

@@ -24,6 +24,9 @@ var ErrHistoricalUnavailable = errors.New("historical resolution needs a package
 // the reason, and the snapshot shows "current, not historical". Any earlier
 // historical tree is replaced, so the audit never mixes two cutoffs.
 func (m *Manager) ResolveHistorical(ctx context.Context, id string, cutoff time.Time) (*registry.HistoricalTree, error) {
+	if m.offline() {
+		return nil, ErrOffline
+	}
 	a, err := m.audit(id)
 	if err != nil {
 		return nil, err
@@ -35,12 +38,13 @@ func (m *Manager) ResolveHistorical(ctx context.Context, id string, cutoff time.
 		return nil, ErrHistoricalUnavailable
 	}
 
-	tree, err := m.historicalTree(ctx, eco, name, version, cutoff)
+	tree, err := m.historicalTree(ctx, eco, name, version, cutoff, &a.historicalEvidence)
 
+	defer m.saveInventory(a)
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if err != nil {
-		a.historical = nil
+		a.restoreCurrentTreeLocked()
 		a.historicalNote = "current, not historical: " + err.Error()
 		return nil, err
 	}
@@ -64,8 +68,15 @@ func (m *Manager) ClearHistorical(id string) error {
 	if err != nil {
 		return err
 	}
+	defer m.saveInventory(a)
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	a.restoreCurrentTreeLocked()
+	a.historicalNote = ""
+	return nil
+}
+
+func (a *Audit) restoreCurrentTreeLocked() {
 	if a.historicalOn {
 		a.packages = a.currentPackages
 		a.edges = a.currentEdges
@@ -74,8 +85,7 @@ func (m *Manager) ClearHistorical(id string) error {
 		a.resetAdvisoriesLocked()
 	}
 	a.historical = nil
-	a.historicalNote = ""
-	return nil
+	a.historicalCutoff = time.Time{}
 }
 
 // resetAdvisoriesLocked forgets the advisory lookup and the vulnerability
@@ -84,6 +94,7 @@ func (m *Manager) ClearHistorical(id string) error {
 func (a *Audit) resetAdvisoriesLocked() {
 	a.advisories = nil
 	a.advisoriesByPkg = nil
+	a.sourceImports = nil
 	a.advisoriesFetched = false
 	a.advisoriesChecked = 0
 	for i := range a.packages {
@@ -108,6 +119,7 @@ func historicalGraph(current []model.Package, rootName, rootVersion, ecosystem s
 	}
 	rootPkg.Vulnerabilities = nil
 	rootPkg.MaxSeverity = ""
+	rootPkg.Resolution = "historical"
 
 	pkgs := []model.Package{rootPkg}
 	byRef := map[string]model.PURL{rootName + "@" + rootVersion: rootPURL}
@@ -115,12 +127,13 @@ func historicalGraph(current []model.Package, rootName, rootVersion, ecosystem s
 		p := model.PackageURLFor(n.Ecosystem, n.Name, n.Version)
 		byRef[n.Name+"@"+n.Version] = p
 		pkgs = append(pkgs, model.Package{
-			PURL:       p,
-			Name:       n.Name,
-			Version:    n.Version,
-			Ecosystem:  n.Ecosystem,
-			Direct:     n.Parent == rootName+"@"+rootVersion,
-			Resolution: "historical",
+			PURL:             p,
+			Name:             n.Name,
+			Version:          n.Version,
+			Ecosystem:        n.Ecosystem,
+			Direct:           n.Parent == rootName+"@"+rootVersion,
+			Resolution:       "historical",
+			ResolutionReason: n.Reason,
 		})
 	}
 	var edges []model.GraphEdge
@@ -140,7 +153,7 @@ func historicalGraph(current []model.Package, rootName, rootVersion, ecosystem s
 	return pkgs, edges
 }
 
-func (m *Manager) historicalTree(ctx context.Context, eco, name, version string, cutoff time.Time) (*registry.HistoricalTree, error) {
+func (m *Manager) historicalTree(ctx context.Context, eco, name, version string, cutoff time.Time, evidence *historicalEvidence) (*registry.HistoricalTree, error) {
 	reg, err := m.registry(eco)
 	if err != nil {
 		return nil, err
@@ -149,6 +162,7 @@ func (m *Manager) historicalTree(ctx context.Context, eco, name, version string,
 	if !ok {
 		return nil, fmt.Errorf("%s: %w", eco, registry.ErrNoTimestamps)
 	}
+	h = recordedHistorian{source: h, evidence: evidence}
 	roots, notes, err := h.Requirements(ctx, name, version)
 	if err != nil {
 		return nil, fmt.Errorf("the root's requirements: %w", err)

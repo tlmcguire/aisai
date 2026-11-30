@@ -17,7 +17,7 @@ export default defineConfig({
   build: {
     outDir: 'dist/renderer',
     emptyOutDir: true,
-    target: 'chrome128',
+    target: ['chrome128', 'safari16.4'],
     sourcemap: true,
     chunkSizeWarningLimit: 1500,
   },

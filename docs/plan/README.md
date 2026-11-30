@@ -1,6 +1,6 @@
 # AISAI Rewrite — Progress Dashboard
 
-Tracking for the Electron + Go rewrite of AISAI.
+Tracking for the AISAI desktop app and Go backend.
 
 - **Plan:** [`../../PLAN_rewrite_electron_go.md`](../../PLAN_rewrite_electron_go.md)
 - **Findings:** [`../../NOTES_improvements.md`](../../NOTES_improvements.md)
@@ -15,61 +15,61 @@ Tracking for the Electron + Go rewrite of AISAI.
 
 ## Workstream status
 
-Last verified: **2026-11-23**.
+On 2026-11-29, **22 workstream items and 5 dashboard checks remain open**. Fresh
+SARIF and CycloneDX exports validated against local copies of the published
+schemas. A DefectDojo checkout audit produced the same 754 dependency identities
+from the Git clone and local directory. Focused tests also verified offline static
+audits and RubyGems, Packagist, and NuGet acquisition with replayed responses.
+The desktop API also passed an import and deduplication test with a local MCP process.
+Completed audits now reopen with their dependency graph, advisory history and findings.
 
 | ID | Workstream | File | Status | Boxes | Blocked by |
 |----|-----------|------|--------|-------|-----------|
-| W0 | Foundations | [w0-foundations.md](w0-foundations.md) | 🔄 in progress | 46/50 | — |
-| W1 | Package acquisition & graph | [w1-package-graph.md](w1-package-graph.md) | 🔄 in progress | 44/48 | — |
-| W2 | SAST engine | [w2-sast-engine.md](w2-sast-engine.md) | 🔄 in progress | 51/59 | — |
-| W3 | Code / AST / Diff UI | [w3-code-diff-ui.md](w3-code-diff-ui.md) | 🔄 in progress | 51/60 | — |
-| W4 | LLM provider & detection | [w4-llm-detection.md](w4-llm-detection.md) | 🔄 in progress | 40/54 | — |
-| W5 | Index & chat | [w5-index-chat.md](w5-index-chat.md) | 🔄 in progress | 46/56 | — |
-| W6 | Patch loop | [w6-patch-loop.md](w6-patch-loop.md) | 🔄 in progress | 24/31 | — |
-| W7 | Advisory layer | [w7-advisory.md](w7-advisory.md) | 🔄 in progress | 14/33 | — |
-| W8 | MCP | [w8-mcp.md](w8-mcp.md) | 🔄 in progress | 26/39 | — |
-| W9 | Benchmark | [w9-benchmark.md](w9-benchmark.md) | ✅ core done | 38/45 | — |
-| W10 | Hardening & release | [w10-hardening-release.md](w10-hardening-release.md) | ✅ core done | 52/59 | — |
-| W11 | Call-graph reachability | [w11-reachability.md](w11-reachability.md) | 🔄 in progress | 18/25 | W7, W14 |
-| W12 | Malicious-package signals | [w12-malicious-signals.md](w12-malicious-signals.md) | 🔄 in progress | 18/26 | W1, W7 |
-| W13 | Historical dependency resolution | [w13-historical-resolution.md](w13-historical-resolution.md) | 🔄 in progress | 6/21 | W1, W14 |
+| W0 | Foundations | [w0-foundations.md](w0-foundations.md) | 🔄 in progress | 49/50 | — |
+| W1 | Package acquisition & graph | [w1-package-graph.md](w1-package-graph.md) | ✅ done | 48/48 | — |
+| W2 | SAST engine | [w2-sast-engine.md](w2-sast-engine.md) | ✅ done | 59/59 | — |
+| W3 | Code / AST / Diff UI | [w3-code-diff-ui.md](w3-code-diff-ui.md) | 🔄 in progress | 58/60 | — |
+| W4 | LLM provider & detection | [w4-llm-detection.md](w4-llm-detection.md) | 🔄 in progress | 53/54 | — |
+| W5 | Index & chat | [w5-index-chat.md](w5-index-chat.md) | 🔄 in progress | 55/56 | — |
+| W6 | Patch loop | [w6-patch-loop.md](w6-patch-loop.md) | ✅ done | 31/31 | — |
+| W7 | Advisory layer | [w7-advisory.md](w7-advisory.md) | ✅ done | 29/29 | — |
+| W8 | MCP | [w8-mcp.md](w8-mcp.md) | ✅ done | 39/39 | — |
+| W9 | Benchmark | [w9-benchmark.md](w9-benchmark.md) | ✅ core done | 41/45 | — |
+| W10 | Hardening & release | [w10-hardening-release.md](w10-hardening-release.md) | 🔄 in progress | 53/59 | — |
+| W11 | Call-graph reachability | [w11-reachability.md](w11-reachability.md) | 🔄 in progress | 24/25 | W7, W14 |
+| W12 | Malicious-package signals | [w12-malicious-signals.md](w12-malicious-signals.md) | ✅ done | 26/26 | W1, W7 |
+| W13 | Historical dependency resolution | [w13-historical-resolution.md](w13-historical-resolution.md) | ✅ done | 21/21 | W1, W14 |
 | W14 | Transitive coverage & lockfiles | [w14-transitive-lockfiles.md](w14-transitive-lockfiles.md) | ✅ done | 23/23 | W1 |
-| W15 | Advisory & risk sources | [w15-advisory-sources.md](w15-advisory-sources.md) | 🔄 in progress | 9/20 | W7 |
-| W16 | More ecosystems | [w16-ecosystems.md](w16-ecosystems.md) | 🔄 in progress (Go modules) | 8/14 | W1, W14, W15 |
-| W17 | Monitoring, re-checks & local projects | [w17-monitoring-local.md](w17-monitoring-local.md) | 🔄 in progress (re-checks, notifications, local auto-check) | 12/17 | W13, W15 |
+| W15 | Advisory & risk sources | [w15-advisory-sources.md](w15-advisory-sources.md) | ✅ done | 20/20 | W7 |
+| W16 | More ecosystems | [w16-ecosystems.md](w16-ecosystems.md) | 🔄 in progress | 15/20 | W1, W14, W15 |
+| W17 | Monitoring, re-checks & local projects | [w17-monitoring-local.md](w17-monitoring-local.md) | ✅ done | 17/17 | W13, W15 |
 | W18 | Syntax highlighting & inline diagnostics | [w18-syntax-highlighting.md](w18-syntax-highlighting.md) | ✅ done | 30/30 | W3 |
-| W19 | Debug terminal, diagnostics & pre-prod checks | [w19-debug-diagnostics.md](w19-debug-diagnostics.md) | 🔄 in progress | 19/22 | W3, W18 |
+| W19 | Debug terminal, diagnostics & pre-prod checks | [w19-debug-diagnostics.md](w19-debug-diagnostics.md) | 🔄 in progress | 22/23 | W3, W18 |
 
 W11–W17 were added on 2026-11-23 from the known-limitations list in the root `README.md` and a
-review of the code. Their boxes are all open; none of the gaps they describe has been started.
-The suggested order is W14 first (reachability needs the complete tree), then W11 (reachability),
+review of the code. The suggested order is W14 first (reachability needs the complete tree), then W11 (reachability),
 then W12 (malicious signals), then W15 (more sources), W13 (history), W17 (re-checks), and W16
 (more ecosystems) last.
 
 `Boxes` is *ticked / total* in the workstream file. `🔄 in progress` means the workstream's core
 deliverables exist and have been verified, but some of the boxes listed in the plan are still
-open; every one of those has a recorded reason in the workstream file's **Notes** section, under
-*"Verified in this pass (2026-11-21)"*. Nothing is blocked: every remaining box is open work, not
-work waiting on something else.
+open. The checkboxes show the current state. Dated notes record what was verified at the time.
+An unchecked box can be implementation work or verification that still needs a live runner.
 
-**W9 and W10 are marked "core done":** the metrics, the trivial baselines, the TF-IDF baseline,
-both external-benchmark adapters, the injection corpus, the fuzz targets, the goldens, the
-Playwright E2E, the CI matrix, the app SBOM and the release configuration all exist and have
-been measured or run. What is left in those two files needs something this machine does not
-have — a signing identity, a second platform to run the matrix on, or a model to measure the
-LLM path with — and every one of those boxes says so.
+W9 records the static benchmark and notebook reader results. Its full notebook runs and
+post-cutoff live model measurements remain open. W10 tracks the release artifacts and
+verification requiring signing identities, a deployed updater feed, and native runners.
 
 The three largest gaps, in one place:
 
-- **The LLM path has never been measured** (W9). There is no Ollama on this machine, so the
-  LLM engine has no accuracy number at all. Every LLM-dependent claim is unverified rather
-  than verified-false.
-- **Reachability covers local projects only, and is name-based for Python/JS/TS** (W11). The
-  advisory-level check (`internal/reach`) can say `unreachable`, but only for Go, Python, JS and
-  TS, and only when no dynamic call is present. The finding-level check in
-  `internal/sast/reachability.go` still never says `unreachable`.
-- **The app is not offline** (W10). The OSV database and Ollama can be local, but dependency
-  resolution still needs deps.dev and the source archives still come from PyPI.
+- **Live model performance remains unmeasured** (W4, W5, W9). The fixtures verify the pipeline,
+  document the indexing overhead and leave the model's latency, repeatability, and accuracy open.
+- **Reachability coverage remains limited by source availability** (W11). Go uses its AST and
+  the script analysis uses Tree-sitter for Python, JavaScript, and TypeScript. Registry and local
+  audits use the root source copy. Dynamic dispatch, ambiguous versions, and partial inputs can
+  leave advisory results unknown. The remaining survey will measure how often sources name symbols.
+- **Registry acquisition requires network access** (W10). Local project advisory checks can
+  run against an on-disk OSV snapshot without HTTP requests.
 
 ## Recommended order
 
@@ -105,8 +105,8 @@ reason is given inline.
 
 ### Security
 - [x] No path traversal in any file-serving endpoint
-- [ ] No network egress without an explicit, visible opt-in — **not true**: the backend calls
-      PyPI, deps.dev and OSV unconditionally, and there is no offline switch. Left unticked.
+- [ ] No network egress without an explicit, visible opt-in. Local advisory checks can use an
+      offline OSV snapshot. Registry downloads and remote resolvers still use the network.
 - [x] LLM prompts treat retrieved code as data, never instructions
 - [x] Tool calls are allowlisted and audit-workspace-scoped
 - [x] No secrets in logs, events, or error strings
@@ -132,23 +132,23 @@ specific place in the new code. Use the mapping table in §6 of the plan.
 - [x] F§1.8 — target package is never installed or executed
 - [x] F§1.9 — n/a (Dash removed)
 - [x] F§1.10 — dependency nodes keyed by PURL, version conflicts visible
-- [ ] F§2.1 — AST view is readable, with a code view beside it — the AST is a tab next to Code
-      and Diff, so the source is replaced rather than shown beside it. Left unticked.
+- [ ] F§2.1 — AST view is readable, with a code view beside it. Source is beside the tree, and
+      the native 100% zoom acceptance check is tracked in W3.
 - [x] F§2.2 — all UI text passes contrast checks
 - [x] F§2.3 — single flex root, no absolute positioning
 - [x] F§2.4 — no silently dropped style properties
 - [x] F§2.5 — meaningful empty states
 - [x] F§2.6 — streaming progress for long operations
 - [x] F§2.7 — severity/confidence/CWE triage model exists
-- [ ] F§3.x — prompt rework per W4 — F§3.1, F§3.3, F§3.4, F§3.6 and F§3.9 are done; F§3.5 (CWE
-      taxonomy guidance) is not, and the few-shot and prompt-version work is open. Left unticked.
+- [x] F§3.x — W4 prompt rework includes taxonomy guidance, ranked desktop examples, and
+      prompt-version evidence. Model repeatability remains a separate W4 acceptance check.
 - [x] F§4.1 — advisory data attached to dependency nodes
 - [x] F§4.2 — SAST broader than Bandit alone
 - [x] F§4.3 — reachability computed — `internal/sast/reachability.go` annotates each finding
       with `reachable` or `unknown`. It is scope-local, not call-graph based, so it never
       claims `unreachable`.
-- [ ] F§4.4 — concurrent, cached, chunk-scoped scanning — chunk-scoped scanning and the
-      concurrency-limited worker pool are done; there is no result cache. Left unticked.
+- [x] F§4.4 — concurrent, cached, chunk-scoped scanning. The cache keys on prompt content,
+      model, settings, and provider revision.
 - [x] F§4.5 — benchmark has trivial baselines and recall-weighted metrics — the trivial
       baselines (always-vulnerable, always-safe, keyword, TF-IDF) and the metrics (precision,
       recall, F1/F2/F3, ROC-AUC, confusion matrix, per-CWE, patched-corpus FPR) are in
@@ -166,9 +166,8 @@ specific place in the new code. Use the mapping table in §6 of the plan.
 - [ ] M4 — Chat works. Chat answers a question about the audited package with citations.
       *Same reason as M3.*
 - [x] **M5 — Loop closes.** A proposed fix applies and a re-scan shows the finding resolved.
-- [ ] M6 — Integrates. MCP server exposes the audit; SARIF/CycloneDX export works. *Both now
-      work, but the CycloneDX document is 1.5, not 1.6, and carries no VEX section — the
-      acceptance criterion for W7 is not met.*
+- [x] M6 — Integrates. MCP exposes the audit. Fresh SARIF and CycloneDX 1.6 VEX
+      exports passed validation against local copies of the published schemas on 2026-11-29.
 - [ ] M7 — Publishable. *The benchmark numbers now reproduce from a clean checkout
       (`make bench`); the release does not, because nothing is signed.*
 

@@ -147,10 +147,14 @@ export function astGraphData(
 }
 
 /** The options the syntax tree graph is drawn with. */
-export function astNetworkOptions(): Record<string, unknown> {
+export function astNetworkOptions(forceLayout = false): Record<string, unknown> {
   return {
-    layout: { hierarchical: { enabled: true, direction: 'LR', sortMethod: 'directed', levelSeparation: 190, nodeSpacing: 46 } },
-    physics: { enabled: false },
+    layout: forceLayout
+      ? { randomSeed: 42 }
+      : { hierarchical: { enabled: true, direction: 'LR', sortMethod: 'directed', levelSeparation: 190, nodeSpacing: 46 } },
+    physics: forceLayout
+      ? { enabled: true, stabilization: { iterations: 180, fit: true } }
+      : { enabled: false },
     edges: { color: { color: '#35494c' }, smooth: { type: 'cubicBezier' }, arrows: { to: { enabled: true, scaleFactor: 0.5 } } },
     interaction: { hover: true, tooltipDelay: 120, keyboard: false },
   };
@@ -171,7 +175,18 @@ export function createAstView(controller: AppController, container: HTMLElement)
   graphWrap.append(graphNote);
   const graphCanvas = h('div', { class: 'graph-canvas ast-graph-canvas', role: 'img', 'aria-label': t('ast.graphLabel') });
   graphWrap.append(graphCanvas);
-  container.append(toolbar, body, graphWrap);
+  const source = h('pre', { tabindex: '0', class: 'ast-source', 'aria-label': t('ast.sourcePreview') });
+  const split = h('div', { class: 'ast-split' }, source, body, graphWrap);
+  container.append(toolbar, split);
+
+  const renderSource = (): void => {
+    const { file, ast } = useWorkspaceStore.getState();
+    const matching = !!file && ast?.path === file.path;
+    split.classList.toggle('has-source', matching);
+    source.hidden = !matching;
+    source.textContent = matching ? file.lines.join('\n') : '';
+  };
+  renderSource();
 
   /** 'tree' is the collapsible list; 'graph' draws the nodes and their parent links. */
   const currentMode = (): AstMode => useAstStore.getState().mode;
@@ -253,8 +268,18 @@ export function createAstView(controller: AppController, container: HTMLElement)
     expandAll.hidden = collapseAll.hidden = next !== 'tree';
     exportPngButton.hidden = exportSvgButton.hidden = next !== 'graph';
     expandGraphButton.hidden = next !== 'graph';
+    forceLayoutButton.hidden = next !== 'graph';
   };
 
+  const forceLayoutButton = h('button', {
+    class: 'tiny',
+    type: 'button',
+    'aria-pressed': String(useAstStore.getState().forceLayout),
+    onclick: () => {
+      const state = useAstStore.getState();
+      state.setForceLayout(!state.forceLayout);
+    },
+  }, t('ast.forceLayout'));
   const exportPngButton = h('button', { class: 'tiny', type: 'button', title: t('ast.exportPng') }, 'PNG');
   const exportSvgButton = h('button', { class: 'tiny', type: 'button', title: t('ast.exportSvg') }, 'SVG');
   exportPngButton.hidden = exportSvgButton.hidden = true;
@@ -292,6 +317,7 @@ export function createAstView(controller: AppController, container: HTMLElement)
     depthSelect,
     expandAll,
     collapseAll,
+    forceLayoutButton,
     exportPngButton,
     exportSvgButton,
     expandGraphButton,
@@ -307,7 +333,7 @@ export function createAstView(controller: AppController, container: HTMLElement)
   let activeId: string | null = null;
   /** Nodes opened by hand past the depth limit. */
   const revealed = new Set<string>();
-  let lastAst: unknown = null;
+  let lastAst: AST | null = null;
 
   const toggleNode = (id: string): void => {
     if (collapsed.has(id)) collapsed.delete(id);
@@ -316,7 +342,11 @@ export function createAstView(controller: AppController, container: HTMLElement)
   };
 
   const focusRow = (row: Element | null | undefined): void => {
-    if (row instanceof HTMLElement) row.focus();
+    if (!(row instanceof HTMLElement)) return;
+    const previous = tree.querySelector<HTMLElement>('.ast-row[tabindex="0"]');
+    if (previous) previous.tabIndex = -1;
+    row.tabIndex = 0;
+    row.focus();
   };
 
   const onTreeKey = (event: KeyboardEvent): void => {
@@ -340,14 +370,14 @@ export function createAstView(controller: AppController, container: HTMLElement)
         // depth limit, so the key goes through it.
         if (expandable && !open) {
           row.querySelector<HTMLButtonElement>('.twisty:not(.leaf)')?.click();
-          requestAnimationFrame(() => focusRow(tree.querySelector(`.ast-row[data-id="${CSS.escape(id)}"]`)));
-        } else focusRow(row.nextElementSibling);
+        } else if (open) focusRow(row.nextElementSibling);
         break;
       case 'ArrowLeft':
         event.preventDefault();
         if (expandable && open) {
           toggleNode(id);
-          requestAnimationFrame(() => focusRow(tree.querySelector(`.ast-row[data-id="${CSS.escape(id)}"]`)));
+        } else if (row.dataset.parentId) {
+          focusRow(tree.querySelector(`.ast-row[data-id="${CSS.escape(row.dataset.parentId)}"]`));
         }
         break;
       case 'Home':
@@ -387,6 +417,7 @@ export function createAstView(controller: AppController, container: HTMLElement)
     // Rows animate in only when a new tree arrives, never on a toggle.
     const fresh = lastAst !== ast;
     if (fresh) {
+      if (lastAst?.path !== ast.path) collapsed.clear();
       lastAst = ast;
       activeId = null;
       revealed.clear();
@@ -444,6 +475,7 @@ export function createAstView(controller: AppController, container: HTMLElement)
           role: 'treeitem',
           tabindex: index === 0 ? '0' : '-1',
           'data-id': node.id,
+          'data-parent-id': node.parentId,
           'aria-level': String(depth),
           'aria-expanded': expandable ? String(isOpen && visible) : undefined,
           title: hasFinding ? t('ast.findingOnNode') : undefined,
@@ -543,7 +575,7 @@ export function createAstView(controller: AppController, container: HTMLElement)
         graphEdges = new window.vis.DataSet<VisEdgeData>(edges);
         // Own network and own DataSets: the dependency graph keeps the
         // shared globals, and this view must not take them over.
-        network = new window.vis.Network(graphCanvas, { nodes: graphNodes, edges: graphEdges }, astNetworkOptions());
+        network = new window.vis.Network(graphCanvas, { nodes: graphNodes, edges: graphEdges }, astNetworkOptions(useAstStore.getState().forceLayout));
         network.on('click', (params) => {
           const id = (params as { nodes?: string[] }).nodes?.[0];
           const node = id ? byId.get(id) : undefined;
@@ -559,6 +591,7 @@ export function createAstView(controller: AppController, container: HTMLElement)
   };
 
   const unsubscribe = useWorkspaceStore.subscribe((state, previous) => {
+    if (state.file !== previous.file || state.ast !== previous.ast) renderSource();
     if (state.ast !== previous.ast) {
       render();
       if (currentMode() === 'graph') renderGraph();
@@ -568,6 +601,11 @@ export function createAstView(controller: AppController, container: HTMLElement)
   // The mode, the depth and the drawing limit are shared with the expanded
   // window, so both show the same tree.
   const unsubscribeAst = useAstStore.subscribe((state, previous) => {
+    if (state.forceLayout !== previous.forceLayout) {
+      forceLayoutButton.setAttribute('aria-pressed', String(state.forceLayout));
+      graphAst = null;
+      if (state.mode === 'graph') renderGraph();
+    }
     if (state.mode !== previous.mode) {
       applyMode();
       if (state.mode === 'graph') renderGraph();

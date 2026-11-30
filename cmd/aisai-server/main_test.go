@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -102,7 +104,7 @@ func TestMainPrintsTheVersionAndStartsNoServer(t *testing.T) {
 // Electron main process parses to learn the listen address.
 func TestEmitListeningPrintsTheHandshakeLine(t *testing.T) {
 	out := captureStdout(t, func() {
-		if err := emitListening("/tmp/aisai-test.sock"); err != nil {
+		if err := emitListening("/tmp/aisai-test.sock", true); err != nil {
 			t.Fatalf("emitListening: %v", err)
 		}
 	})
@@ -123,13 +125,16 @@ func TestEmitListeningPrintsTheHandshakeLine(t *testing.T) {
 	if payload["version"] != version.Short() {
 		t.Errorf("version = %v, want %q", payload["version"], version.Short())
 	}
+	if payload["offline"] != true {
+		t.Errorf("offline = %v, want true", payload["offline"])
+	}
 }
 
 // TestEmitListeningReportsTheTCPFallback checks that a loopback address is
 // announced as TCP: the Electron side has to know which transport to dial.
 func TestEmitListeningReportsTheTCPFallback(t *testing.T) {
 	out := captureStdout(t, func() {
-		if err := emitListening("127.0.0.1:54321"); err != nil {
+		if err := emitListening("127.0.0.1:54321", false); err != nil {
 			t.Fatalf("emitListening: %v", err)
 		}
 	})
@@ -208,5 +213,31 @@ func TestListenTakesOverAStaleSocket(t *testing.T) {
 	defer listener.Close()
 	if addr != path {
 		t.Fatalf("address = %q, want the free socket %q", addr, path)
+	}
+}
+
+func TestDesktopHandlerRequiresItsLaunchToken(t *testing.T) {
+	const token = "some-test-only-desktop-token-0000"
+	handler := desktopHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "" {
+			t.Error("the handler must not receive the launch token")
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}), token)
+	for _, tc := range []struct {
+		auth string
+		want int
+	}{
+		{"", http.StatusUnauthorized},
+		{"Bearer unrelated", http.StatusUnauthorized},
+		{"Bearer " + token, http.StatusNoContent},
+	} {
+		req := httptest.NewRequest(http.MethodGet, "/api/health", nil)
+		req.Header.Set("Authorization", tc.auth)
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, req)
+		if response.Code != tc.want {
+			t.Errorf("got %d, want %d", response.Code, tc.want)
+		}
 	}
 }

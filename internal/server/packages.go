@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"sort"
 	"strconv"
@@ -12,6 +13,25 @@ import (
 	"github.com/tlmcguire/aisai/internal/pypi"
 	"github.com/tlmcguire/aisai/internal/registry"
 )
+
+func (s *Server) handlePackageSearch(w http.ResponseWriter, r *http.Request) {
+	reg, err := s.registries.Get(r.URL.Query().Get("ecosystem"))
+	searcher, supported := reg.(registry.Searcher)
+	if err != nil || !supported {
+		writeError(w, http.StatusBadRequest, "search_unavailable", "this package index does not support search")
+		return
+	}
+	names, err := registry.SearchPackages(r.Context(), searcher, r.URL.Query().Get("q"))
+	if errors.Is(err, registry.ErrSearchQuery) {
+		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusBadGateway, "registry_unavailable", "the package index did not return search results")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"packages": names})
+}
 
 // maxPackageVersions is the number of versions a lookup reports.
 //

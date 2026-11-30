@@ -17,10 +17,12 @@
 package reach
 
 import (
+	"context"
 	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -28,6 +30,7 @@ import (
 	"strings"
 	"time"
 
+	sourceast "github.com/tlmcguire/aisai/internal/ast"
 	"github.com/tlmcguire/aisai/internal/model"
 )
 
@@ -38,6 +41,8 @@ type Options struct {
 	MaxDuration time.Duration
 	// MaxFiles bounds how many source files are inspected. Zero defaults to 2000.
 	MaxFiles int
+	// Context lets the caller share a budget among loading and every advisory.
+	Context context.Context
 }
 
 // SourceFile is one source file in the audited project.
@@ -50,19 +55,32 @@ type SourceFile struct {
 // LoadProjectFiles reads supported source files from dir up to opts.MaxFiles.
 // Returns the files and whether the file cap was hit.
 func LoadProjectFiles(dir string, opts Options) ([]SourceFile, bool, error) {
+	const maxSourceFileBytes = 2 << 20
+	const maxTotalSourceBytes = 32 << 20
 	maxFiles := opts.MaxFiles
 	if maxFiles <= 0 {
 		maxFiles = 2000
 	}
 	var out []SourceFile
 	truncated := false
-	err := filepath.WalkDir(dir, func(p string, d os.DirEntry, err error) error {
+	totalBytes := 0
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, false, err
+	}
+	defer root.Close()
+	err = filepath.WalkDir(dir, func(p string, d os.DirEntry, err error) error {
+		if opts.Context != nil && opts.Context.Err() != nil {
+			truncated = true
+			return filepath.SkipAll
+		}
 		if err != nil {
+			truncated = true
 			return nil
 		}
 		name := d.Name()
 		if d.IsDir() {
-			if strings.HasPrefix(name, ".") || name == "node_modules" || name == "vendor" || name == "target" || name == "__pycache__" {
+			if p != dir && (strings.HasPrefix(name, ".") || name == "node_modules" || name == "vendor" || name == "target" || name == "__pycache__") {
 				return filepath.SkipDir
 			}
 			return nil
@@ -71,15 +89,31 @@ func LoadProjectFiles(dir string, opts Options) ([]SourceFile, bool, error) {
 		if lang == "" {
 			return nil
 		}
+		if !d.Type().IsRegular() {
+			truncated = true
+			return nil
+		}
 		if len(out) >= maxFiles {
 			truncated = true
 			return filepath.SkipAll
 		}
-		data, rerr := os.ReadFile(p)
-		if rerr != nil || len(data) > 2<<20 {
+		rel, _ := filepath.Rel(dir, p)
+		f, rerr := root.Open(rel)
+		if rerr != nil {
+			truncated = true
 			return nil
 		}
-		rel, _ := filepath.Rel(dir, p)
+		data, rerr := io.ReadAll(io.LimitReader(f, maxSourceFileBytes+1))
+		f.Close()
+		if rerr != nil || len(data) > maxSourceFileBytes {
+			truncated = true
+			return nil
+		}
+		totalBytes += len(data)
+		if totalBytes > maxTotalSourceBytes {
+			truncated = true
+			return filepath.SkipAll
+		}
 		out = append(out, SourceFile{
 			Path:     filepath.ToSlash(rel),
 			Language: lang,
@@ -115,6 +149,14 @@ func Analyze(files []SourceFile, pkg model.Package, adv model.Advisory, opts Opt
 		budget = 5 * time.Second
 	}
 	deadline := time.Now().Add(budget)
+	if opts.Context != nil {
+		if opts.Context.Err() != nil {
+			return &model.AdvisoryReach{Level: "import", Status: "unknown", Reason: "analysis time budget exceeded"}
+		}
+		if end, ok := opts.Context.Deadline(); ok && end.Before(deadline) {
+			deadline = end
+		}
+	}
 
 	if len(files) == 0 {
 		return &model.AdvisoryReach{
@@ -124,8 +166,23 @@ func Analyze(files []SourceFile, pkg model.Package, adv model.Advisory, opts Opt
 		}
 	}
 
+	eco := importEcosystem(pkg.Ecosystem)
+	if eco == "" {
+		return &model.AdvisoryReach{Level: "import", Status: "unknown", Reason: "source imports for this ecosystem are unsupported"}
+	}
+	hasMatchingSource := false
+	for _, file := range files {
+		if importLanguage(file.Language) == eco {
+			hasMatchingSource = true
+			break
+		}
+	}
+	if !hasMatchingSource {
+		return &model.AdvisoryReach{Level: "import", Status: "unknown", Reason: "no source files for this ecosystem were inspected"}
+	}
+
 	// Check for dynamic loading / reflection patterns that prevent proving unreachability.
-	if dynReason := detectDynamicUse(files, pkg); dynReason != "" {
+	if dynReason := detectDynamicUse(files, pkg, deadline); dynReason != "" {
 		return &model.AdvisoryReach{
 			Level:  "import",
 			Status: "unknown",
@@ -148,12 +205,15 @@ func Analyze(files []SourceFile, pkg model.Package, adv model.Advisory, opts Opt
 				Reason: "analysis time budget exceeded",
 			}
 		}
-		if fileImportsPackage(f, pkg) {
+		if importLanguage(f.Language) == eco && fileImportsPackage(f, pkg) {
 			imported = true
 			break
 		}
 	}
 	if !imported {
+		if eco == "pypi" || eco == "cargo" {
+			return &model.AdvisoryReach{Level: "import", Status: "unknown", Reason: "the distribution or crate may use a different import name"}
+		}
 		return &model.AdvisoryReach{
 			Level:  "import",
 			Status: "not-imported",
@@ -188,7 +248,7 @@ func Analyze(files []SourceFile, pkg model.Package, adv model.Advisory, opts Opt
 	}
 
 	// Level 3 for Python/JS/TS: trace from entry points to the symbol call site.
-	if callReach := analyzeScriptCallGraph(files, adv.Symbols, refFile, refLine, refSym, deadline); callReach != nil {
+	if callReach := analyzeScriptCallGraph(files, adv.Symbols, deadline); callReach != nil {
 		return callReach
 	}
 
@@ -238,8 +298,11 @@ var (
 	goReflectRe = regexp.MustCompile(`"reflect"|\breflect\.ValueOf\b`)
 )
 
-func detectDynamicUse(files []SourceFile, pkg model.Package) string {
+func detectDynamicUse(files []SourceFile, pkg model.Package, deadline time.Time) string {
 	for _, f := range files {
+		if time.Now().After(deadline) {
+			return "analysis time budget exceeded"
+		}
 		switch f.Language {
 		case "python":
 			if m := pyDynamicRe.FindStringSubmatch(f.Content); m != nil {
@@ -270,7 +333,7 @@ func fileImportsPackage(f SourceFile, pkg model.Package) bool {
 		re := regexp.MustCompile(`(?m)^\s*(?:import|from)\s+` + regexp.QuoteMeta(mod) + `\b`)
 		return re.MatchString(strings.ToLower(f.Content))
 	case "javascript", "typescript":
-		re := regexp.MustCompile(`(?:from\s+|require\s*\(\s*|import\s*\(\s*)['"]` + regexp.QuoteMeta(name) + `(?:/[^'"]*)?['"]`)
+		re := regexp.MustCompile(`(?:from\s+|require\s*\(\s*|import(?:\s*\(\s*|\s+))['"]` + regexp.QuoteMeta(name) + `(?:/[^'"]*)?['"]`)
 		return re.MatchString(f.Content)
 	case "rust":
 		crate := strings.ReplaceAll(name, "-", "_")
@@ -517,13 +580,8 @@ func recordRefs(root ast.Node, from, path string, fset *token.FileSet, importAli
 
 /* ------------------------------------------- Level 3: Python / JS / TS */
 
-var (
-	pyDefRe  = regexp.MustCompile(`^def\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(`)
-	jsFuncRe = regexp.MustCompile(`^\s*(?:export\s+)?(?:async\s+)?function\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*\(`)
-	// identRe matches every identifier, not only call sites, so a function
-	// passed as a value (a callback, a map key, a default argument) is an edge.
-	identRe = regexp.MustCompile(`[A-Za-z_$][A-Za-z0-9_$]*`)
-)
+// identRe is used only to flag incomplete coverage in another language.
+var identRe = regexp.MustCompile(`[A-Za-z_$][A-Za-z0-9_$]*`)
 
 func isScriptLang(lang string) bool {
 	return lang == "python" || lang == "javascript" || lang == "typescript"
@@ -553,7 +611,100 @@ func mentionedOutside(files []SourceFile, shorts map[string]bool, covered func(s
 	return "", 0
 }
 
-func analyzeScriptCallGraph(files []SourceFile, symbols []string, refFile string, refLine int, refSym string, deadline time.Time) *model.AdvisoryReach {
+// scriptImports records the local spelling of named import aliases. The
+// package-level check has already associated the import with a graph node.
+func scriptImports(root sourceast.Node, lang *sourceast.Language, deadline time.Time) map[string]string {
+	aliases := map[string]string{}
+	var visit func(sourceast.Node, bool)
+	visit = func(n sourceast.Node, imported bool) {
+		if time.Now().After(deadline) {
+			return
+		}
+		imported = imported || lang.IsImport(n.Kind)
+		if imported && (n.Kind == "import_specifier" || n.Kind == "aliased_import") {
+			name, named := n.Child("name")
+			alias, renamed := n.Child("alias")
+			if named && renamed {
+				aliases[alias.Text] = name.BaseName()
+			}
+		}
+		for _, ch := range n.Children {
+			visit(ch, imported)
+		}
+	}
+	visit(root, false)
+	return aliases
+}
+
+// recordScriptRefs builds the intra-project call graph from parser scopes and
+// references. Keeping references as edges accounts for callbacks and default
+// expressions that pass function values without invoking them immediately.
+func recordScriptRefs(n sourceast.Node, lang *sourceast.Language, file, owner string, exported bool, aliases map[string]string, graph map[string][]callEdge, entries map[string]string, deadline time.Time) bool {
+	if time.Now().After(deadline) {
+		return false
+	}
+	if lang.IsImport(n.Kind) || lang.IsComment(n.Kind) {
+		return true
+	}
+	if n.Kind == "export_statement" {
+		exported = true
+	}
+
+	var fn sourceast.Node
+	var name sourceast.Node
+	switch {
+	case lang.IsFunction(n.Kind):
+		fn = n
+		name, _ = n.Child("name")
+	case n.Kind == "variable_declarator":
+		if value, ok := n.Child("value"); ok && lang.IsFunction(value.Kind) {
+			fn = value
+			name, _ = n.Child("name")
+		}
+	}
+	if name.Text != "" {
+		site := fmt.Sprintf("%s:%d", file, n.StartLine)
+		next := name.Text
+		if exported || next == "main" || (lang.ID == sourceast.LanguagePython && (!strings.HasPrefix(next, "_") || isDunder(next))) {
+			entries[next] = site
+		}
+		for _, ch := range fn.Children {
+			switch ch.Field {
+			case "name":
+				continue
+			case "body":
+				if !recordScriptRefs(ch, lang, file, next, false, aliases, graph, entries, deadline) {
+					return false
+				}
+			default:
+				if !recordScriptRefs(ch, lang, file, owner, false, aliases, graph, entries, deadline) {
+					return false
+				}
+			}
+		}
+		return true
+	}
+
+	switch n.Kind {
+	case "identifier", "property_identifier", "shorthand_property_identifier":
+		target := n.Text
+		if canonical := aliases[target]; canonical != "" {
+			target = canonical
+		}
+		if target != "" && target != owner {
+			graph[owner] = append(graph[owner], callEdge{target: target, site: fmt.Sprintf("%s:%d", file, n.StartLine)})
+		}
+		return true
+	}
+	for _, ch := range n.Children {
+		if !recordScriptRefs(ch, lang, file, owner, exported, aliases, graph, entries, deadline) {
+			return false
+		}
+	}
+	return true
+}
+
+func analyzeScriptCallGraph(files []SourceFile, symbols []string, deadline time.Time) *model.AdvisoryReach {
 	graph := map[string][]callEdge{}
 	entries := map[string]string{}
 	vulnShort := map[string]bool{}
@@ -568,54 +719,16 @@ func analyzeScriptCallGraph(files []SourceFile, symbols []string, refFile string
 		if time.Now().After(deadline) {
 			return &model.AdvisoryReach{Level: "call", Status: "unknown", Reason: "analysis time budget exceeded"}
 		}
-		lines := strings.Split(f.Content, "\n")
-		curFunc := "<module>"
-		// Module-level code runs on import, so it is always an entry point.
-		entries[curFunc] = fmt.Sprintf("%s:1", f.Path)
-
-		for idx, raw := range lines {
-			site := fmt.Sprintf("%s:%d", f.Path, idx+1)
-			prev := curFunc
-			defines := false
-			if f.Language == "python" {
-				if m := pyDefRe.FindStringSubmatch(raw); m != nil {
-					curFunc = m[1]
-					defines = true
-					// Private helpers are not entry points; dunder methods are
-					// called by the runtime, so they are.
-					if !strings.HasPrefix(curFunc, "_") || isDunder(curFunc) {
-						entries[curFunc] = site
-					}
-				} else if raw != "" && raw[0] != ' ' && raw[0] != '\t' && !strings.HasPrefix(strings.TrimSpace(raw), "#") {
-					curFunc = "<module>"
-				}
-			} else {
-				if m := jsFuncRe.FindStringSubmatch(raw); m != nil {
-					curFunc = m[1]
-					defines = true
-					if strings.Contains(raw, "export ") || curFunc == "main" {
-						entries[curFunc] = site
-					}
-				} else if raw != "" && raw[0] != ' ' && raw[0] != '\t' && !strings.ContainsRune("})]", rune(raw[0])) {
-					// Unindented code outside a tracked function is module code. Without
-					// this, top-level code after a non-exported function would be
-					// attributed to that function and could hide a path.
-					curFunc = "<module>"
-				}
-			}
-			// On a definition line, the names belong to the enclosing scope (default
-			// arguments, decorators); the body starts on the following lines.
-			from := curFunc
-			if defines {
-				from = prev
-			}
-			for _, id := range identRe.FindAllString(raw, -1) {
-				// The defined name itself is not a reference from the enclosing scope.
-				if id == from || id == curFunc {
-					continue
-				}
-				graph[from] = append(graph[from], callEdge{target: id, site: site})
-			}
+		lang := sourceast.LanguageForPath(f.Path)
+		parsed, err := sourceast.ParseSource(f.Path, f.Content, lang)
+		if err != nil {
+			return &model.AdvisoryReach{Level: "call", Status: "unknown", Reason: fmt.Sprintf("cannot build the syntax tree for %s: %v", f.Path, err)}
+		}
+		module := f.Path + "#module"
+		entries[module] = fmt.Sprintf("%s:1", f.Path)
+		aliases := scriptImports(parsed.Root(), lang, deadline)
+		if !recordScriptRefs(parsed.Root(), lang, f.Path, module, false, aliases, graph, entries, deadline) {
+			return &model.AdvisoryReach{Level: "call", Status: "unknown", Reason: "analysis time budget exceeded"}
 		}
 	}
 
@@ -625,11 +738,25 @@ func analyzeScriptCallGraph(files []SourceFile, symbols []string, refFile string
 	}
 	var queue []step
 	visited := map[string]bool{}
-	for name, loc := range entries {
-		visited[name] = true
-		queue = append(queue, step{node: name, path: []string{fmt.Sprintf("%s (%s)", name, loc)}})
+	entryNames := make([]string, 0, len(entries))
+	for name := range entries {
+		entryNames = append(entryNames, name)
 	}
+	sort.Strings(entryNames)
+	for _, name := range entryNames {
+		loc := entries[name]
+		visited[name] = true
+		label := name
+		if strings.HasSuffix(name, "#module") {
+			label = "<module>"
+		}
+		queue = append(queue, step{node: name, path: []string{fmt.Sprintf("%s (%s)", label, loc)}})
+	}
+
 	for len(queue) > 0 {
+		if time.Now().After(deadline) {
+			return &model.AdvisoryReach{Level: "call", Status: "unknown", Reason: "analysis time budget exceeded"}
+		}
 		cur := queue[0]
 		queue = queue[1:]
 		for _, edge := range graph[cur.node] {

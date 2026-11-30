@@ -10,8 +10,10 @@ import (
 	"github.com/tlmcguire/aisai/internal/ast"
 	"github.com/tlmcguire/aisai/internal/config"
 	"github.com/tlmcguire/aisai/internal/findings"
+	"github.com/tlmcguire/aisai/internal/llm"
 	"github.com/tlmcguire/aisai/internal/model"
 	"github.com/tlmcguire/aisai/internal/sast"
+	"github.com/tlmcguire/aisai/internal/scan"
 )
 
 // vulnerablePy contains a shell injection, which the SAST engine reports.
@@ -137,7 +139,9 @@ func TestRescanFileKeepsUnrelatedFindings(t *testing.T) {
 		t.Fatalf("parse: %v", err)
 	}
 	before := m.normalizeFindings(m.deps.SAST.Scan(f), map[string]model.PURL{})
-	all := append(append([]model.Finding(nil), before...), other)
+	llmFinding := other
+	llmFinding.ID, llmFinding.Tool, llmFinding.File = "llm-1", "llm", rel
+	all := append(before, other, llmFinding)
 	if _, err := store.Upsert(ctx, id, all); err != nil {
 		t.Fatalf("upsert: %v", err)
 	}
@@ -154,6 +158,9 @@ func TestRescanFileKeepsUnrelatedFindings(t *testing.T) {
 		if id == other.ID {
 			t.Error("a finding in another file was reported as resolved")
 		}
+		if id == llmFinding.ID {
+			t.Error("a finding from an engine that did not run was reported as resolved")
+		}
 	}
 }
 
@@ -164,6 +171,37 @@ func TestRescanFileRejectsEscapingPaths(t *testing.T) {
 
 	if _, err := m.RescanFile(context.Background(), id, "../../etc/passwd"); err == nil {
 		t.Fatal("expected an error for a path that escapes the workspace")
+	}
+}
+
+type patchVerificationProvider struct {
+	llm.Provider
+	err error
+}
+
+func (p patchVerificationProvider) Complete(context.Context, llm.CompletionRequest) (*llm.Completion, error) {
+	return &llm.Completion{JSON: map[string]any{"abstained": true, "findings": []any{}}}, p.err
+}
+
+func TestVerifyPatchOnlyResolvesModelFindingsAfterCompleteScan(t *testing.T) {
+	m, id, rel, store := newRescanManager(t, safePy)
+	ctx := context.Background()
+	previous := model.Finding{
+		ID: "llm-old", Tool: "llm", Rule: "model-check", File: rel, StartLine: 4,
+		Severity: model.SeverityHigh, State: model.StateOpen,
+	}
+	if _, err := store.Upsert(ctx, id, []model.Finding{previous}); err != nil {
+		t.Fatal(err)
+	}
+	m.deps.Detector = scan.NewDetector(patchVerificationProvider{err: errors.New("provider unavailable")}, "test", 8192)
+	res, err := m.VerifyPatch(ctx, id, rel, true)
+	if err != nil || res.LLMError == "" || len(res.Resolved) != 0 {
+		t.Fatalf("incomplete model verification = %+v, err=%v", res, err)
+	}
+	m.deps.Detector = scan.NewDetector(patchVerificationProvider{}, "test", 8192)
+	res, err = m.VerifyPatch(ctx, id, rel, true)
+	if err != nil || res.LLMError != "" || len(res.Resolved) != 1 || res.Resolved[0] != previous.ID {
+		t.Fatalf("complete model verification = %+v, err=%v", res, err)
 	}
 }
 

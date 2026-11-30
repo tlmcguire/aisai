@@ -3,10 +3,13 @@ package index
 import (
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"sync"
 	"testing"
+	"time"
 
+	"github.com/tlmcguire/aisai/internal/ast"
 	"github.com/tlmcguire/aisai/internal/llm"
 	"github.com/tlmcguire/aisai/internal/model"
 )
@@ -135,6 +138,101 @@ func TestAddChunksAndKeywordSearch(t *testing.T) {
 	}
 }
 
+func TestCommonChunkIDsStayScopedToTheirAudit(t *testing.T) {
+	ix := openTestIndex(t)
+	first := testChunks()[0]
+	second := first
+	second.Content = "def second():\n    return 'zephyr'"
+	for audit, chunk := range map[string]model.Chunk{"first": first, "second": second} {
+		if err := ix.AddChunks(audit, []model.Chunk{chunk}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(audit, query, content string) {
+		t.Helper()
+		hits, _, err := ix.Search(audit, query, 5)
+		if err != nil || len(hits) != 1 || hits[0].Chunk.AuditID != audit ||
+			hits[0].Chunk.ID != first.ID || hits[0].Chunk.Content != content {
+			t.Fatalf("search %s for %q: %+v, %v", audit, query, hits, err)
+		}
+	}
+	check("first", "password", first.Content)
+	check("second", "zephyr", second.Content)
+	second.Content = "def second():\n    return 'leopard'"
+	if err := ix.ReplaceFileChunks("second", second.File, []model.Chunk{second}); err != nil {
+		t.Fatal(err)
+	}
+	check("first", "password", first.Content)
+	check("second", "leopard", second.Content)
+}
+
+func TestOpenPreservesLegacyChunkIDs(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "index.db")
+	ix, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, stmt := range []string{
+		`ALTER TABLE chunks DROP COLUMN source_id`,
+		`INSERT INTO chunks (chunk_id, audit_id, file, content) VALUES ('legacy-id','legacy','pkg.py','legacyfixture')`,
+		`INSERT INTO chunk_fts (chunk_id, content) VALUES ('legacy-id','legacyfixture')`,
+	} {
+		if _, err := ix.db.Exec(stmt); err != nil {
+			ix.Close()
+			t.Fatal(err)
+		}
+	}
+	if err := ix.Close(); err != nil {
+		t.Fatal(err)
+	}
+	ix, err = Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ix.Close()
+	hits, _, err := ix.Search("legacy", "legacyfixture", 1)
+	if err != nil || len(hits) != 1 || hits[0].Chunk.ID != "legacy-id" {
+		t.Fatalf("legacy hit = %+v, %v", hits, err)
+	}
+}
+
+func TestIndex300FilesWithFixtureEmbeddings(t *testing.T) {
+	ix := openTestIndex(t)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	start := time.Now()
+	const files = 300
+	var chunks []model.Chunk
+	for i := range files {
+		file, err := ast.ParseString(fmt.Sprintf("pkg/module_%03d.py", i),
+			fmt.Sprintf("def sample_%03d(value):\n    return value + %d\n", i, i))
+		if err != nil {
+			t.Fatal(err)
+		}
+		chunks = append(chunks, file.Chunks...)
+	}
+	if err := ix.AddChunks("audit-300", chunks); err != nil {
+		t.Fatal(err)
+	}
+	provider := &fakeProvider{}
+	var embedded int
+	if err := ix.Embed(ctx, "audit-300", provider, "fixture-model", func(done, _ int) { embedded = done }); err != nil {
+		t.Fatal(err)
+	}
+	if embedded != files || provider.callCount() == 0 {
+		t.Fatalf("embedded %d files in %d batches, want %d files", embedded, provider.callCount(), files)
+	}
+	hits, _, err := ix.SearchInPath(ctx, "audit-300", "sample_299", "pkg/module_299.py", 5)
+	if err != nil || len(hits) == 0 || hits[0].Chunk.File != "pkg/module_299.py" {
+		t.Fatalf("last file was not searchable: %+v, %v", hits, err)
+	}
+	elapsed := time.Since(start)
+	if elapsed >= time.Minute {
+		t.Fatalf("indexing %d files took %s", files, elapsed)
+	}
+	t.Logf("parsed and indexed %d files with fixture embeddings in %s", files, elapsed)
+}
+
 func TestEmbedBatchesAndCachesVectors(t *testing.T) {
 	ix := openTestIndex(t)
 	if err := ix.AddChunks("audit-1", testChunks()); err != nil {
@@ -185,6 +283,27 @@ func TestEmbedBatchesAndCachesVectors(t *testing.T) {
 	}
 }
 
+func TestShortChunksRemainSearchableWithoutEmbedding(t *testing.T) {
+	ix := openTestIndex(t)
+	const auditID = "audit-short"
+	chunk := model.Chunk{ID: "small", File: "small.py", StartLine: 1, EndLine: 1, Content: "token = 1"}
+	if err := ix.AddChunks(auditID, []model.Chunk{chunk}); err != nil {
+		t.Fatal(err)
+	}
+	provider := &fakeProvider{}
+	if err := ix.Embed(context.Background(), auditID, provider, "embed-model", nil); err != nil {
+		t.Fatal(err)
+	}
+	hits, keywordOnly, err := ix.Search(auditID, "token", 1)
+	if err != nil || !keywordOnly || len(hits) != 1 || hits[0].Chunk.ID != chunk.ID {
+		t.Fatalf("short chunk search: hits=%v, keywordOnly=%t, err=%v", hits, keywordOnly, err)
+	}
+	st, err := ix.Status(auditID)
+	if err != nil || st.Phase != PhaseComplete || st.Progress != 1 || st.Embedded != 0 || provider.callCount() != 0 {
+		t.Fatalf("short-only index: status=%+v, provider calls=%d, err=%v", st, provider.callCount(), err)
+	}
+}
+
 func TestSearchFusesKeywordAndVectorRankings(t *testing.T) {
 	ix := openTestIndex(t)
 	if err := ix.AddChunks("audit-1", testChunks()); err != nil {
@@ -215,6 +334,18 @@ func TestSearchFusesKeywordAndVectorRankings(t *testing.T) {
 	}
 	if hits[0].Score <= 0 {
 		t.Fatalf("score = %v", hits[0].Score)
+	}
+	if hits[0].KeywordScore != 0 || hits[0].VectorScore != hits[0].Score {
+		t.Fatalf("vector-only score contributions = %+v", hits[0])
+	}
+	hits, _, err = ix.Search("audit-1", "gamma", 5)
+	if err != nil || len(hits) == 0 {
+		t.Fatalf("hybrid search: hits=%v, err=%v", hits, err)
+	}
+	top := hits[0]
+	if top.Chunk.ID != "c2" || top.KeywordScore <= 0 || top.VectorScore <= 0 ||
+		top.Score != top.KeywordScore+top.VectorScore {
+		t.Fatalf("hybrid score contributions = %+v", top)
 	}
 }
 

@@ -4,7 +4,7 @@
 integrated debug terminal with structured diagnostics, clickable stack traces, and one-click
 pre-flight checks for local projects.
 
-**Status:** 🔄 in progress (19/22 — problem matchers, Problems panel, clickable links, local-only pre-prod check runner, and unit tests verified; HTTP route wiring in `internal/server/server.go` and live Electron Playwright run open)
+**Status:** 🔄 in progress (22/23 — compiler error and fix verified through the Go HTTP handler and renderer integration test. The native desktop end-to-end check remains open.)
 **Depends on:** W3, W18
 **Blocks:** —
 
@@ -24,9 +24,11 @@ pre-flight checks for local projects.
 - CodeMirror (`codeEditor.ts`, `lib/diagnostics.ts`) syncs external Problems into inline squiggles
   and publishes W18 inline diagnostics to the Problems store; toolbar (`toolbar.ts`) and file tree
   (`fileTree.ts`) display live error/warning counts and the local-only **Pre-prod check** action.
-- Frontend checks pass cleanly (`npm run typecheck`, `npm run lint`, 18/18 vitest files / 167 tests,
-  `vite build`). Playwright E2E spec (`electron/e2e/diagnostics.spec.ts`) is added but requires
-  running outside the sandbox due to macOS Mach bootstrap port restrictions.
+- The renderer integration test exercises the app controller, Problems panel and CodeMirror with
+  fixture API responses. It verifies that completed steps and their output arrive during the run,
+  that a compiler error opens the exact source line, and that a saved fix clears the error after
+  a successful rerun. The Playwright live Go error/fix spec is wired into CI.
+  The local sandbox blocks launching Electron and binding sidecar sockets.
 
 ## Tasks
 
@@ -53,7 +55,7 @@ pre-flight checks for local projects.
 - [x] Auto-detect available project check commands for local folders (`go vet` / `go test`,
       `tsc --noEmit` / `eslint` / `vitest`, `pytest` / `ruff` / `mypy`, `cargo check` / `cargo test`)
 - [x] One-click **Pre-prod check** (compile + typecheck + lint + test) action in the toolbar/command
-      palette with streaming output and per-step pass/fail summary
+      palette with stdout, stderr and pass/fail status as each step completes
 - [x] Persist the latest check run's structured errors and warnings so they remain inspectable
       after the command exits
 - [x] Enforce the local-only safety boundary: disable and refuse pre-prod execution for downloaded
@@ -73,14 +75,17 @@ pre-flight checks for local projects.
 - [x] Unit tests verifying local-only enforcement (refuses execution on PyPI/npm/cargo/git audits)
 - [x] Frontend unit tests for the Problems panel filtering, sorting, and jump-to-line navigation
 - [ ] End-to-end test: introduce a compile or runtime error in a local fixture project, run the
-      check, verify the diagnostic appears in Problems and links to the exact line in the editor
+      check, verify the diagnostic appears in Problems and links to the exact line in the editor.
+      `TestChecksLocalOnlyEnforcement` ran the real Go compiler, opened the reported line through
+      the file API, saved the fix through the editor API, and verified the subsequent check passed.
+      The native Problems-panel scenario still needs a successful desktop runner.
 
 ## Acceptance criteria
 
-- [ ] Running a failing build, typecheck, or test in a local project populates the Problems panel
+- [x] Running a failing build, typecheck, or test in a local project populates the Problems panel
       and adds inline error markers at the exact file and line
 - [x] Clicking a stack frame or compiler error in the debug terminal opens the file at that line
-- [ ] Fixing the error and re-running clears the diagnostic from both the Problems panel and the
+- [x] Fixing the error and re-running clears the diagnostic from both the Problems panel and the
       editor
 - [x] Downloaded packages and cloned untrusted repos are strictly blocked from running any
       compile, test, or debug command
@@ -91,7 +96,6 @@ pre-flight checks for local projects.
   compile error never hides or overwrites security audit findings.
 - Pair with W18's inline diagnostics so static parse/typo/logic checks run continuously as you
   edit, while W19 catches full compiler, typechecker, linter, and runtime failures before shipping.
-- Backend HTTP route wiring (`GET /api/audits/{id}/checks`, `POST /api/audits/{id}/checks/run`,
-  `POST /api/audits/{id}/diagnostics/parse`) in `internal/server/server.go` was blocked by file-edit
-  policy on `internal/server/server.go` during this session and remains to be hooked up to
-  `internal/diagnostics`.
+- The server now registers the check and diagnostics routes. The HTTP regression verifies that
+  checks are refused for published packages and clones, a compiler error links to the exact
+  file in a local audit, and rerunning after a fix clears the error and replaces the saved report.

@@ -10,6 +10,7 @@ import (
 	"github.com/tlmcguire/aisai/internal/ast"
 	"github.com/tlmcguire/aisai/internal/findings"
 	"github.com/tlmcguire/aisai/internal/model"
+	"github.com/tlmcguire/aisai/internal/sast"
 )
 
 // RescanResult is the difference between the findings of a file before and
@@ -25,6 +26,51 @@ type RescanResult struct {
 	Introduced []string `json:"introduced"`
 	// Unchanged counts the findings that are present both before and after.
 	Unchanged int `json:"unchanged"`
+	// LLMError records why optional model verification was incomplete.
+	LLMError string `json:"llmError,omitempty"`
+}
+
+// VerifyPatch checks a saved patch with static analysis and, when requested,
+// with the configured model. An incomplete model run leaves its previous
+// findings open.
+func (m *Manager) VerifyPatch(ctx context.Context, id, relPath string, verifyModel bool) (*RescanResult, error) {
+	result, err := m.RescanFile(ctx, id, relPath)
+	if err != nil || !verifyModel {
+		return result, err
+	}
+	if err := m.verifyPatchWithModel(ctx, id, relPath, result); err != nil {
+		result.LLMError = err.Error()
+	}
+	return result, nil
+}
+
+func (m *Manager) verifyPatchWithModel(ctx context.Context, id, relPath string, result *RescanResult) error {
+	if m.deps.Store == nil {
+		return errors.New("model verification requires the findings store")
+	}
+	before, err := m.deps.Store.List(ctx, id, findings.Filter{
+		Files: []string{model.RelPath(relPath)}, Tools: []string{"llm"},
+		States: []string{model.StateOpen, model.StateConfirmed, model.StateSuppressed},
+	})
+	if err != nil {
+		return err
+	}
+	after, err := m.scanLLM(ctx, id, relPath, true, false)
+	if err != nil {
+		return err
+	}
+	delta := diffFindings(before, after)
+	for _, findingID := range delta.Resolved {
+		if err := m.deps.Store.SetState(ctx, id, findingID, model.StateFixed, nil); err != nil {
+			return err
+		}
+		result.Resolved = append(result.Resolved, findingID)
+	}
+	result.Introduced = append(result.Introduced, delta.Introduced...)
+	result.Unchanged += delta.Unchanged
+	sort.Strings(result.Resolved)
+	sort.Strings(result.Introduced)
+	return nil
 }
 
 // RescanFile re-parses one file from disk, refreshes its indexed chunks,
@@ -40,6 +86,9 @@ func (m *Manager) RescanFile(ctx context.Context, id, relPath string) (*RescanRe
 	if m.deps.SAST == nil {
 		return nil, errors.New("no static analysis engine configured")
 	}
+	if err := a.loadFiles(); err != nil {
+		return nil, err
+	}
 
 	target := model.RelPath(relPath)
 	if target == "" {
@@ -51,9 +100,14 @@ func (m *Manager) RescanFile(ctx context.Context, id, relPath string) (*RescanRe
 		return nil, err
 	}
 
-	before, err := m.findingsForFile(ctx, id, target)
-	if err != nil {
-		return nil, err
+	var before []model.Finding
+	if m.deps.Store != nil {
+		before, err = m.deps.Store.List(ctx, id, findings.Filter{
+			Files: []string{target}, Tools: []string{sast.ToolName},
+		})
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	parsed, err := ast.Parse(abs)
@@ -137,14 +191,6 @@ func (m *Manager) RescanFile(ctx context.Context, id, relPath string) (*RescanRe
 	})
 
 	return result, nil
-}
-
-// findingsForFile returns the stored findings of one file.
-func (m *Manager) findingsForFile(ctx context.Context, id, file string) ([]model.Finding, error) {
-	if m.deps.Store == nil {
-		return nil, nil
-	}
-	return m.deps.Store.List(ctx, id, findings.Filter{Files: []string{model.RelPath(file)}})
 }
 
 // normalizeFindings applies the same normalization a full scan does.

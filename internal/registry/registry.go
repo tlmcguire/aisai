@@ -29,6 +29,14 @@ const (
 	Crate = "cargo"
 	// Go is the Go module proxy. Its PURL type is "golang" (pkg:golang/...).
 	Go = "golang"
+	// Maven is the Maven Central source artifact registry.
+	Maven = "maven"
+	// NuGet is the public .NET package registry.
+	NuGet = "nuget"
+	// Gem is the RubyGems registry and PURL ecosystem.
+	Gem = "gem"
+	// Composer is the Packagist registry for PHP packages.
+	Composer = "composer"
 )
 
 // Info describes a project on an index.
@@ -123,6 +131,10 @@ func Normalize(id string) string {
 		return Crate
 	case "golang", "go", "gomod", "go-modules":
 		return Go
+	case "gem", "rubygems":
+		return Gem
+	case Composer, "packagist":
+		return Composer
 	}
 	return strings.ToLower(strings.TrimSpace(id))
 }
@@ -137,6 +149,14 @@ func OSVEcosystem(id string) string {
 		return "npm"
 	case Crate:
 		return "crates.io"
+	case Composer:
+		return "Packagist"
+	case NuGet:
+		return "NuGet"
+	case Maven:
+		return "Maven"
+	case Gem:
+		return "RubyGems"
 	default:
 		return "PyPI"
 	}
@@ -151,6 +171,12 @@ func DepsDevSystem(id string) string {
 		return "CARGO"
 	case Go:
 		return "GO"
+	case Maven:
+		return "MAVEN"
+	case NuGet:
+		return "NUGET"
+	case Gem:
+		return "RUBYGEMS"
 	default:
 		return "PYPI"
 	}

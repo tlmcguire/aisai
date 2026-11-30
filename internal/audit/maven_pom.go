@@ -1,0 +1,332 @@
+package audit
+
+import (
+	"encoding/xml"
+	"path/filepath"
+	"regexp"
+	"strings"
+)
+
+const maxManifestBytes = 2 << 20
+
+var mavenProperty = regexp.MustCompile(`\$\{([^{}]+)\}`)
+
+type mavenCoordinates struct {
+	GroupID    string `xml:"groupId"`
+	ArtifactID string `xml:"artifactId"`
+	Version    string `xml:"version"`
+}
+
+type mavenDependency struct {
+	mavenCoordinates
+	Scope      string `xml:"scope"`
+	Type       string `xml:"type"`
+	Classifier string `xml:"classifier"`
+}
+
+type mavenPOM struct {
+	XMLName xml.Name `xml:"project"`
+	mavenCoordinates
+	Parent struct {
+		mavenCoordinates
+		RelativePath *string `xml:"relativePath"`
+	} `xml:"parent"`
+	Properties struct {
+		Values []struct {
+			XMLName xml.Name
+			Value   string `xml:",chardata"`
+		} `xml:",any"`
+	} `xml:"properties"`
+	Managed []mavenDependency `xml:"dependencyManagement>dependencies>dependency"`
+	Direct  []mavenDependency `xml:"dependencies>dependency"`
+}
+
+func decodeMavenPOM(text string) *mavenPOM {
+	var pom mavenPOM
+	if xml.Unmarshal([]byte(text), &pom) != nil {
+		return nil
+	}
+	return &pom
+}
+
+// localMavenParents reads models within the discovered project directories.
+func localMavenParents(dirs []string) func(string, string) []localDep {
+	reader := &localMavenReader{
+		dirs: dirs, allowed: make(map[string]bool, len(dirs)),
+		cache: map[string]*mavenPOM{}, remaining: 16 << 20,
+	}
+	for _, dir := range dirs {
+		reader.allowed[filepath.Clean(dir)] = true
+	}
+	return func(dir, text string) []localDep {
+		pom := decodeMavenPOM(text)
+		if pom == nil {
+			return nil
+		}
+		path := filepath.Join(dir, "pom.xml")
+		return mavenDeclarations(reader.lineage(path, pom), reader.bom)
+	}
+}
+
+type localMavenReader struct {
+	dirs      []string
+	allowed   map[string]bool
+	cache     map[string]*mavenPOM
+	bomPaths  map[mavenCoordinates]string
+	remaining int
+}
+
+func (r *localMavenReader) read(path string) *mavenPOM {
+	if pom, ok := r.cache[path]; ok {
+		return pom
+	}
+	var pom *mavenPOM
+	if r.remaining > 0 {
+		if text, ok := readProjectFile(path, int64(min(r.remaining, maxManifestBytes))); ok {
+			r.remaining -= len(text)
+			pom = decodeMavenPOM(text)
+		}
+	}
+	r.cache[path] = pom
+	return pom
+}
+
+func (r *localMavenReader) lineage(path string, pom *mavenPOM) []*mavenPOM {
+	seen := map[string]bool{path: true}
+	lineage := []*mavenPOM{pom}
+	for len(lineage) < 12 {
+		ref := pom.Parent
+		want := ref.mavenCoordinates.trimmed()
+		if want.GroupID == "" || want.ArtifactID == "" || want.Version == "" {
+			break
+		}
+		rel := "../pom.xml"
+		if ref.RelativePath != nil {
+			rel = strings.TrimSpace(*ref.RelativePath)
+		}
+		if rel == "" || filepath.IsAbs(rel) || filepath.VolumeName(rel) != "" {
+			break
+		}
+		path = filepath.Join(filepath.Dir(path), filepath.FromSlash(rel))
+		if r.allowed[path] {
+			path = filepath.Join(path, "pom.xml")
+		}
+		if seen[path] || !r.allowed[filepath.Dir(path)] {
+			break
+		}
+		parent := r.read(path)
+		if parent == nil || parent.coordinates() != want {
+			break
+		}
+		seen[path] = true
+		lineage = append(lineage, parent)
+		pom = parent
+	}
+	return lineage
+}
+
+func (r *localMavenReader) bom(want mavenCoordinates) []*mavenPOM {
+	if r.bomPaths == nil {
+		r.bomPaths = map[mavenCoordinates]string{}
+		for _, dir := range r.dirs {
+			path := filepath.Join(dir, "pom.xml")
+			if pom := r.read(path); pom != nil {
+				key := pom.coordinates()
+				if _, exists := r.bomPaths[key]; exists {
+					// Declaring the same release in two files is ambiguous.
+					r.bomPaths[key] = ""
+				} else {
+					r.bomPaths[key] = path
+				}
+			}
+		}
+	}
+	path := r.bomPaths[want]
+	if path == "" {
+		return nil
+	}
+	return r.lineage(path, r.read(path))
+}
+
+func (c mavenCoordinates) trimmed() mavenCoordinates {
+	return mavenCoordinates{strings.TrimSpace(c.GroupID), strings.TrimSpace(c.ArtifactID), strings.TrimSpace(c.Version)}
+}
+
+func (p *mavenPOM) coordinates() mavenCoordinates {
+	c := p.mavenCoordinates.trimmed()
+	parent := p.Parent.mavenCoordinates.trimmed()
+	if c.GroupID == "" {
+		c.GroupID = parent.GroupID
+	}
+	if c.Version == "" {
+		c.Version = parent.Version
+	}
+	return c
+}
+
+func expandMavenProperty(value string, props map[string]string) string {
+	value = strings.TrimSpace(value)
+	for range 8 {
+		if len(value) > 1024 {
+			return ""
+		}
+		match := mavenProperty.FindStringSubmatchIndex(value)
+		if match == nil {
+			return value
+		}
+		replacement := props[value[match[2]:match[3]]]
+		if replacement == "" || len(replacement) > 1024 {
+			return ""
+		}
+		value = value[:match[0]] + replacement + value[match[1]:]
+	}
+	return ""
+}
+
+func mavenProperties(lineage []*mavenPOM) map[string]string {
+	props := map[string]string{}
+	for i := len(lineage) - 1; i >= 0; i-- {
+		for _, entry := range lineage[i].Properties.Values {
+			props[entry.XMLName.Local] = strings.TrimSpace(entry.Value)
+		}
+	}
+	coords := lineage[0].coordinates()
+	props["project.groupId"] = coords.GroupID
+	props["project.artifactId"] = coords.ArtifactID
+	props["project.version"] = coords.Version
+	parent := lineage[0].Parent.mavenCoordinates.trimmed()
+	props["project.parent.groupId"] = parent.GroupID
+	props["project.parent.artifactId"] = parent.ArtifactID
+	props["project.parent.version"] = parent.Version
+	return props
+}
+
+type mavenDependencyKey struct {
+	coordinates mavenCoordinates
+	kind        string
+	classifier  string
+}
+
+func mavenKey(dep mavenDependency, expand func(string) string) mavenDependencyKey {
+	group, artifact := expand(dep.GroupID), expand(dep.ArtifactID)
+	if !coordinatePart.MatchString(group) || !coordinatePart.MatchString(artifact) {
+		return mavenDependencyKey{}
+	}
+	kind := expand(dep.Type)
+	if kind == "" {
+		kind = "jar"
+	}
+	return mavenDependencyKey{
+		coordinates: mavenCoordinates{GroupID: group, ArtifactID: artifact},
+		kind:        kind, classifier: expand(dep.Classifier),
+	}
+}
+
+type mavenSelection struct {
+	version, scope  string
+	explicitVersion bool
+}
+
+func mergeMavenSelection(s mavenSelection, dep mavenDependency, expand func(string) string) mavenSelection {
+	if strings.TrimSpace(dep.Version) != "" {
+		s.version = expand(dep.Version)
+		s.explicitVersion = true
+	}
+	if strings.TrimSpace(dep.Scope) != "" {
+		s.scope = expand(dep.Scope)
+	}
+	return s
+}
+
+// mavenManagement keeps explicit management ahead of imported BOMs. The
+// first import that supplies a coordinate takes precedence over later imports.
+func mavenManagement(lineage []*mavenPOM, bom func(mavenCoordinates) []*mavenPOM,
+	visiting map[mavenCoordinates]bool, budget *int,
+) map[mavenDependencyKey]mavenSelection {
+	props := mavenProperties(lineage)
+	expand := func(s string) string { return expandMavenProperty(s, props) }
+	managed := map[mavenDependencyKey]mavenSelection{}
+	for i := len(lineage) - 1; i >= 0; i-- {
+		for _, dep := range lineage[i].Managed {
+			key := mavenKey(dep, expand)
+			if key.coordinates.GroupID != "" && expand(dep.Scope) != "import" {
+				managed[key] = mergeMavenSelection(managed[key], dep, expand)
+			}
+		}
+	}
+	if len(visiting) >= 8 {
+		return managed
+	}
+	seenImports := map[mavenDependencyKey]bool{}
+	for _, pom := range lineage {
+		for _, dep := range pom.Managed {
+			if expand(dep.Scope) != "import" {
+				continue
+			}
+			key := mavenKey(dep, expand)
+			if key.kind != "pom" || key.coordinates.GroupID == "" || seenImports[key] {
+				continue
+			}
+			seenImports[key] = true
+			ref := key.coordinates
+			ref.Version = expand(dep.Version)
+			if ref.Version == "" || visiting[ref] || *budget == 0 {
+				continue
+			}
+			*budget -= 1
+			bomLineage := bom(ref)
+			if len(bomLineage) == 0 {
+				continue
+			}
+			visiting[ref] = true
+			for key, selection := range mavenManagement(bomLineage, bom, visiting, budget) {
+				if _, explicit := managed[key]; !explicit {
+					managed[key] = selection
+				}
+			}
+			delete(visiting, ref)
+		}
+	}
+	return managed
+}
+
+func mavenDeclarations(lineage []*mavenPOM, bom func(mavenCoordinates) []*mavenPOM) []localDep {
+	props := mavenProperties(lineage)
+	expand := func(s string) string { return expandMavenProperty(s, props) }
+	budget := 32
+	managed := mavenManagement(lineage, bom, map[mavenCoordinates]bool{lineage[0].coordinates(): true}, &budget)
+	direct := map[mavenDependencyKey]mavenSelection{}
+	var order []mavenDependencyKey
+	for i := len(lineage) - 1; i >= 0; i-- {
+		for _, dep := range lineage[i].Direct {
+			key := mavenKey(dep, expand)
+			if key.coordinates.GroupID == "" {
+				continue
+			}
+			previous, exists := direct[key]
+			if !exists {
+				order = append(order, key)
+			}
+			direct[key] = mergeMavenSelection(previous, dep, expand)
+		}
+	}
+
+	var out []localDep
+	for _, key := range order {
+		dep := direct[key]
+		if dep.scope == "system" || dep.scope == "" && managed[key].scope == "system" {
+			continue
+		}
+		version := dep.version
+		if !dep.explicitVersion {
+			version = managed[key].version
+		}
+		switch strings.ToUpper(version) {
+		case "RELEASE", "LATEST":
+			version = ""
+		}
+		name := key.coordinates.GroupID + ":" + key.coordinates.ArtifactID
+		out = append(out, localDep{"maven", name, version})
+	}
+	return out
+}

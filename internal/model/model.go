@@ -86,13 +86,18 @@ func PackageURL(name, version string) PURL {
 // PackageURLFor builds a PURL for a package of any ecosystem
 // (pkg:<ecosystem>/<name>@<version>). The name is lower-cased, which is how
 // PyPI and crates.io treat names; npm names are lower-case by rule. Go module
-// paths are case-sensitive (github.com/Azure/x is not github.com/azure/x), so
-// a golang PURL keeps the case of the module path.
+// paths, RubyGems names, and Maven coordinates keep their original case.
+// Maven accepts the group:artifact spelling used by OSV and stores the group
+// as the PURL namespace.
 func PackageURLFor(ecosystem, name, version string) PURL {
 	if ecosystem == "" {
 		ecosystem = "pypi"
 	}
-	if ecosystem != "golang" {
+	switch ecosystem {
+	case "maven":
+		name = strings.Replace(name, ":", "/", 1)
+	case "golang", "gem":
+	default:
 		name = strings.ToLower(name)
 	}
 	s := "pkg:" + ecosystem + "/" + name
@@ -179,7 +184,11 @@ type Advisory struct {
 	Aliases []string `json:"aliases,omitempty"`
 	// Sources lists every advisory database this record was merged from.
 	// Source names the primary one.
-	Sources []string `json:"sources,omitempty"`
+	Sources []string         `json:"sources,omitempty"`
+	Records []AdvisoryRecord `json:"records,omitempty"`
+	// Affected is the most specific source statement covering this release.
+	// Each source keeps its original statements in Records.
+	Affected *AffectedRange `json:"affected,omitempty"`
 	// Published and Modified are the record dates as the source reports
 	// them (RFC 3339), when the source provides them.
 	Published string `json:"published,omitempty"`
@@ -244,6 +253,28 @@ type AdvisoryReach struct {
 	CallPath []string `json:"callPath,omitempty"`
 }
 
+// AdvisoryRecord preserves provenance after advisories are combined by alias.
+type AdvisoryRecord struct {
+	Source     string          `json:"source"`
+	ID         string          `json:"id"`
+	Published  string          `json:"published,omitempty"`
+	Modified   string          `json:"modified,omitempty"`
+	Severity   []string        `json:"severity,omitempty"`
+	Version    string          `json:"version,omitempty"`
+	ObservedAt time.Time       `json:"observedAt,omitzero"`
+	Ranges     []AffectedRange `json:"ranges,omitempty"`
+}
+
+// AffectedRange states the version or interval reported by one advisory source.
+type AffectedRange struct {
+	Source     string `json:"source"`
+	Exact      string `json:"exact,omitempty"`
+	Introduced string `json:"introduced,omitempty"`
+	Fixed      string `json:"fixed,omitempty"`
+	Last       string `json:"lastAffected,omitempty"`
+	Limit      string `json:"limit,omitempty"`
+}
+
 // AdvisoryEvidence is one concrete observation behind a malicious-package
 // signal: the file and line where the behaviour was seen.
 type AdvisoryEvidence struct {
@@ -267,17 +298,24 @@ type KEV struct {
 	ListedOn string `json:"listedOn"`
 }
 
+// ProjectScorecard records the OpenSSF point-in-time project assessment.
+type ProjectScorecard struct {
+	Date         string  `json:"date"`
+	OverallScore float64 `json:"overallScore"`
+}
+
 // Package is one node of the dependency graph.
 type Package struct {
-	PURL      PURL   `json:"purl"`
-	Name      string `json:"name"`
-	Version   string `json:"version"`
-	Ecosystem string `json:"ecosystem"`
-	Direct    bool   `json:"direct"`
-	LocalPath string `json:"localPath,omitempty"`
-	Summary   string `json:"summary,omitempty"`
-	License   string `json:"license,omitempty"`
-	Homepage  string `json:"homepage,omitempty"`
+	PURL      PURL              `json:"purl"`
+	Name      string            `json:"name"`
+	Version   string            `json:"version"`
+	Ecosystem string            `json:"ecosystem"`
+	Direct    bool              `json:"direct"`
+	LocalPath string            `json:"localPath,omitempty"`
+	Summary   string            `json:"summary,omitempty"`
+	License   string            `json:"license,omitempty"`
+	Homepage  string            `json:"homepage,omitempty"`
+	Scorecard *ProjectScorecard `json:"scorecard,omitempty"`
 	// Source is where a locked package comes from: "registry", "git" or
 	// "path". Only a registry package can be looked up in an advisory database.
 	Source string `json:"source,omitempty"`
@@ -285,7 +323,8 @@ type Package struct {
 	// "manifest", "range" (a range resolved to a version), "registry"
 	// (resolved live), "historical" (resolved at the audit's cutoff date)
 	// or "git"/"path" (matching Source).
-	Resolution string `json:"resolution,omitempty"`
+	Resolution       string `json:"resolution,omitempty"`
+	ResolutionReason string `json:"resolutionReason,omitempty"`
 	// Yanked reports that the registry yanked the version this node pins.
 	Yanked          bool       `json:"yanked,omitempty"`
 	Vulnerabilities []Advisory `json:"vulnerabilities,omitempty"`
@@ -294,11 +333,15 @@ type Package struct {
 
 // GraphNode is a renderable dependency node.
 type GraphNode struct {
-	ID      PURL   `json:"id"`
-	Label   string `json:"label"`
-	Name    string `json:"name"`
-	Version string `json:"version"`
-	Direct  bool   `json:"direct"`
+	ID        PURL              `json:"id"`
+	Label     string            `json:"label"`
+	Name      string            `json:"name"`
+	Version   string            `json:"version"`
+	Direct    bool              `json:"direct"`
+	Summary   string            `json:"summary,omitempty"`
+	License   string            `json:"license,omitempty"`
+	Homepage  string            `json:"homepage,omitempty"`
+	Scorecard *ProjectScorecard `json:"scorecard,omitempty"`
 	// Root marks the package being studied: the one the audit was started on.
 	Root         bool     `json:"root,omitempty"`
 	MaxSeverity  Severity `json:"maxSeverity"`
@@ -310,7 +353,16 @@ type GraphNode struct {
 	TransitiveVulns int `json:"transitiveVulns,omitempty"`
 	// Resolution passes the node's resolution source through for rendering
 	// (see Package.Resolution).
-	Resolution string `json:"resolution,omitempty"`
+	Resolution       string `json:"resolution,omitempty"`
+	ResolutionReason string `json:"resolutionReason,omitempty"`
+	// SourceImport records root-source import evidence for this dependency.
+	SourceImport *SourceImport `json:"sourceImport,omitempty"`
+}
+
+// SourceImport describes import-level evidence independently of any advisory.
+type SourceImport struct {
+	Status string `json:"status"`
+	Reason string `json:"reason,omitempty"`
 }
 
 // GraphEdge is a dependency relationship from dependent to dependency.
@@ -330,16 +382,18 @@ type GraphEdge struct {
 
 // Graph is the full dependency graph for an audit.
 type Graph struct {
-	Nodes []GraphNode `json:"nodes"`
-	Edges []GraphEdge `json:"edges"`
+	Cycles [][]PURL    `json:"cycles,omitempty"`
+	Nodes  []GraphNode `json:"nodes"`
+	Edges  []GraphEdge `json:"edges"`
 }
 
 // Evidence captures why a finding was reported.
 type Evidence struct {
-	Source string   `json:"source,omitempty"`
-	Sink   string   `json:"sink,omitempty"`
-	Flow   []string `json:"flow,omitempty"`
-	Note   string   `json:"note,omitempty"`
+	PromptVersion string   `json:"promptVersion,omitempty"`
+	Source        string   `json:"source,omitempty"`
+	Sink          string   `json:"sink,omitempty"`
+	Flow          []string `json:"flow,omitempty"`
+	Note          string   `json:"note,omitempty"`
 }
 
 // Reachability describes whether a finding's sink is reachable from an entry point.
@@ -523,6 +577,7 @@ type FileNode struct {
 	Name         string      `json:"name"`
 	Path         string      `json:"path"`
 	Type         string      `json:"type"` // "dir" | "file"
+	Package      PURL        `json:"package,omitempty"`
 	Size         int64       `json:"size,omitempty"`
 	Children     []*FileNode `json:"children,omitempty"`
 	FindingCount int         `json:"findingCount,omitempty"`
@@ -535,6 +590,8 @@ type FileContent struct {
 	Language string    `json:"language"`
 	Lines    []string  `json:"lines"`
 	Findings []Finding `json:"findings,omitempty"`
+	// PythonSyntaxMinimum is the minimum version required by recognized syntax.
+	PythonSyntaxMinimum string `json:"pythonSyntaxMinimum,omitempty"`
 }
 
 // Patch is a proposed fix for a finding.

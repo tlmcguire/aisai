@@ -40,6 +40,11 @@ type Config struct {
 	// Workspace is the root directory for audit workspaces, indexes and caches.
 	Workspace string `json:"workspace"`
 
+	// Offline restricts the application to local audits and snapshots.
+	Offline bool `json:"offline,omitempty"`
+	// OfflineOllama explicitly permits model calls to a loopback Ollama daemon.
+	OfflineOllama bool `json:"offlineOllama,omitempty"`
+
 	// DisableLLM turns off all LLM-backed features (scan + chat). The legacy
 	// app exposed this as DISABLE_LLM; it is honoured for compatibility.
 	DisableLLM bool `json:"disableLlm"`
@@ -81,6 +86,9 @@ type Config struct {
 	// Advisory layer.
 	AdvisoryOffline bool   `json:"advisoryOffline"`
 	OSVDBPath       string `json:"osvDbPath,omitempty"`
+	// Optional local advisory risk snapshots. They are only read from disk.
+	EPSSSnapshot string `json:"epssSnapshot,omitempty"`
+	KEVSnapshot  string `json:"kevSnapshot,omitempty"`
 
 	// NVDEnabled looks up CVSS vectors and CWE lists for CVEs the advisory
 	// sources lack. Off by default: each CVE identifier is sent to NVD. It
@@ -159,11 +167,40 @@ func Load(path string) (*Config, error) {
 	}
 
 	cfg.applyEnv()
+	if value := os.Getenv("AISAI_OFFLINE"); value != "" {
+		offline, err := strconv.ParseBool(value)
+		if err != nil {
+			return nil, errors.New("AISAI_OFFLINE must be true or false")
+		}
+		cfg.Offline = offline
+	}
+	if value := os.Getenv("AISAI_OFFLINE_OLLAMA"); value != "" {
+		local, err := strconv.ParseBool(value)
+		if err != nil {
+			return nil, errors.New("AISAI_OFFLINE_OLLAMA must be true or false")
+		}
+		cfg.OfflineOllama = local
+	}
 
 	if err := cfg.validate(); err != nil {
 		return nil, err
 	}
 	return cfg, nil
+}
+
+// LLMEnabled reports whether model-backed features are available.
+func (c *Config) LLMEnabled() bool { return !c.DisableLLM && (!c.Offline || c.OfflineOllama) }
+
+// OfflineOllamaEnabled reports whether the offline profile permits local models.
+func (c *Config) OfflineOllamaEnabled() bool { return c.Offline && c.OfflineOllama && !c.DisableLLM }
+
+// AdvisoryDBPath selects the configured snapshot or the default offline path.
+// The default remains a local-only source even when the directory is missing.
+func (c *Config) AdvisoryDBPath() string {
+	if c.OSVDBPath == "" && c.Offline {
+		return filepath.Join(c.Workspace, "osv-db")
+	}
+	return c.OSVDBPath
 }
 
 func (c *Config) loadFile(path string) error {
@@ -246,6 +283,13 @@ func (c *Config) applyEnv() {
 	if v := os.Getenv("AISAI_OSV_DB"); v != "" {
 		c.OSVDBPath = v
 	}
+	if v := os.Getenv("AISAI_EPSS_SNAPSHOT"); v != "" {
+		c.EPSSSnapshot = v
+	}
+	if v := os.Getenv("AISAI_KEV_SNAPSHOT"); v != "" {
+		c.KEVSnapshot = v
+	}
+
 	if v := os.Getenv("AISAI_NVD_API_KEY"); v != "" {
 		c.NVDAPIKey = v
 	}

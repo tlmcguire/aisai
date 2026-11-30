@@ -91,7 +91,8 @@ type Switchable struct {
 	// "url|model". An OpenAI-compatible server has no way to ask in advance,
 	// so the first refusal is kept and the app can warn before the next
 	// question. It is forgotten when the provider is switched.
-	noTools map[string]bool
+	noTools  map[string]bool
+	revision uint64
 }
 
 func toolsKey(url, model string) string { return url + "|" + model }
@@ -106,6 +107,7 @@ func (s *Switchable) Set(p Provider, kind, url string) {
 	s.mu.Lock()
 	s.inner, s.kind, s.url = p, kind, url
 	s.noTools = nil
+	s.revision++
 	s.mu.Unlock()
 }
 
@@ -113,6 +115,13 @@ func (s *Switchable) current() Provider {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.inner
+}
+
+// Revision changes whenever the active provider is replaced.
+func (s *Switchable) Revision() uint64 {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.revision
 }
 
 // URL returns the base URL of the active provider.

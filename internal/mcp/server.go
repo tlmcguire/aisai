@@ -15,9 +15,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 	"unicode/utf8"
 
 	"github.com/tlmcguire/aisai/internal/model"
@@ -45,8 +48,9 @@ type Tool struct {
 
 // Server dispatches MCP requests to registered tools.
 type Server struct {
-	mu    sync.RWMutex
-	tools map[string]Tool
+	mu       sync.RWMutex
+	tools    map[string]Tool
+	activity *ActivityLog
 
 	// maxToolOutput bounds the size of a tool result so a tool cannot blow
 	// up the caller's context.
@@ -66,6 +70,13 @@ func (s *Server) Register(t Tool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.tools[t.Name] = t
+}
+
+// SetActivityLog shares redacted completed tool calls with the local desktop.
+func (s *Server) SetActivityLog(activity *ActivityLog) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.activity = activity
 }
 
 // Tools returns the registered tools.
@@ -222,6 +233,7 @@ func (s *Server) callTool(ctx context.Context, req *jsonrpcRequest) (interface{}
 
 	s.mu.RLock()
 	tool, ok := s.tools[params.Name]
+	activity := s.activity
 	s.mu.RUnlock()
 	if !ok {
 		return nil, &jsonrpcError{Code: codeMethodNotFound, Message: "unknown tool: " + params.Name}
@@ -229,6 +241,7 @@ func (s *Server) callTool(ctx context.Context, req *jsonrpcRequest) (interface{}
 
 	output, err := tool.Handler(ctx, params.Arguments)
 	if err != nil {
+		auditToolCall(activity, tool, params.Arguments, len(err.Error()), false)
 		// A tool failure is reported in-band so the model can react to it,
 		// rather than as a protocol error.
 		return map[string]any{
@@ -236,6 +249,7 @@ func (s *Server) callTool(ctx context.Context, req *jsonrpcRequest) (interface{}
 			"isError": true,
 		}, nil
 	}
+	auditToolCall(activity, tool, params.Arguments, len(output), true)
 
 	if len(output) > s.maxToolOutput {
 		dropped := len(output) - s.maxToolOutput
@@ -247,6 +261,38 @@ func (s *Server) callTool(ctx context.Context, req *jsonrpcRequest) (interface{}
 		"content": []map[string]any{{"type": "text", "text": output}},
 		"isError": false,
 	}, nil
+}
+
+// Arguments can include source, secrets or arbitrary prose. Record only
+// schema-declared names and string sizes, plus unknown argument counts.
+func auditToolCall(activity *ActivityLog, tool Tool, args map[string]any, resultBytes int, ok bool) {
+	var fields []string
+	unknown := 0
+	properties, _ := tool.InputSchema["properties"].(map[string]any)
+	for name, value := range args {
+		if _, declared := properties[name]; !declared {
+			unknown++
+			continue
+		}
+		switch value := value.(type) {
+		case string:
+			fields = append(fields, fmt.Sprintf("%s=%dB", name, len(value)))
+		case []any:
+			fields = append(fields, fmt.Sprintf("%s=%d items", name, len(value)))
+		default:
+			fields = append(fields, name)
+		}
+	}
+	sort.Strings(fields)
+	log.Printf("mcp tool=%q arguments=%q unknownArguments=%d resultBytes=%d ok=%t", tool.Name, fields, unknown, resultBytes, ok)
+	if activity != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		entry := ToolActivity{At: time.Now().UTC(), Tool: tool.Name, OK: ok, ResultBytes: resultBytes}
+		if err := activity.record(ctx, entry); err != nil {
+			log.Print("could not record local MCP activity")
+		}
+	}
 }
 
 // truncateUTF8 cuts a string to at most limit bytes without splitting a

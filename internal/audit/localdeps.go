@@ -2,6 +2,7 @@ package audit
 
 import (
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -24,52 +25,64 @@ var (
 	goRequireLine = regexp.MustCompile(`^(?:require\s+)?([A-Za-z0-9._~/-]+\.[A-Za-z0-9._~/-]+)\s+(v[^\s]+)`)
 )
 
-// readLocalDeps lists the dependencies a project folder declares, read from the
-// manifests at its top level and immediate visible subfolders: requirements*.txt,
-// pyproject.toml, package.json, go.mod and Cargo.toml.
-//
-// Only what the manifests say is listed. Nothing is resolved, so the graph of
-// a folder is the project and its direct dependencies, with the version range
-// as declared. The second result names the manifests that were found.
-func readLocalDeps(dir string) ([]localDep, []string) {
+// readLocalDeps reads the manifests in a single project directory.
+func readLocalDeps(dir string, readMaven func(string, string) []localDep) ([]localDep, []string) {
 	var deps []localDep
 	var found []string
-	seenFound := map[string]bool{}
-	for _, d := range lockfileDirs(dir) {
-		read := func(name string) (string, bool) {
-			data, err := os.ReadFile(filepath.Join(d, name))
-			if err != nil || len(data) > 2<<20 {
-				return "", false
-			}
-			if !seenFound[name] {
-				seenFound[name] = true
-				found = append(found, name)
-			}
-			return string(data), true
-		}
-
-		if matches, _ := filepath.Glob(filepath.Join(d, "requirements*.txt")); len(matches) > 0 {
-			sort.Strings(matches)
-			for _, m := range matches {
-				if text, ok := read(filepath.Base(m)); ok {
-					deps = append(deps, parseRequirements(text)...)
-				}
-			}
-		}
-		if text, ok := read("pyproject.toml"); ok {
-			deps = append(deps, parsePyproject(text)...)
-		}
-		if text, ok := read("package.json"); ok {
-			deps = append(deps, parsePackageJSON(text)...)
-		}
-		if text, ok := read("go.mod"); ok {
-			deps = append(deps, parseGoMod(text)...)
-		}
-		if text, ok := read("Cargo.toml"); ok {
-			deps = append(deps, parseCargo(text)...)
+	read := func(name string, parse func(string) []localDep) {
+		if data, ok := readProjectFile(filepath.Join(dir, name), maxManifestBytes); ok {
+			found = append(found, name)
+			deps = append(deps, parse(data)...)
 		}
 	}
+
+	matches, _ := filepath.Glob(filepath.Join(dir, "requirements*.txt"))
+	sort.Strings(matches)
+	for _, path := range matches {
+		read(filepath.Base(path), parseRequirements)
+	}
+	read("pyproject.toml", parsePyproject)
+	read("package.json", parsePackageJSON)
+	read("composer.json", parseComposerManifest)
+	read("pom.xml", func(text string) []localDep { return readMaven(dir, text) })
+	read("go.mod", parseGoMod)
+	read("Cargo.toml", parseCargo)
 	return deps, found
+}
+
+// readProjectFile accepts bounded regular files only. Dependency inputs must
+// not follow a symlink outside the selected project.
+func readProjectFile(path string, limit int64) (string, bool) {
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Size() > limit {
+		return "", false
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return "", false
+	}
+	defer f.Close()
+	if opened, err := f.Stat(); err != nil || !os.SameFile(info, opened) {
+		return "", false
+	}
+	data, err := io.ReadAll(io.LimitReader(f, limit+1))
+	return string(data), err == nil && int64(len(data)) <= limit
+}
+
+// unlockedDeclarations retains manifest dependencies without a corresponding
+// locked package in the same component, even when another ecosystem is locked.
+func unlockedDeclarations(declared []localDep, locked []lockPkg) []localDep {
+	covered := make(map[model.PURL]bool, len(locked))
+	for _, pkg := range locked {
+		covered[model.PackageURLFor(pkg.Ecosystem, pkg.Name, "")] = true
+	}
+	var out []localDep
+	for _, dep := range declared {
+		if !covered[model.PackageURLFor(dep.Ecosystem, dep.Name, "")] {
+			out = append(out, dep)
+		}
+	}
+	return out
 }
 
 func parseRequirements(text string) []localDep {
@@ -234,5 +247,5 @@ func isVersionRange(version string) bool {
 	if v == "" || v == "*" {
 		return true
 	}
-	return strings.ContainsAny(v, "<>~=!^*")
+	return strings.ContainsAny(v, "<>~=!^*[](),")
 }

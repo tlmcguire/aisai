@@ -92,6 +92,8 @@ export interface ProblemsState {
   detectedCommands: CheckCommand[];
   /** Latest persisted pre-prod check report. */
   report: CheckRunReport | null;
+  /** Steps that have finished in the current run while its report is pending. */
+  checkSteps: CheckStepResult[];
   /** Structured runtime diagnostic log for fix-and-rerun comparisons. */
   runtimeLog: RuntimeLogEntry[];
   /** Whether a pre-prod check is currently executing. */
@@ -107,6 +109,7 @@ export interface ProblemsState {
 
   setInlineForFile: (file: string, items: ProblemItem[]) => void;
   setCheckState: (commands: CheckCommand[], report: CheckRunReport | null, log: RuntimeLogEntry[]) => void;
+  recordCheckStep: (step: CheckStepResult) => void;
   setChecking: (checking: boolean) => void;
   setCheckError: (error: string | null) => void;
   addRuntimeProblems: (items: ProblemItem[]) => void;
@@ -139,6 +142,7 @@ export const useProblemsStore = create<ProblemsState>((set) => ({
   runtimeProblems: [],
   detectedCommands: [],
   report: null,
+  checkSteps: [],
   runtimeLog: [],
   checking: false,
   checkError: null,
@@ -160,7 +164,9 @@ export const useProblemsStore = create<ProblemsState>((set) => ({
       checkError: null,
     }),
 
-  setChecking: (checking) => set({ checking }),
+  recordCheckStep: (step) => set((state) => ({ checkSteps: [...state.checkSteps, step] })),
+
+  setChecking: (checking) => set({ checking, checkSteps: [] }),
   setCheckError: (checkError) => set({ checkError }),
 
   addRuntimeProblems: (items) =>
@@ -189,6 +195,7 @@ export const useProblemsStore = create<ProblemsState>((set) => ({
       runtimeProblems: [],
       detectedCommands: [],
       report: null,
+      checkSteps: [],
       runtimeLog: [],
       checking: false,
       checkError: null,

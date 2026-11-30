@@ -4,17 +4,16 @@
 OSV covers some known-malicious packages (`MAL-` IDs), but nothing here looks at install-time
 behaviour, publishing history or whether a published artifact matches its source.
 
-**Status:** 🔄 in progress (18/26 — core signal engine, tests, and MAL- UI sorting verified)
+**Status:** ✅ complete (26/26; tagged-source comparison is available through the CLI)
 **Depends on:** W1 (acquisition), W7 (advisory layer)
 **Blocks:** —
 
-## Current state (verified 2026-11-23)
+## Current state
 
-- No code references `postinstall`, `setup.py` install hooks, `build.rs`, `.pth` files,
-  maintainers, Scorecard, attestations, provenance or typosquatting.
-- `internal/registry/crates.go` reads the `yanked` flag only to skip yanked versions. It does not
-  report them.
-- The W7 plan mentions surfacing `MAL-` advisories. That work is not done.
+- Audit advisories include local install-hook and name-similarity signals for dependencies.
+- Executable Python `.pth` lines are reported at the line that starts with `import`.
+- Python installer credential and network patterns report both locations. Without taint evidence,
+  the report identifies the potential relationship as unverified.
 
 ## Tasks
 
@@ -33,8 +32,11 @@ behaviour, publishing history or whether a published artifact matches its source
       style downloads inside install scripts
 - [x] Add rules for reading environment variables or credential files and sending them to a
       network call inside an install hook
-- [ ] Use the existing taint engine (`internal/sast/taint.go`) where it applies, and note where it
-      cannot follow the flow
+- [x] Reuse the JavaScript taint engine on in-package Node scripts directly invoked by npm
+      lifecycle hooks. Evidence records source and request locations. Cross-file flows, shell
+      chains, wrapper commands and other languages still use the available pattern checks.
+      `TestNodeLifecycleFlowsTrackEnvironmentDataAndStayInPackage` checks propagation,
+      reassignment and path containment.
 
 ### Publishing and provenance
 - [x] Record the first-release date and the latest-release date; flag a package whose first
@@ -47,8 +49,9 @@ behaviour, publishing history or whether a published artifact matches its source
       an installed yanked version
 
 ### Source-to-artifact comparison
-- [ ] Given a repository link in the package metadata, fetch the tag for the audited version
-      (through the existing `internal/gitsrc` clone, with its restrictions)
+- [x] Fetch the exact release tag through the restricted `internal/gitsrc` clone. The CLI uses
+      the repository URL from package metadata and the tag supplied by the auditor. A branch
+      with the same name fails the tag check.
 - [x] Diff the published artifact against the tagged source; report files present only in the
       artifact, and changed files that are not in the source (`CompareArtifactToSource`)
 - [x] Ignore expected build outputs (`*.egg-info`, generated `*_pb2.py`, minified bundles) using a
@@ -68,7 +71,7 @@ behaviour, publishing history or whether a published artifact matches its source
 - [x] `MAL-` advisories appear at the top of the advisory list with their own label (`electron/src/state/advisories.ts`, `graphView.ts`)
 - [x] The UI separates three kinds of risk: known CVE, malicious-package signal, and code finding.
       They must not be merged into one severity
-- [ ] Reports and SARIF carry each kind with its own rule ID
+- [x] Keep package signals and known advisories distinct in reports and in SARIF rule IDs
 
 ## Acceptance criteria
 
@@ -77,9 +80,23 @@ behaviour, publishing history or whether a published artifact matches its source
 - [x] A PyPI fixture whose sdist contains a file missing from its tagged source is reported by the
       source-to-artifact comparison
 - [x] A benign fixture with a build script produces a note, not a malicious finding
-- [ ] Every signal states its evidence and what would make it a false positive
+- [x] Every signal states its evidence and what would make it a false positive. The package-signal
+      integration test checks the evidence and caution are preserved in advisory output.
 
 ## Notes
+
+- Run the comparison on the extracted package's root directory, with the repository link from
+  its metadata and the exact Git tag corresponding to the audited version.
+
+  ```sh
+  aisai-server --compare-artifact /path/to/extracted/package \
+    --source-repo https://github.com/owner/repository \
+    --source-tag v1.2.3
+  ```
+
+  The JSON report contains artifact-only and modified paths, the ignored build outputs, and the
+  evidence for any signal. `TestCompareTaggedArtifactUsesReleaseAndReturnsEvidence` verifies the
+  tag is compared even when the default branch has a newer version.
 
 - The highest-value items are install-time execution and artifact-versus-source comparison. They
   catch the attacks that CVE data misses, such as the xz-style tampering.

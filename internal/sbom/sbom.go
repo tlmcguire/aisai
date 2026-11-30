@@ -2,19 +2,19 @@
 //
 // A supply-chain tool that cannot emit an SBOM is a little odd: the whole
 // point is that a consumer can take the output somewhere else. This package
-// produces CycloneDX 1.5 and SPDX 2.3 JSON documents from an audit's
+// produces CycloneDX 1.6 and SPDX 2.3 JSON documents from an audit's
 // dependency graph and its findings.
 package sbom
 
 import (
 	"encoding/json"
 	"fmt"
-	"github.com/tlmcguire/aisai/internal/reach"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/tlmcguire/aisai/internal/model"
+	"github.com/tlmcguire/aisai/internal/reach"
 )
 
 // Options configures an SBOM document.
@@ -30,6 +30,7 @@ type Options struct {
 	// PackageName and PackageVersion identify the audited package.
 	PackageName    string
 	PackageVersion string
+	Edges          []model.GraphEdge
 }
 
 // component is one package in the SBOM.
@@ -41,7 +42,6 @@ type component struct {
 	PURL       string            `json:"purl,omitempty"`
 	Scope      string            `json:"scope,omitempty"`
 	Properties []property        `json:"properties,omitempty"`
-	Advisories []string          `json:"advisories,omitempty"`
 	Extra      map[string]string `json:"-"`
 }
 
@@ -59,29 +59,35 @@ type dependency struct {
 
 // rating is a severity rating.
 type rating struct {
-	Source   string  `json:"source"`
-	Score    float64 `json:"score"`
-	Severity string  `json:"severity"`
-	Method   string  `json:"method"`
-	Vector   string  `json:"vector,omitempty"`
+	Source   source   `json:"source"`
+	Score    *float64 `json:"score,omitempty"`
+	Severity string   `json:"severity"`
+	Method   string   `json:"method"`
+	Vector   string   `json:"vector,omitempty"`
 }
 
 // vulnerability is one known vulnerability affecting a component.
 type vulnerability struct {
-	BOMRef      string       `json:"bom-ref"`
-	ID          string       `json:"id"`
-	Source      source       `json:"source"`
-	Ratings     []rating     `json:"ratings,omitempty"`
-	CWEs        []int        `json:"cwes,omitempty"`
-	Description string       `json:"description,omitempty"`
-	Advisories  []advisory   `json:"advisories,omitempty"`
-	Analysis    *vexAnalysis `json:"analysis,omitempty"`
+	BOMRef      string              `json:"bom-ref"`
+	ID          string              `json:"id"`
+	Source      source              `json:"source"`
+	Ratings     []rating            `json:"ratings,omitempty"`
+	CWEs        []int               `json:"cwes,omitempty"`
+	Description string              `json:"description,omitempty"`
+	Advisories  []advisory          `json:"advisories,omitempty"`
+	Analysis    *vexAnalysis        `json:"analysis,omitempty"`
+	Affects     []affectedComponent `json:"affects"`
+}
+
+type affectedComponent struct {
+	Ref string `json:"ref"`
 }
 
 // vexAnalysis is the CycloneDX VEX judgement of whether the project is affected.
 type vexAnalysis struct {
-	State  string `json:"state"`
-	Detail string `json:"detail,omitempty"`
+	State         string `json:"state"`
+	Detail        string `json:"detail,omitempty"`
+	Justification string `json:"justification,omitempty"`
 }
 
 // source names the origin of a vulnerability record.
@@ -96,7 +102,7 @@ type advisory struct {
 	URL   string `json:"url,omitempty"`
 }
 
-// cyclonedxDocument is a CycloneDX 1.5 BOM.
+// cyclonedxDocument is a CycloneDX 1.6 BOM.
 type cyclonedxDocument struct {
 	BOMFormat    string          `json:"bomFormat"`
 	SpecVersion  string          `json:"specVersion"`
@@ -131,7 +137,7 @@ type cdxComponent struct {
 	PURL    string `json:"purl,omitempty"`
 }
 
-// WriteCycloneDX writes a CycloneDX 1.5 document.
+// WriteCycloneDX writes a CycloneDX 1.6 document.
 //
 // The components are the audit's resolved dependency tree and the
 // vulnerabilities are the advisories that affect them. The findings are
@@ -149,7 +155,7 @@ func WriteCycloneDX(packages []model.Package, advisories []model.Advisory, findi
 
 	doc := cyclonedxDocument{
 		BOMFormat:   "CycloneDX",
-		SpecVersion: "1.5",
+		SpecVersion: "1.6",
 		Version:     1,
 		Metadata: cdxMetadata{
 			Timestamp: ts.UTC().Format(time.RFC3339),
@@ -160,7 +166,7 @@ func WriteCycloneDX(packages []model.Package, advisories []model.Advisory, findi
 	if opts.PackageName != "" {
 		doc.Metadata.Component = &cdxComponent{
 			Type:    "application",
-			BOMRef:  purlOf(opts.PackageName, opts.PackageVersion),
+			BOMRef:  "aisai:subject",
 			Name:    opts.PackageName,
 			Version: opts.PackageVersion,
 			PURL:    purlOf(opts.PackageName, opts.PackageVersion),
@@ -194,7 +200,8 @@ func WriteCycloneDX(packages []model.Package, advisories []model.Advisory, findi
 		return sorted[i].Version < sorted[j].Version
 	})
 
-	seenVuln := map[string]bool{}
+	seenVuln := map[[2]string]bool{}
+	known := map[string]bool{}
 	for _, p := range sorted {
 		ref := string(p.PURL)
 		if ref == "" {
@@ -209,9 +216,6 @@ func WriteCycloneDX(packages []model.Package, advisories []model.Advisory, findi
 		}
 		if p.Direct {
 			c.Scope = "required"
-		}
-		for _, a := range byPkg[ref] {
-			c.Advisories = append(c.Advisories, a.ID)
 		}
 		for _, f := range findingsByPkg[ref] {
 			c.Properties = append(c.Properties, property{
@@ -232,15 +236,39 @@ func WriteCycloneDX(packages []model.Package, advisories []model.Advisory, findi
 				return c.Properties[i].Name < c.Properties[j].Name
 			})
 		}
+		if known[ref] {
+			continue
+		}
+		known[ref] = true
 		doc.Components = append(doc.Components, c)
 
 		for _, a := range byPkg[ref] {
-			if seenVuln[a.ID] {
+			key := [2]string{a.ID, ref}
+			if seenVuln[key] {
 				continue
 			}
-			seenVuln[a.ID] = true
+			seenVuln[key] = true
 			doc.Vulns = append(doc.Vulns, cyclonedxVuln(a, ref))
 		}
+	}
+
+	relations := map[string]map[string]bool{}
+	for _, edge := range opts.Edges {
+		from, to := string(edge.Source), string(edge.Target)
+		if known[from] && known[to] {
+			if relations[from] == nil {
+				relations[from] = map[string]bool{}
+			}
+			relations[from][to] = true
+		}
+	}
+	for _, component := range doc.Components {
+		deps := make([]string, 0, len(relations[component.BOMRef]))
+		for to := range relations[component.BOMRef] {
+			deps = append(deps, to)
+		}
+		sort.Strings(deps)
+		doc.Dependencies = append(doc.Dependencies, dependency{Ref: component.BOMRef, DependsOn: deps})
 	}
 
 	if len(doc.Components) == 0 {
@@ -256,18 +284,21 @@ func WriteCycloneDX(packages []model.Package, advisories []model.Advisory, findi
 // cyclonedxVuln maps one advisory onto a CycloneDX vulnerability.
 func cyclonedxVuln(a model.Advisory, affects string) vulnerability {
 	v := vulnerability{
-		BOMRef:      a.ID,
+		BOMRef:      "aisai:vulnerability:" + a.ID + ":" + affects,
 		ID:          a.ID,
-		Source:      source{Name: "OSV", URL: "https://osv.dev"},
+		Source:      source{Name: a.Source},
 		Description: a.Summary,
+		Affects:     []affectedComponent{{Ref: affects}},
+		Analysis:    &vexAnalysis{State: reach.VEXState(a.Reach)},
 	}
 	if a.URL != "" {
 		v.Advisories = append(v.Advisories, advisory{Title: a.ID, URL: a.URL})
 	}
 	if a.Severity != "" {
+		severity := string(a.Severity)
 		v.Ratings = append(v.Ratings, rating{
-			Source:   "OSV",
-			Severity: string(a.Severity),
+			Source:   v.Source,
+			Severity: severity,
 			Method:   "other",
 		})
 	}
@@ -278,7 +309,10 @@ func cyclonedxVuln(a model.Advisory, affects string) vulnerability {
 	}
 	sort.Ints(v.CWEs)
 	if a.Reach != nil {
-		v.Analysis = &vexAnalysis{State: reach.VEXState(a.Reach), Detail: a.Reach.Reason}
+		v.Analysis.Detail = a.Reach.Reason
+		if v.Analysis.State == "not_affected" {
+			v.Analysis.Justification = "code_not_reachable"
+		}
 	}
 	return v
 }

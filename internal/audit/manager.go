@@ -13,9 +13,11 @@ package audit
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"sort"
@@ -68,6 +70,9 @@ type Deps struct {
 	// are disabled.
 	Detector *scan.Detector
 	Emit     Emitter
+	// Extract is the archive extraction runner. Embedded users can omit it
+	// to use the in-process extractor with the same format and path checks.
+	Extract func(context.Context, string, string) error
 	// AutoCheckLocal runs the advisory check of a local project as soon as
 	// the project is opened. Off by default: it sends package names and
 	// versions to the advisory source (never in offline mode).
@@ -80,6 +85,8 @@ type Deps struct {
 // Manager owns the set of audits for the process.
 type Manager struct {
 	deps Deps
+	epss map[string]model.EPSS
+	kev  map[string]model.KEV
 
 	mu     sync.RWMutex
 	audits map[string]*Audit
@@ -143,6 +150,13 @@ type Audit struct {
 	// filesByPath caches the parsed files by their workspace-relative path.
 	// Opening the syntax tree of a file must not parse it again.
 	filesByPath map[string]*ast.File
+	// Restored audits reparse the copied source only when an analysis needs it.
+	filesNeedLoading bool
+	savedFileCount   int
+	savedChunkCount  int
+	// persistMu serializes checkpoints and guards the database revision.
+	persistMu sync.Mutex
+	revision  int64
 
 	// sandboxBytes is the size of the downloaded sources of the audit.
 	sandboxBytes int64
@@ -172,9 +186,10 @@ type Audit struct {
 
 	// historical is the W13 tree resolved at historicalCutoff, when a
 	// historical resolution ran; historicalNote explains a fallback.
-	historical       *registry.HistoricalTree
-	historicalCutoff time.Time
-	historicalNote   string
+	historical         *registry.HistoricalTree
+	historicalCutoff   time.Time
+	historicalNote     string
+	historicalEvidence historicalEvidence
 	// currentPackages and currentEdges hold the tree the audit was built with,
 	// kept while a historical tree is shown so the audit can return to it.
 	currentPackages []model.Package
@@ -190,6 +205,7 @@ type Audit struct {
 	// and advisoriesByPkg the same advisories keyed by package PURL.
 	advisories      []model.Advisory
 	advisoriesByPkg map[string][]model.Advisory
+	sourceImports   map[model.PURL]*model.SourceImport
 	// advisoriesFetched distinguishes "fetched and found nothing" from
 	// "never fetched". Without it an audit whose packages have no known
 	// advisories would re-query the source on every request.
@@ -206,8 +222,44 @@ type Audit struct {
 
 // NewManager creates an audit manager.
 func NewManager(d Deps) *Manager {
-	return &Manager{deps: d, audits: map[string]*Audit{}, now: time.Now}
+	if d.Config != nil && d.Config.Offline {
+		d.PyPI = nil
+		d.Registries = nil
+		d.Resolver = nil
+		_, loopback := d.LLM.(*llm.LoopbackOllama)
+		if !d.Config.OfflineOllamaEnabled() || !loopback {
+			d.LLM = nil
+			d.Detector = nil
+		}
+		if d.Advisory == nil || !d.Advisory.Offline() {
+			d.Advisory = advisory.New(advisory.Options{OfflineDBPath: d.Config.AdvisoryDBPath()})
+		}
+	}
+	m := &Manager{deps: d, audits: map[string]*Audit{}, now: time.Now}
+	if d.Config != nil {
+		if path := d.Config.EPSSSnapshot; path != "" {
+			scores, _, err := advisory.LoadEPSSSnapshot(path)
+			if err != nil {
+				log.Printf("advisory: cannot load EPSS snapshot: %v", err)
+			}
+			m.epss = scores
+		}
+		if path := d.Config.KEVSnapshot; path != "" {
+			listings, _, err := advisory.LoadKEVSnapshot(path)
+			if err != nil {
+				log.Printf("advisory: cannot load KEV snapshot: %v", err)
+			}
+			m.kev = listings
+		}
+	}
+	m.restoreInventories()
+	return m
 }
+
+// ErrOffline is returned when an operation requires online mode.
+var ErrOffline = errors.New("this operation is unavailable in offline mode")
+
+func (m *Manager) offline() bool { return m.deps.Config != nil && m.deps.Config.Offline }
 
 // Create allocates an audit of a published package and its workspace, but
 // does not start work.
@@ -218,6 +270,9 @@ func (m *Manager) Create(ctx context.Context, pkg, version string) (*model.Audit
 // CreateFor allocates an audit of a package published on the index of an
 // ecosystem (pypi, npm, cargo), but does not start work.
 func (m *Manager) CreateFor(ctx context.Context, ecosystem, pkg, version string) (*model.Audit, error) {
+	if m.offline() {
+		return nil, ErrOffline
+	}
 	ecosystem = registry.Normalize(ecosystem)
 	// PyPI is always accepted (its absence is reported when the audit runs,
 	// as it always was); any other ecosystem must have a configured index.
@@ -258,6 +313,9 @@ func (m *Manager) CreateLocal(ctx context.Context, dir string) (*model.Audit, er
 // CreateRepo allocates an audit of a git repository and its workspace, but
 // does not start work. The repository is cloned when the audit runs.
 func (m *Manager) CreateRepo(ctx context.Context, repo gitsrc.Repo) (*model.Audit, error) {
+	if m.offline() {
+		return nil, ErrOffline
+	}
 	snap, err := m.create(repo.Name, repo.Ref, sourceGit, "")
 	if err != nil {
 		return nil, err
@@ -341,6 +399,10 @@ func (m *Manager) run(ctx context.Context, a *Audit) error {
 	if a.source == sourceLocal {
 		return m.runLocal(ctx, a)
 	}
+	if m.offline() {
+		a.fail(ErrOffline)
+		return ErrOffline
+	}
 	if a.source == sourceGit {
 		return m.runGit(ctx, a)
 	}
@@ -362,7 +424,7 @@ func (m *Manager) run(ctx context.Context, a *Audit) error {
 		a.fail(err)
 		return err
 	}
-	if a.Version == "" && eco != registry.PyPI {
+	if a.Version == "" && eco != registry.PyPI && eco != registry.Composer {
 		// Only PyPI resolves its own latest version; the others are asked.
 		info, lerr := reg.Lookup(ctx, a.Package)
 		if lerr != nil {
@@ -375,10 +437,30 @@ func (m *Manager) run(ctx context.Context, a *Audit) error {
 		a.mu.Unlock()
 	}
 
-	res, err := m.deps.Resolver.ResolveFor(ctx, eco, a.Package, a.Version)
+	var res *deps.Resolution
+	if eco == registry.Composer {
+		catalog, ok := reg.(registry.ComposerCatalog)
+		if !ok {
+			err = errors.New("Packagist release metadata is unavailable")
+		} else {
+			res, err = deps.ResolveComposer(ctx, catalog, a.Package, a.Version)
+		}
+	} else {
+		res, err = m.deps.Resolver.ResolveFor(ctx, eco, a.Package, a.Version)
+	}
 	if err != nil {
 		a.fail(fmt.Errorf("resolve dependencies: %w", err))
 		return err
+	}
+	if res.Source == deps.SourceDepsDev && !m.deps.Config.AdvisoryOffline {
+		for i, pkg := range res.Packages {
+			if pkg.Direct && strings.EqualFold(pkg.Name, a.Package) {
+				metadataCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+				res.Packages[i] = m.deps.Resolver.EnrichProject(metadataCtx, pkg)
+				cancel()
+				break
+			}
+		}
 	}
 
 	a.mu.Lock()
@@ -387,14 +469,22 @@ func (m *Manager) run(ctx context.Context, a *Audit) error {
 	// Adopt the resolved root version so the UI shows the real version.
 	for _, p := range res.Packages {
 		if strings.EqualFold(p.Name, a.Package) {
+			if eco == registry.Composer {
+				a.Package = p.Name
+			}
 			a.Version = p.Version
 			break
 		}
 	}
 	a.conflicts = res.Conflicts
+	a.skippedNodes = res.Skipped
 	switch res.Source {
 	case "deps.dev", "pypi-metadata":
 		a.resolutionSource = "registry"
+	case deps.SourceComposerMetadata:
+		a.resolutionSource = res.Source
+	case deps.SourceGemRegistry, deps.SourceNuGetRegistry:
+		a.resolutionSource = deps.SourceGemRegistry
 	case "root-only":
 		a.resolutionSource = "root"
 	}
@@ -490,34 +580,104 @@ func (m *Manager) runGit(ctx context.Context, a *Audit) error {
 // buildProjectGraph enumerates dependencies for a local folder or cloned
 // repository from its lockfiles and manifests.
 func (m *Manager) buildProjectGraph(ctx context.Context, dir string, rootPkg model.Package) ([]model.Package, []model.GraphEdge, []model.SkippedNode, string) {
-	declared, manifests := readLocalDeps(dir)
-	locked := readLockfiles(dir, declared)
+	pkgs := []model.Package{rootPkg}
+	var edges []model.GraphEdge
+	var manifestPkgs []model.Package
+	var manifestEdges []model.GraphEdge
+	var skipped []model.SkippedNode
+	manifestSeen := map[model.PURL]bool{}
+	skipSeen := map[model.PURL]bool{}
+	resolutionSource := "manifest"
+	enrichCtx, cancelEnrichment := context.WithTimeout(ctx, pipfileEnrichTimeout)
+	defer cancelEnrichment()
+	components := projectDirs(ctx, dir)
+	readMaven := localMavenParents(components)
+	for _, component := range components {
+		if ctx.Err() != nil {
+			break
+		}
+		declared, manifests := readLocalDeps(component, readMaven)
+		locked := readLockfilesIn(component, declared)
+		manifest := manifestForManifests(manifests)
+		switch {
+		case hasRealLockfile(locked):
+			resolutionSource = "lockfile"
+			componentPkgs, componentEdges, _ := lockedGraph(rootPkg, locked, "", manifest)
+			if hasPipfileLock(locked) {
+				componentEdges = append(componentEdges, m.enrichPipfileEdges(enrichCtx, componentPkgs)...)
+			}
+			pkgs = append(pkgs, componentPkgs[1:]...)
+			edges = append(edges, componentEdges...)
+		case hasGoModLock(locked):
+			if resolutionSource == "manifest" {
+				resolutionSource = "go-mod"
+			}
+			componentPkgs, componentEdges := goModGraph(rootPkg, locked)
+			if component == dir && !m.offline() {
+				if graph, ok := goModTree(ctx, dir, goModulePath(dir), rootPkg.PURL); ok {
+					componentEdges = replaceSynthesizedRootEdges(componentEdges, graph)
+				}
+			}
+			pkgs = append(pkgs, componentPkgs[1:]...)
+			edges = append(edges, componentEdges...)
+		}
 
-	pkgs, edges, skipped := localGraph(rootPkg, declared, manifestForManifests(manifests))
-	var resolutionSource string
-	switch {
-	case len(locked) > 0 && hasGoModLock(locked) && !hasRealLockfile(locked):
-		// go.mod is the only "lockfile": its pins are exact but it records
-		// no tree, so the module graph comes from the manifest, and from
-		// the module proxy when the toolchain can build it.
-		pkgs, edges = goModGraph(rootPkg, locked)
-		resolutionSource = "go-mod"
-		if graph, ok := goModTree(ctx, dir, goModulePath(dir), rootPkg.PURL); ok {
-			edges = replaceSynthesizedRootEdges(edges, graph)
+		componentPkgs, componentEdges, componentSkipped := localGraph(rootPkg, unlockedDeclarations(declared, locked), manifest)
+		for _, pkg := range componentPkgs[1:] {
+			if !manifestSeen[pkg.PURL] {
+				manifestSeen[pkg.PURL] = true
+				manifestPkgs = append(manifestPkgs, pkg)
+			}
 		}
-	case len(locked) > 0:
-		pkgs, edges, _ = lockedGraph(rootPkg, locked, lockfileProvenance(locked), manifestForManifests(manifests))
-		resolutionSource = "lockfile"
-		if hasPipfileLock(locked) {
-			// Pipfile.lock records no tree: ask deps.dev for the locked
-			// packages' dependencies and connect the ones the lockfile has.
-			edges = append(edges, m.enrichPipfileEdges(ctx, pkgs)...)
+		manifestEdges = append(manifestEdges, componentEdges...)
+		for _, skip := range componentSkipped {
+			id := model.PackageURLFor(skip.Ecosystem, skip.Name, skip.Version)
+			if !skipSeen[id] {
+				skipSeen[id] = true
+				skipped = append(skipped, skip)
+			}
 		}
-	default:
-		resolutionSource = "manifest"
-		skipped = m.resolveRanges(ctx, skipped, pkgs)
 	}
-	return pkgs, edges, skipped, resolutionSource
+
+	original := make([]model.PURL, len(manifestPkgs))
+	for i, pkg := range manifestPkgs {
+		original[i] = pkg.PURL
+	}
+	skipped = m.resolveRanges(ctx, skipped, manifestPkgs)
+	resolved := make(map[model.PURL]model.PURL, len(original))
+	for i, id := range original {
+		if id != manifestPkgs[i].PURL {
+			resolved[id] = manifestPkgs[i].PURL
+		}
+	}
+	for i := range manifestEdges {
+		if id := resolved[manifestEdges[i].Target]; id != "" {
+			manifestEdges[i].Target = id
+		}
+	}
+	pkgs = append(pkgs, manifestPkgs...)
+	edges = append(edges, manifestEdges...)
+
+	positions := make(map[model.PURL]int, len(pkgs))
+	unique := pkgs[:0]
+	for _, pkg := range pkgs {
+		if pos, exists := positions[pkg.PURL]; exists {
+			unique[pos].Direct = unique[pos].Direct || pkg.Direct
+			continue
+		}
+		positions[pkg.PURL] = len(unique)
+		unique = append(unique, pkg)
+	}
+	seen := make(map[[2]model.PURL]bool, len(edges))
+	uniqueEdges := edges[:0]
+	for _, edge := range edges {
+		key := [2]model.PURL{edge.Source, edge.Target}
+		if !seen[key] {
+			seen[key] = true
+			uniqueEdges = append(uniqueEdges, edge)
+		}
+	}
+	return unique, uniqueEdges, skipped, resolutionSource
 }
 
 // runLocal copies a project folder into the workspace, parses it and makes
@@ -531,9 +691,9 @@ func (m *Manager) buildProjectGraph(ctx context.Context, dir string, rootPkg mod
 // proxy, recorded as "go-mod". With neither, the graph is only what the
 // manifests declare, one level deep and unresolved, recorded as "manifest".
 //
-// A local audit downloads nothing but version lists: the sources are the
-// folder itself, and range resolution and the go module graph only ask the
-// package indexes and the module proxy.
+// Sources come from the folder itself. Online mode can query package
+// indexes and the Go module proxy to refine the dependency graph. Offline
+// mode keeps the dependencies declared by local manifests and lockfiles.
 func (m *Manager) runLocal(ctx context.Context, a *Audit) error {
 	a.setStatus(model.AuditAcquiring, "acquiring", 0.1, "Copying the project")
 
@@ -636,6 +796,7 @@ func (m *Manager) finishRun(ctx context.Context, a *Audit, files []*ast.File) er
 	a.message = "Ready"
 	a.updated = time.Now().UTC()
 	a.mu.Unlock()
+	m.saveInventory(a)
 
 	m.emit(model.Event{Type: model.EventAuditDone, AuditID: a.ID})
 
@@ -719,7 +880,7 @@ func (m *Manager) acquire(ctx context.Context, a *Audit, res *deps.Resolution) (
 
 	pkgByDir := make(map[string]model.PURL, len(pkgs))
 	for i, p := range pkgs {
-		dirName := safeDirName(p.Name, p.Version)
+		dirName := safePackageDirName(p.Name, p.Version, p.Ecosystem)
 		// Record the directory before the download: even a package whose
 		// source cannot be fetched still belongs in the graph.
 		pkgByDir[dirName] = p.PURL
@@ -744,7 +905,7 @@ func (m *Manager) acquire(ctx context.Context, a *Audit, res *deps.Resolution) (
 			})
 
 			files, size, err := m.fetchPackage(ctx, a, p, dirName)
-			if err != nil && isNoSpace(err) {
+			if err != nil && (isNoSpace(err) || errors.Is(err, errArchiveDiskFull)) {
 				mu.Lock()
 				if diskErr == nil {
 					diskErr = err
@@ -752,7 +913,8 @@ func (m *Manager) acquire(ctx context.Context, a *Audit, res *deps.Resolution) (
 				mu.Unlock()
 				stop()
 			}
-			if err != nil && errors.Is(err, registry.ErrChecksum) {
+			if err != nil && (errors.Is(err, registry.ErrChecksum) ||
+				(registry.Normalize(p.Ecosystem) == registry.Composer && p.Name == a.Package && p.Version == a.Version && len(files) == 0)) {
 				mu.Lock()
 				if refused == nil {
 					refused = err
@@ -840,9 +1002,6 @@ func (m *Manager) acquire(ctx context.Context, a *Audit, res *deps.Resolution) (
 // nothing that came out of an archive is allowed to be executable.
 func (m *Manager) fetchPackage(ctx context.Context, a *Audit, p model.Package, dirName string) ([]*ast.File, int64, error) {
 	dest := filepath.Join(sandboxDir(a.Root), dirName)
-	if err := os.MkdirAll(dest, 0o755); err != nil {
-		return nil, 0, err
-	}
 	scratch := filepath.Join(downloadDir(a.Root), dirName)
 	if err := os.MkdirAll(scratch, 0o700); err != nil {
 		return nil, 0, err
@@ -865,13 +1024,26 @@ func (m *Manager) fetchPackage(ctx context.Context, a *Audit, p model.Package, d
 	if info, statErr := os.Stat(tarball); statErr == nil {
 		size = info.Size()
 	}
-	if err := extractTarball(tarball, dest); err != nil {
+	if registry.Normalize(eco) == registry.PyPI && pythonMetadataOnly(tarball) {
+		return nil, size, nil
+	}
+	if err := os.MkdirAll(dest, 0o755); err != nil {
+		return nil, 0, err
+	}
+	if m.deps.Extract != nil {
+		err = m.deps.Extract(ctx, tarball, dest)
+	} else {
+		err = extractTarball(tarball, dest)
+	}
+	if err != nil {
 		return nil, 0, err
 	}
 	// A source distribution wraps everything in a directory named after the
 	// project; the file tree is easier to read without it.
-	if err := flattenSingleRoot(dest); err != nil {
-		return nil, 0, err
+	if registry.Normalize(eco) != registry.Gem {
+		if err := flattenSingleRoot(dest); err != nil {
+			return nil, 0, err
+		}
 	}
 	if err := hardenSandbox(dest); err != nil {
 		return nil, 0, err
@@ -886,16 +1058,28 @@ func (m *Manager) fetchPackage(ctx context.Context, a *Audit, p model.Package, d
 // Scan runs the SAST engine over the audit's parsed files and stores the
 // results.
 func (m *Manager) Scan(ctx context.Context, id string) ([]model.Finding, error) {
+	return m.ScanWithTools(ctx, id, nil)
+}
+
+// ScanWithTools includes the local external scanners selected for this scan.
+func (m *Manager) ScanWithTools(ctx context.Context, id string, tools []string) ([]model.Finding, error) {
+	if m.offline() && len(tools) > 0 {
+		return nil, ErrOffline
+	}
 	m.mu.RLock()
 	a := m.audits[id]
 	m.mu.RUnlock()
 	if a == nil {
 		return nil, findings.ErrNotFound
 	}
+	if err := a.loadFiles(); err != nil {
+		return nil, err
+	}
 
 	a.mu.RLock()
 	files := append([]*ast.File(nil), a.files...)
 	pkgByDir := a.pkgByDir
+	sourceDir := a.sourceDir
 	a.mu.RUnlock()
 
 	if len(files) == 0 {
@@ -917,31 +1101,19 @@ func (m *Manager) Scan(ctx context.Context, id string) ([]model.Finding, error) 
 	})
 
 	raw := m.deps.SAST.Scan(files)
-
-	// Normalize every finding: severity, confidence, state and identity must
-	// be consistent no matter which engine produced it.
-	out := make([]model.Finding, 0, len(raw))
-	for _, f := range raw {
-		if !f.Severity.Valid() {
-			f.Severity = model.SeverityInfo
+	var externalErr error
+	if len(tools) > 0 {
+		packages := make(map[model.PURL][]*ast.File)
+		for _, file := range files {
+			pkg := packageForPath(pkgByDir, file.Path)
+			packages[pkg] = append(packages[pkg], file)
 		}
-		if f.Confidence <= 0 || f.Confidence > 1 {
-			f.Confidence = 0.5
-		}
-		if f.State == "" {
-			f.State = model.StateOpen
-		}
-		f.File = model.RelPath(f.File)
-		if f.ID == "" {
-			f.ID = model.FindingID(f.File, f.StartLine, f.CWE, f.Rule)
-		}
-		// Attribute the finding to the package it came from, so the
-		// dependency graph can show a finding count per node.
-		if f.Package == "" {
-			f.Package = packageForPath(pkgByDir, f.File)
-		}
-		out = append(out, f)
+		var external []model.Finding
+		external, externalErr = sast.ScanExternal(ctx, tools, packages, a.Root, sourceDir)
+		raw = append(raw, external...)
 	}
+
+	out := m.normalizeFindings(raw, pkgByDir)
 
 	if _, err := m.deps.Store.Upsert(ctx, id, out); err != nil {
 		return nil, err
@@ -970,7 +1142,7 @@ func (m *Manager) Scan(ctx context.Context, id string) ([]model.Finding, error) 
 		Percent: 1,
 		Message: fmt.Sprintf("Found %d issues", len(out)),
 	})
-	return out, nil
+	return out, externalErr
 }
 
 // Graph returns the dependency graph, annotated with finding and advisory
@@ -987,6 +1159,9 @@ func (m *Manager) Graph(ctx context.Context, id string) (*model.Graph, error) {
 	pkgs := append([]model.Package(nil), a.packages...)
 	edges := append([]model.GraphEdge(nil), a.edges...)
 	rootName := purl.NormalizeName(a.Package)
+	currentFallback := a.historicalNote != ""
+	sourceImports := a.sourceImports
+	explicitRoot := a.source == sourceLocal || a.source == sourceGit || a.source == registry.Go
 	a.mu.RUnlock()
 
 	counts := map[string]int{}
@@ -1006,19 +1181,28 @@ func (m *Manager) Graph(ctx context.Context, id string) (*model.Graph, error) {
 	}
 
 	nodes := make([]model.GraphNode, 0, len(pkgs))
-	for _, p := range pkgs {
+	for i, p := range pkgs {
 		key := string(p.PURL)
 		node := model.GraphNode{
-			ID:           p.PURL,
-			Label:        fmt.Sprintf("%s\nv%s", p.Name, p.Version),
-			Name:         p.Name,
-			Version:      p.Version,
-			Direct:       p.Direct,
-			Root:         purl.NormalizeName(p.Name) == rootName,
-			MaxSeverity:  p.MaxSeverity,
-			FindingCount: counts[key],
-			VulnCount:    len(p.Vulnerabilities),
-			Resolution:   p.Resolution,
+			ID:               p.PURL,
+			Label:            fmt.Sprintf("%s\nv%s", p.Name, p.Version),
+			Name:             p.Name,
+			Version:          p.Version,
+			Direct:           p.Direct,
+			Summary:          p.Summary,
+			License:          p.License,
+			Homepage:         p.Homepage,
+			Scorecard:        p.Scorecard,
+			Root:             (explicitRoot && i == 0) || (!explicitRoot && purl.NormalizeName(p.Name) == rootName),
+			MaxSeverity:      p.MaxSeverity,
+			FindingCount:     counts[key],
+			VulnCount:        len(p.Vulnerabilities),
+			Resolution:       p.Resolution,
+			ResolutionReason: p.ResolutionReason,
+			SourceImport:     sourceImports[p.PURL],
+		}
+		if currentFallback {
+			node.Resolution = "current"
 		}
 		if s, ok := sev[key]; ok {
 			node.MaxSeverity = model.MaxSeverity(node.MaxSeverity, s)
@@ -1041,7 +1225,7 @@ func (m *Manager) Graph(ctx context.Context, id string) (*model.Graph, error) {
 	}
 	sort.Slice(nodes, func(i, j int) bool { return nodes[i].Name < nodes[j].Name })
 
-	return &model.Graph{Nodes: nodes, Edges: edges}, nil
+	return &model.Graph{Nodes: nodes, Edges: edges, Cycles: dependencyCycles(nodes, edges)}, nil
 }
 
 // FileTree returns the workspace file tree with finding counts.
@@ -1066,7 +1250,10 @@ func (m *Manager) FileTree(ctx context.Context, id string) (*model.FileNode, err
 	}
 
 	root := &model.FileNode{Name: filepath.Base(a.Root), Path: "", Type: "dir"}
-	if err := buildTree(root, a.Root, a.Root, counts, sev); err != nil {
+	a.mu.RLock()
+	pkgByDir := a.pkgByDir
+	a.mu.RUnlock()
+	if err := buildTree(root, a.Root, a.Root, counts, sev, pkgByDir); err != nil {
 		return nil, err
 	}
 	return root, nil
@@ -1092,9 +1279,10 @@ func (m *Manager) File(ctx context.Context, id, relPath string) (*model.FileCont
 
 	lines := strings.Split(strings.ReplaceAll(string(data), "\r\n", "\n"), "\n")
 	out := &model.FileContent{
-		Path:     model.RelPath(relPath),
-		Language: languageFor(abs),
-		Lines:    lines,
+		Path:                model.RelPath(relPath),
+		Language:            languageFor(abs),
+		Lines:               lines,
+		PythonSyntaxMinimum: ast.PythonSyntaxMinimum(abs, data),
 	}
 	if m.deps.Store != nil {
 		list, err := m.deps.Store.List(ctx, id, findings.Filter{Files: []string{model.RelPath(relPath)}})
@@ -1241,10 +1429,12 @@ func (m *Manager) DeleteSources(ctx context.Context, id string) (int64, error) {
 	a.mu.Lock()
 	a.files = nil
 	a.filesByPath = nil
+	a.filesNeedLoading = false
 	a.sourcesDeleted = true
 	a.sandboxBytes = 0
 	a.updated = time.Now().UTC()
 	a.mu.Unlock()
+	m.saveInventory(a)
 
 	return size, nil
 }
@@ -1307,6 +1497,14 @@ func ResolvePath(root, rel string) (string, error) {
 func (a *Audit) snapshot() *model.Audit {
 	a.mu.RLock()
 	defer a.mu.RUnlock()
+	return a.snapshotLocked()
+}
+
+func (a *Audit) snapshotLocked() *model.Audit {
+	files, chunks := len(a.files), totalChunks(a.files)
+	if a.filesNeedLoading {
+		files, chunks = a.savedFileCount, a.savedChunkCount
+	}
 	snap := &model.Audit{
 		ID:           a.ID,
 		Package:      a.Package,
@@ -1319,8 +1517,8 @@ func (a *Audit) snapshot() *model.Audit {
 		CreatedAt:    a.created,
 		UpdatedAt:    a.updated,
 		Root:         a.Root,
-		FileCount:    len(a.files),
-		ChunkCount:   totalChunks(a.files),
+		FileCount:    files,
+		ChunkCount:   chunks,
 		FindingCount: a.findingCount,
 		Source:       a.source,
 		Ecosystem:    a.ecosystem,
@@ -1384,6 +1582,13 @@ func totalChunks(files []*ast.File) int {
 	return n
 }
 
+func safePackageDirName(name, version, eco string) string {
+	if registry.Normalize(eco) == registry.Composer {
+		name = strings.Replace(name, "/", ":", 1)
+	}
+	return safeDirName(name, version)
+}
+
 // safeDirName builds a filesystem-safe directory name for a package.
 func safeDirName(name, version string) string {
 	clean := func(s string) string {
@@ -1403,6 +1608,12 @@ func safeDirName(name, version string) string {
 	v := clean(version)
 	if n == "" {
 		n = "package"
+	}
+	if strings.Contains(name, ":") {
+		// Maven coordinates such as org.foo:a-b and org.foo-a:b have
+		// the same sanitized name but must never share an extraction path.
+		suffix := sha256.Sum256([]byte(name + "@" + version))
+		n = fmt.Sprintf("%s-%x", n, suffix[:8])
 	}
 	if v == "" {
 		return n
@@ -1454,7 +1665,7 @@ func packageForPath(pkgByDir map[string]model.PURL, file string) model.PURL {
 // Paths are relative to root, which is the audit workspace root. They are the
 // same paths the findings store uses, so a finding count lines up with the
 // file it belongs to.
-func buildTree(node *model.FileNode, dir, root string, counts map[string]int, sev map[string]model.Severity) error {
+func buildTree(node *model.FileNode, dir, root string, counts map[string]int, sev map[string]model.Severity, pkgByDir map[string]model.PURL) error {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return err
@@ -1467,8 +1678,8 @@ func buildTree(node *model.FileNode, dir, root string, counts map[string]int, se
 		full := filepath.Join(dir, name)
 		rel := relToRoot(root, full)
 		if e.IsDir() {
-			child := &model.FileNode{Name: name, Path: rel, Type: "dir"}
-			if err := buildTree(child, full, root, counts, sev); err != nil {
+			child := &model.FileNode{Name: name, Path: rel, Type: "dir", Package: packageForPath(pkgByDir, rel)}
+			if err := buildTree(child, full, root, counts, sev, pkgByDir); err != nil {
 				continue
 			}
 			child.FindingCount = sumSubtree(child)
@@ -1480,6 +1691,7 @@ func buildTree(node *model.FileNode, dir, root string, counts map[string]int, se
 			continue
 		}
 		child := &model.FileNode{
+			Package:      packageForPath(pkgByDir, rel),
 			Name:         name,
 			Path:         rel,
 			Type:         "file",

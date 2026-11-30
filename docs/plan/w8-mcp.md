@@ -3,7 +3,7 @@
 **Goal:** expose AISAI's audit to external agents (server) and consume findings from external MCP
 servers (client).
 
-**Status:** 🔄 in progress — the MCP server ships and works; 13 boxes open (see Notes).
+**Status:** ✅ Verified. The desktop API imported and deduplicated findings from a local stdio MCP process.
 **Depends on:** W2, W4
 **Blocks:** —
 
@@ -12,10 +12,10 @@ servers (client).
 ### Server
 - [x] `cmd/aisai-mcp/main.go` — stdio transport
 - [x] `internal/mcp/server.go` — tool registry and dispatch
-- [ ] Also expose an HTTP/SSE transport for non-stdio clients
+- [x] Expose authenticated loopback Streamable HTTP for non-stdio clients
 - [x] Evaluate the current Go MCP SDK (`github.com/modelcontextprotocol/go-sdk`); if immature,
       implement the JSON-RPC stdio transport directly
-- [ ] Tool surface:
+- [x] Tool surface
   - [x] `scan_package(package, version?)`
   - [x] `get_dependency_graph(auditId)`
   - [x] `list_files(auditId, path?)`
@@ -35,31 +35,31 @@ servers (client).
       context
 
 ### Client
-- [ ] `internal/mcp/client.go` — connect to external MCP servers (stdio)
-- [ ] Merge external findings into the canonical `model.Finding` model
-- [ ] Deduplicate by `(file, start_line, CWE)` against local findings
-- [ ] Record the contributing tool so the UI can show provenance
-- [ ] Configured per audit; disabled by default
+- [x] `internal/mcp/client.go` — connect to external MCP servers (stdio)
+- [x] Merge external findings into the canonical `model.Finding` model
+- [x] Deduplicate by `(file, start_line, CWE)` against local findings
+- [x] Record the contributing tool so the UI can show provenance
+- [x] Disabled by default, with explicit opt-in for each audit import
 
 ### Security
 - [x] **F§5** — MCP servers execute tools, and the input is attacker-controlled source
 - [x] The audit workspace is the only reachable path from any tool
-- [ ] Every tool call is logged with arguments and result size
+- [x] Each dispatched tool call logs declared argument metadata and result size. Argument values stay out of logs.
 - [x] `apply_patch` writes only inside the workspace copy
 - [x] No tool reaches the network or the user's real filesystem
-- [ ] A malicious MCP server cannot be assumed benign: treat its output as untrusted data
+- [x] Validate imported MCP findings as untrusted data
 
 ### Docs
 - [x] `docs/MCP.md` — tool reference, configuration, example client session
-- [ ] Document that AISAI can be driven by Claude Code / Codex / Cursor
+- [x] Document support for Claude Code, Codex and Cursor in the root README
 
 ## Acceptance criteria
 
 - [x] An external MCP client can list the tools and call `scan_package`
-- [ ] `ask_codebase` returns a cited answer through MCP
-- [ ] A local MCP server (Semgrep or OSV, if available) merges findings correctly
+- [x] `ask_codebase` returns a cited answer through MCP
+- [x] A local MCP server merges findings correctly through the audit API
 - [x] A tool result larger than the cap is truncated, not fatal
-- [ ] Tool calls are visible in the UI activity log
+- [x] Inbound tool calls are visible in the UI activity log under Settings → MCP
 
 ## Notes
 
@@ -85,25 +85,21 @@ and the severity filter.
 **Live check:** `scripts/smoke.sh` drives the server over stdio — `initialize` returns protocol
 `2024-11-05` and 14 tools are registered.
 
-**Left unticked (13):**
-- *Also expose an HTTP/SSE transport for non-stdio clients* — not implemented; `cmd/aisai-mcp`
-  records `--socket` / `--address` but explicitly ignores them ("the MCP transport is stdio").
-- *`internal/mcp/client.go` — connect to external MCP servers (stdio)* — the file does not exist.
-- *Merge external findings into the canonical `model.Finding` model* — not implemented.
-- *Deduplicate by `(file, start_line, CWE)` against local findings* — not implemented.
-- *Record the contributing tool so the UI can show provenance* — the `tool` field exists on
-  findings, but nothing sets it from an external server.
-- *Configured per audit; disabled by default* — there is no external-server configuration at all.
-- *Every tool call is logged with arguments and result size* — `internal/mcp/server.go` dispatches
-  and truncates, but logs nothing; `cmd/aisai-mcp/main.go` sends its own banner to stderr and no
-  per-call line.
-- *A malicious MCP server cannot be assumed benign: treat its output as untrusted data* — the box
-  describes the **client** side, which does not exist.
-- *Document that AISAI can be driven by Claude Code / Codex / Cursor* — `docs/MCP.md` does not
-  name any of them; it documents the protocol, the tools and the configuration.
-- *`ask_codebase` returns a cited answer through MCP* — the tool is implemented and delegates to
-  the chat engine, which extracts citations, but no live model was available in this pass, so the
-  end-to-end claim was not verified.
-- *A local MCP server (Semgrep or OSV, if available) merges findings correctly* — follows from the
-  missing client.
-- *Tool calls are visible in the UI activity log* — the Electron app has no MCP activity view.
+
+### Updated verification (2026-11-28)
+
+The stdio client imports findings through a configured local adapter. It
+validates output size, paths and finding fields, strips self-reported trust
+claims, deduplicates against local findings, and rejects callbacks. The
+operator configures the executable once, and each audit requires an explicit
+import action. A fixture subprocess, a server route test, and the cited
+`ask_codebase` test passed.
+
+The findings rail shows the latest external scanner import. Separate MCP activity in
+Settings shows the latest 100 redacted tool completions shared by the desktop and MCP
+processes in the same workspace. Tests cover both inbound transports, retention with
+concurrent writers, access from a private native transport, and renderer refresh.
+On 2026-11-29, `TestScannerImportMergesLocalMCPFindingsThroughAPI` launched a local MCP
+fixture process, imported its findings through the audit API, and verified that a repeated
+import kept exactly the existing and newly merged findings. Semgrep and OSV adapters were
+unavailable for an additional vendor-specific run.

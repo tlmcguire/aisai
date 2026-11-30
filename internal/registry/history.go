@@ -11,6 +11,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/tlmcguire/aisai/internal/pypi"
 )
 
 // Release is one published version as an index records it.
@@ -160,7 +162,7 @@ func (c *cratesRegistry) Requirements(ctx context.Context, name, version string)
 func (p *pypiRegistry) Timeline(ctx context.Context, name string) ([]Release, error) {
 	times, err := p.c.ReleaseTimes(ctx, name)
 	if err != nil {
-		return nil, err
+		return nil, pypiHistoryError(err)
 	}
 	out := make([]Release, 0, len(times))
 	for v, rt := range times {
@@ -181,7 +183,7 @@ var (
 func (p *pypiRegistry) Requirements(ctx context.Context, name, version string) ([]Req, []string, error) {
 	lines, err := p.c.RequiresDist(ctx, name, version)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, pypiHistoryError(err)
 	}
 	var out []Req
 	var notes []string
@@ -205,4 +207,11 @@ func (p *pypiRegistry) Requirements(ctx context.Context, name, version string) (
 		out = append(out, Req{Name: m[1], Spec: spec})
 	}
 	return out, notes, nil
+}
+
+func pypiHistoryError(err error) error {
+	if errors.Is(err, pypi.ErrNotFound) {
+		return fmt.Errorf("%w: %w", ErrNotFound, err)
+	}
+	return err
 }

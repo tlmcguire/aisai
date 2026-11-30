@@ -43,6 +43,8 @@ const (
 	SourceNPMRegistry = "npm-registry"
 	// SourceCratesRegistry marks a resolution derived from the crates.io index.
 	SourceCratesRegistry = "crates-registry"
+	// SourceGemRegistry marks a graph reconstructed from RubyGems metadata.
+	SourceGemRegistry = "rubygems-registry"
 	// SourceRootOnly marks a graph reduced to the root package because no
 	// resolver could answer.
 	SourceRootOnly = "root-only"
@@ -60,6 +62,8 @@ type Options struct {
 	BaseURL string
 	// Timeout bounds a single request. It defaults to 30s.
 	Timeout time.Duration
+	// Transport optionally supplies the transport for the resolver's HTTP requests.
+	Transport http.RoundTripper
 	// UserAgent is sent with every request.
 	UserAgent string
 	// PyPI is the client used for metadata lookups. When nil a default
@@ -69,6 +73,12 @@ type Options struct {
 	NPMRegistry string
 	// CratesIndex is the crates.io sparse index root. It defaults to "https://index.crates.io".
 	CratesIndex string
+	// GemRegistry is the RubyGems API root. An empty value uses the public registry.
+	GemRegistry string
+	// CacheDir enables an on-disk cache of exact versions. Empty disables it.
+	CacheDir string
+	// CacheTTL is the lifetime of an entry, defaulting to 24 hours.
+	CacheTTL time.Duration
 }
 
 // Resolution is the resolved dependency graph of one root package.
@@ -79,6 +89,8 @@ type Resolution struct {
 	Edges []model.GraphEdge
 	// Conflicts describes packages that appear with more than one version.
 	Conflicts []string
+	// Skipped describes requirements that could not become package nodes.
+	Skipped []model.SkippedNode
 	// Source records which resolver produced the graph.
 	Source string
 }
@@ -91,6 +103,9 @@ type Resolver struct {
 	pypi          *pypi.Client
 	npmBaseURL    string
 	cratesBaseURL string
+	gemBaseURL    string
+	cacheDir      string
+	cacheTTL      time.Duration
 }
 
 // NewResolver returns a resolver configured by opts.
@@ -113,13 +128,20 @@ func NewResolver(opts Options) *Resolver {
 	}
 	npmBase := strings.TrimRight(strings.TrimSpace(opts.NPMRegistry), "/")
 	cratesBase := strings.TrimRight(strings.TrimSpace(opts.CratesIndex), "/")
+	ttl := opts.CacheTTL
+	if ttl <= 0 {
+		ttl = defaultCacheTTL
+	}
 	return &Resolver{
 		baseURL:       base,
 		userAgent:     agent,
-		http:          &http.Client{Timeout: timeout},
+		http:          &http.Client{Timeout: timeout, Transport: opts.Transport},
 		pypi:          client,
 		npmBaseURL:    npmBase,
 		cratesBaseURL: cratesBase,
+		gemBaseURL:    opts.GemRegistry,
+		cacheDir:      opts.CacheDir,
+		cacheTTL:      ttl,
 	}
 }
 
@@ -145,10 +167,40 @@ func (r *Resolver) ResolveFor(ctx context.Context, eco, name, version string) (*
 	if name == "" {
 		return nil, fmt.Errorf("deps: package name is required")
 	}
-	if eco != Ecosystem {
-		if strings.TrimSpace(version) == "" {
+	version = strings.TrimSpace(version)
+	if version == "" {
+		if eco != Ecosystem {
 			return nil, fmt.Errorf("deps: a version is required to resolve %s packages", eco)
 		}
+		resolved, err := r.pypi.Package(ctx, name, "")
+		if err != nil {
+			return nil, fmt.Errorf("deps: cannot determine the latest version of %q: %w", name, err)
+		}
+		version = resolved.Version
+	}
+	if r.cacheDir == "" {
+		return r.resolveExact(ctx, eco, name, version)
+	}
+	path := r.cachePath(eco, name, version)
+	if cached := r.cached(path); cached != nil {
+		return cached, nil
+	}
+	res, err := r.resolveExact(ctx, eco, name, version)
+	if err == nil && ctx.Err() == nil && res.Source != SourceRootOnly {
+		r.store(path, res)
+	}
+	return res, err
+}
+
+func (r *Resolver) resolveExact(ctx context.Context, eco, name, version string) (*Resolution, error) {
+	if eco == registry.NuGet {
+		return r.resolveFromNuGet(ctx, name, version)
+	}
+	if eco == registry.Gem {
+		// deps.dev exposes RubyGems requirements, but no resolved graph.
+		return r.resolveFromGemRegistry(ctx, name, version)
+	}
+	if eco != Ecosystem {
 		res, err := r.resolveFromDepsDev(ctx, eco, name, version)
 		if err == nil {
 			return res, nil
@@ -174,14 +226,6 @@ func (r *Resolver) ResolveFor(ctx context.Context, eco, name, version string) (*
 		b.source = SourceRootOnly
 		return b.build(), nil
 	}
-	if strings.TrimSpace(version) == "" {
-		resolved, err := r.pypi.Package(ctx, name, "")
-		if err != nil {
-			return nil, fmt.Errorf("deps: cannot determine the latest version of %q: %w", name, err)
-		}
-		version = resolved.Version
-	}
-
 	res, primaryErr := r.resolveFromDepsDev(ctx, eco, name, version)
 	if primaryErr == nil {
 		return res, nil
@@ -297,7 +341,7 @@ func resolutionFromDepsResponseFor(eco string, payload *depsResponse, name, vers
 	nodes := map[string]depsNode{}
 	edges := map[string][]model.GraphEdge{}
 	for _, node := range payload.Nodes {
-		key := versionKeyID(node.VersionKey)
+		key := versionKeyID(eco, node.VersionKey)
 		if key == "" {
 			continue
 		}
@@ -305,7 +349,7 @@ func resolutionFromDepsResponseFor(eco string, payload *depsResponse, name, vers
 			nodes[key] = node
 		}
 		for _, child := range node.Nodes {
-			target := versionKeyID(child.VersionKey)
+			target := versionKeyID(eco, child.VersionKey)
 			if target == "" {
 				continue
 			}
@@ -323,8 +367,8 @@ func resolutionFromDepsResponseFor(eco string, payload *depsResponse, name, vers
 			if to.Name == "" {
 				to = edge.ToNode
 			}
-			fromKey := versionKeyID(from)
-			toKey := versionKeyID(to)
+			fromKey := versionKeyID(eco, from)
+			toKey := versionKeyID(eco, to)
 			if fromKey == "" || toKey == "" {
 				continue
 			}
@@ -347,8 +391,8 @@ func resolutionFromDepsResponseFor(eco string, payload *depsResponse, name, vers
 		}
 		from := payload.Nodes[flat.FromNode].VersionKey
 		to := payload.Nodes[flat.ToNode].VersionKey
-		fromKey := versionKeyID(from)
-		toKey := versionKeyID(to)
+		fromKey := versionKeyID(eco, from)
+		toKey := versionKeyID(eco, to)
 		if fromKey == "" || toKey == "" {
 			continue
 		}
@@ -358,7 +402,7 @@ func resolutionFromDepsResponseFor(eco string, payload *depsResponse, name, vers
 		})
 	}
 
-	rootKey := findRootKey(nodes, name, version)
+	rootKey := findRootKey(eco, nodes, name, version)
 	if rootKey == "" {
 		return nil, fmt.Errorf("deps: deps.dev response does not contain %s@%s", name, version)
 	}
@@ -371,7 +415,7 @@ func resolutionFromDepsResponseFor(eco string, payload *depsResponse, name, vers
 	directRel := map[string]bool{}
 	for _, node := range payload.Nodes {
 		if strings.EqualFold(node.Relation, "DIRECT") {
-			directRel[packageKey(node.VersionKey.Name, node.VersionKey.Version)] = true
+			directRel[ecosystemPackageKey(eco, node.VersionKey.Name, node.VersionKey.Version)] = true
 		}
 	}
 
@@ -386,8 +430,13 @@ func resolutionFromDepsResponseFor(eco string, payload *depsResponse, name, vers
 		for _, edge := range edges[current] {
 			builder.addEdge(edge)
 			targetName := edge.Target.Name()
+			if eco == registry.Maven {
+				// Maven's PURL spells the group as a namespace. Registry and
+				// advisory requests take the group:artifact coordinate instead.
+				targetName = strings.Replace(targetName, "/", ":", 1)
+			}
 			targetVersion := edge.Target.Version()
-			targetKey := packageKey(targetName, targetVersion)
+			targetKey := ecosystemPackageKey(eco, targetName, targetVersion)
 			builder.addPackage(targetName, targetVersion, directRel[targetKey])
 			if !visited[targetKey] {
 				visited[targetKey] = true
@@ -400,10 +449,10 @@ func resolutionFromDepsResponseFor(eco string, payload *depsResponse, name, vers
 }
 
 // findRootKey locates the node matching the requested root package.
-func findRootKey(nodes map[string]depsNode, name, version string) string {
-	want := purl.NormalizeName(name)
+func findRootKey(eco string, nodes map[string]depsNode, name, version string) string {
+	want := ecosystemName(eco, name)
 	for key, node := range nodes {
-		if purl.NormalizeName(node.VersionKey.Name) != want {
+		if ecosystemName(eco, node.VersionKey.Name) != want {
 			continue
 		}
 		if version == "" || node.VersionKey.Version == version {
@@ -413,7 +462,7 @@ func findRootKey(nodes map[string]depsNode, name, version string) string {
 	// Fall back to a name-only match so a slightly different version
 	// spelling still resolves.
 	for key, node := range nodes {
-		if purl.NormalizeName(node.VersionKey.Name) == want {
+		if ecosystemName(eco, node.VersionKey.Name) == want {
 			return key
 		}
 	}
@@ -421,16 +470,33 @@ func findRootKey(nodes map[string]depsNode, name, version string) string {
 }
 
 // versionKeyID builds the identity of a deps.dev version key.
-func versionKeyID(key depsVersionKey) string {
+func versionKeyID(eco string, key depsVersionKey) string {
 	if key.Name == "" {
 		return ""
 	}
-	return packageKey(key.Name, key.Version)
+	return ecosystemPackageKey(eco, key.Name, key.Version)
 }
 
 // packageKey builds the identity of a package name and version.
 func packageKey(name, version string) string {
 	return purl.NormalizeName(name) + "@" + version
+}
+
+func ecosystemName(eco, name string) string {
+	if eco == registry.Composer {
+		return strings.ToLower(name)
+	}
+	if eco == registry.NuGet {
+		return strings.ToLower(name)
+	}
+	if eco == registry.Go || eco == registry.Maven || eco == registry.Gem {
+		return name
+	}
+	return purl.NormalizeName(name)
+}
+
+func ecosystemPackageKey(eco, name, version string) string {
+	return ecosystemName(eco, name) + "@" + version
 }
 
 // ---------------------------------------------------------------------------
@@ -470,12 +536,12 @@ func (b *graphBuilder) addPackage(name, version string, direct bool) {
 // the field unset. Callers in the registry fallback pass "registry" so the
 // rendered graph can show how each node's version was established.
 func (b *graphBuilder) addPackageWith(name, version string, direct bool, resolution string) {
-	key := packageKey(name, version)
+	key := ecosystemPackageKey(b.eco, name, version)
 	if b.seen[key] {
 		return
 	}
 	b.seen[key] = true
-	normalized := purl.NormalizeName(name)
+	normalized := ecosystemName(b.eco, name)
 	if b.versions[normalized] == nil {
 		b.versions[normalized] = map[string]bool{}
 	}

@@ -36,6 +36,8 @@ type Options struct {
 	OfflineDBPath string
 	// Timeout bounds a single request.
 	Timeout time.Duration
+	// Transport optionally supplies the HTTP transport for the online source.
+	Transport http.RoundTripper
 	// UserAgent identifies the client to OSV.
 	UserAgent string
 }
@@ -66,7 +68,7 @@ func New(opts Options) *Client {
 	}
 	c := &Client{
 		opts: opts,
-		http: &http.Client{Timeout: opts.Timeout},
+		http: &http.Client{Timeout: opts.Timeout, Transport: opts.Transport},
 	}
 	c.offline = opts.OfflineDBPath != ""
 	return c
@@ -77,8 +79,9 @@ func (c *Client) Offline() bool { return c.offline }
 
 // OSV query and response shapes.
 type osvQuery struct {
-	Package osvPackage `json:"package"`
-	Version string     `json:"version"`
+	Package   osvPackage `json:"package"`
+	Version   string     `json:"version,omitempty"`
+	PageToken string     `json:"page_token,omitempty"`
 }
 
 type osvPackage struct {
@@ -87,7 +90,8 @@ type osvPackage struct {
 }
 
 type osvResponse struct {
-	Vulns []osvVuln `json:"vulns"`
+	Vulns         []osvVuln `json:"vulns"`
+	NextPageToken string    `json:"next_page_token"`
 }
 
 type osvVuln struct {
@@ -125,6 +129,7 @@ type osvRangeEvent struct {
 	Introduced   string `json:"introduced"`
 	Fixed        string `json:"fixed"`
 	LastAffected string `json:"last_affected"`
+	Limit        string `json:"limit"`
 }
 
 type osvReference struct {
@@ -158,21 +163,11 @@ func (c *Client) QueryByName(ctx context.Context, ecosystem, name string) ([]mod
 				"the offline advisory database %s does not exist: the client stays offline rather than querying the network",
 				c.opts.OfflineDBPath)
 		}
-		path := filepath.Join(c.opts.OfflineDBPath, ecosystem, strings.ReplaceAll(name, "/", "%2f")+".json")
-		data, err := os.ReadFile(path)
+		vulns, err := c.offlineRecords(ctx, ecosystem, name)
 		if err != nil {
-			if os.IsNotExist(err) {
-				return nil, nil
-			}
 			return nil, err
 		}
-		var out osvResponse
-		if err := json.Unmarshal(data, &out); err != nil {
-			return nil, fmt.Errorf("decode offline osv record: %w", err)
-		}
-		// Every advisory in the record applies to the package at some version,
-		// which is exactly what a name-only query can claim.
-		return convert(out.Vulns), nil
+		return convertForPackage(vulns, ecosystem, name, ""), nil
 	}
 	return c.queryOnline(ctx, ecosystem, name, "")
 }
@@ -208,45 +203,100 @@ func (c *Client) QueryFor(ctx context.Context, ecosystem, name, version string) 
 
 // queryOnline queries the OSV API.
 func (c *Client) queryOnline(ctx context.Context, ecosystem, name, version string) ([]model.Advisory, error) {
-	body, err := json.Marshal(osvQuery{
-		Package: osvPackage{Name: name, Ecosystem: ecosystem},
-		Version: version,
-	})
-	if err != nil {
-		return nil, err
+	query := osvQuery{Package: osvPackage{Name: name, Ecosystem: ecosystem}, Version: version}
+	var vulns []osvVuln
+	seen := map[string]bool{}
+	for page := 0; page < maxOSVPages; page++ {
+		var out osvResponse
+		if err := c.osvRequest(ctx, http.MethodPost, "/v1/query", query, &out); err != nil {
+			return nil, err
+		}
+		vulns = append(vulns, out.Vulns...)
+		if out.NextPageToken == "" {
+			return convertForPackage(vulns, ecosystem, name, version), nil
+		}
+		if seen[out.NextPageToken] {
+			return nil, fmt.Errorf("query osv: repeated pagination token")
+		}
+		seen[out.NextPageToken] = true
+		query.PageToken = out.NextPageToken
 	}
+	return nil, fmt.Errorf("query osv: exceeded %d pages", maxOSVPages)
+}
 
-	url := strings.TrimRight(c.opts.BaseURL, "/") + "/v1/query"
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
-	if err != nil {
-		return nil, err
+type osvHTTPError struct {
+	status int
+	detail string
+}
+
+func (e *osvHTTPError) Error() string {
+	return fmt.Sprintf("query osv: status %d: %s", e.status, e.detail)
+}
+
+func (c *Client) osvRequest(ctx context.Context, method, path string, input, output any) error {
+	var body io.Reader
+	if input != nil {
+		data, err := json.Marshal(input)
+		if err != nil {
+			return err
+		}
+		body = bytes.NewReader(data)
 	}
-	req.Header.Set("Content-Type", "application/json")
+	url := strings.TrimRight(c.opts.BaseURL, "/") + path
+	req, err := http.NewRequestWithContext(ctx, method, url, body)
+	if err != nil {
+		return err
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
 	req.Header.Set("User-Agent", c.opts.UserAgent)
 
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("query osv: %w", err)
+		return fmt.Errorf("query osv: %w", err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		snippet, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		return nil, fmt.Errorf("query osv: status %d: %s", resp.StatusCode, strings.TrimSpace(string(snippet)))
+		return &osvHTTPError{resp.StatusCode, strings.TrimSpace(string(snippet))}
 	}
-
-	var out osvResponse
-	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
-		return nil, fmt.Errorf("decode osv response: %w", err)
+	const maxResponseBytes = 32 << 20
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxResponseBytes)).Decode(output); err != nil {
+		return fmt.Errorf("decode osv response: %w", err)
 	}
-	return convert(out.Vulns), nil
+	return nil
 }
 
 // queryOffline queries a downloaded OSV database.
 //
-// The official offline database is a zip of per-package JSON files. This
-// implementation reads the directory form of that database: one JSON file
-// per package under <db>/PyPI/<package>.json.
+// The refresh command indexes official archives by ecosystem and package.
+// Legacy per-package JSON directories remain accepted.
 func (c *Client) queryOffline(ctx context.Context, ecosystem, name, version string) ([]model.Advisory, error) {
+	vulns, err := c.offlineRecords(ctx, ecosystem, name)
+	if err != nil {
+		return nil, err
+	}
+	vulns = packageRecords(vulns, ecosystem, name)
+	var matching []osvVuln
+	for _, vuln := range vulns {
+		if affectsVersion(vuln, ecosystem, version) {
+			matching = append(matching, vuln)
+		}
+	}
+	return convertForPackage(matching, ecosystem, name, version), nil
+}
+
+func (c *Client) offlineRecords(ctx context.Context, ecosystem, name string) ([]osvVuln, error) {
+	if ecosystem == "." || !filepath.IsLocal(ecosystem) || strings.ContainsAny(ecosystem, "/\\") {
+		return nil, fmt.Errorf("invalid OSV ecosystem %q", ecosystem)
+	}
+	if vulns, present, err := snapshotRecords(ctx, c.opts.OfflineDBPath, ecosystem, name); present {
+		return vulns, err
+	}
+	if strings.ContainsRune(name, '\\') {
+		return nil, fmt.Errorf("invalid OSV package name %q", name)
+	}
 	path := filepath.Join(c.opts.OfflineDBPath, ecosystem, strings.ReplaceAll(name, "/", "%2f")+".json")
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -259,61 +309,96 @@ func (c *Client) queryOffline(ctx context.Context, ecosystem, name, version stri
 	if err := json.Unmarshal(data, &out); err != nil {
 		return nil, fmt.Errorf("decode offline osv record: %w", err)
 	}
-	// The offline record lists every affected version; keep only the
-	// advisories whose ranges actually cover the requested version.
-	return filterByVersion(out.Vulns, version), nil
+	return out.Vulns, nil
 }
 
-// filterByVersion keeps only the vulnerabilities whose affected ranges
-// include the given version.
-func filterByVersion(vulns []osvVuln, version string) []model.Advisory {
-	var out []model.Advisory
-	for _, v := range vulns {
-		if !affectsVersion(v, version) {
-			continue
+// packageRecords limits source statements to the queried package. A legacy
+// per-package record can omit the affected package identity.
+func packageRecords(vulns []osvVuln, ecosystem, name string) []osvVuln {
+	var result []osvVuln
+	for _, vuln := range vulns {
+		var matching []osvAffected
+		for _, affected := range vuln.Affected {
+			pkg := affected.Package
+			if pkg.Name == "" || (pkg.Ecosystem == ecosystem && snapshotName(ecosystem, pkg.Name) == snapshotName(ecosystem, name)) {
+				matching = append(matching, affected)
+			}
 		}
-		out = append(out, convert([]osvVuln{v})[0])
+		if len(vuln.Affected) == 0 || len(matching) > 0 {
+			vuln.Affected = matching
+			result = append(result, vuln)
+		}
+	}
+	return result
+}
+
+func convertForPackage(vulns []osvVuln, ecosystem, name, version string) []model.Advisory {
+	vulns = packageRecords(vulns, ecosystem, name)
+	out := convert(vulns)
+	for i, vuln := range vulns {
+		ranges := osvAffectedRanges(vuln)
+		out[i].Records[0].Ranges = ranges
+		for _, candidate := range ranges {
+			if version != "" && osvRangeContains(candidate, ecosystem, version) {
+				out[i].Affected = preferredRange(out[i].Affected, &candidate)
+			}
+		}
 	}
 	return out
 }
 
+func osvAffectedRanges(vuln osvVuln) []model.AffectedRange {
+	var result []model.AffectedRange
+	for _, affected := range vuln.Affected {
+		for _, version := range affected.Versions {
+			result = append(result, model.AffectedRange{Source: "osv", Exact: version})
+		}
+		for _, interval := range affected.Ranges {
+			if interval.Type != "ECOSYSTEM" && interval.Type != "SEMVER" {
+				continue
+			}
+			current := model.AffectedRange{Source: "osv"}
+			for _, event := range interval.Events {
+				switch {
+				case event.Introduced != "":
+					current.Introduced = event.Introduced
+				case current.Introduced != "":
+					current.Fixed, current.Last, current.Limit = event.Fixed, event.LastAffected, event.Limit
+					if current.Fixed != "" || current.Last != "" || current.Limit != "" {
+						result = append(result, current)
+						current = model.AffectedRange{Source: "osv"}
+					}
+				}
+			}
+			if current.Introduced != "" {
+				result = append(result, current)
+			}
+		}
+	}
+	return result
+}
+
 // affectsVersion reports whether a vulnerability's affected ranges include
 // the version.
-func affectsVersion(v osvVuln, version string) bool {
+func affectsVersion(v osvVuln, ecosystem, version string) bool {
 	if len(v.Affected) == 0 {
 		return true
 	}
-	for _, aff := range v.Affected {
-		for _, ver := range aff.Versions {
-			if ver == version {
-				return true
-			}
-		}
-		for _, r := range aff.Ranges {
-			if r.Type != "ECOSYSTEM" && r.Type != "SEMVER" {
-				continue
-			}
-			introduced := ""
-			fixed := ""
-			for _, e := range r.Events {
-				if e.Introduced != "" {
-					introduced = e.Introduced
-				}
-				if e.Fixed != "" {
-					fixed = e.Fixed
-				}
-			}
-			if introduced == "" {
-				continue
-			}
-			if compareVersions(version, introduced) >= 0 {
-				if fixed == "" || compareVersions(version, fixed) < 0 {
-					return true
-				}
-			}
+	for _, affected := range osvAffectedRanges(v) {
+		if osvRangeContains(affected, ecosystem, version) {
+			return true
 		}
 	}
 	return false
+}
+
+func osvRangeContains(r model.AffectedRange, ecosystem, version string) bool {
+	if ecosystem == "Go" && r.Exact != "" {
+		// The Go proxy uses a leading v. OSV lists can omit it, even
+		// though both spellings refer to the same module release.
+		return strings.TrimPrefix(r.Exact, "v") == strings.TrimPrefix(version, "v")
+	}
+	return rangeContains(r, version)
 }
 
 // compareVersions compares two PEP 440-ish version strings.
@@ -344,7 +429,7 @@ func compareVersions(a, b string) int {
 }
 
 func versionParts(v string) []int {
-	v = strings.TrimSpace(v)
+	v = strings.TrimPrefix(strings.TrimSpace(v), "v")
 	// Drop any epoch and local version segment.
 	if i := strings.Index(v, "+"); i >= 0 {
 		v = v[:i]
@@ -409,6 +494,14 @@ func convert(vulns []osvVuln) []model.Advisory {
 		if ids, ok := v.DatabaseSpecific["cwe_ids"]; ok {
 			a.CWE = toStringSlice(ids)
 		}
+		record := model.AdvisoryRecord{Source: "osv", ID: v.ID, Published: v.Published, Modified: v.Modified}
+		if severity, ok := v.DatabaseSpecific["severity"].(string); ok {
+			record.Severity = append(record.Severity, severity)
+		}
+		for _, severity := range v.Severity {
+			record.Severity = append(record.Severity, strings.TrimSpace(severity.Type+" "+severity.Score))
+		}
+		a.Records = []model.AdvisoryRecord{record}
 		a.FixedIn = fixedVersions(v)
 		if syms := extractSymbols(v); len(syms) > 0 {
 			a.Symbols = syms

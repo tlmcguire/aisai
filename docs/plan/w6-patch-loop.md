@@ -3,14 +3,14 @@
 **Goal:** close the loop — a proposed fix becomes a validated diff, can be applied to the audit
 workspace, and the re-scan proves the finding is resolved.
 
-**Status:** 🔄 in progress — the loop works end to end; 7 boxes open (see Notes).
+**Status:** ✅ Complete.
 **Depends on:** W3, W4
 **Blocks:** —
 
 ## Tasks
 
 ### Patch generation
-- [ ] `internal/patch/generate.go` — request a fix for a finding
+- [x] Shared patch generation in `internal/scan/fix.go` for the desktop and MCP
 - [x] The LLM returns `patch_unified` (a unified diff), not just prose
 - [x] The prompt asks for a **minimal** change that preserves behavior
 - [x] Ask the model for the unified diff explicitly and only as the patch field
@@ -20,26 +20,26 @@ workspace, and the re-scan proves the finding is resolved.
 - [x] Parse as a unified diff (`unidiff`-equivalent in Go)
 - [x] Verify it applies cleanly to the current file content (`git apply --check` against a temp
       copy, or a native applier)
-- [ ] Verify the resulting file still parses as Python
+- [x] Require patched Python to parse before previewing or writing it
 - [x] Invalid diffs are rejected and flagged; the prose remediation is shown instead
-- [ ] The model is given one chance to repair an invalid diff
+- [x] Retry an invalid generated diff once (`TestProposeFixRetriesInvalidSyntaxOnce`)
 
 ### Apply
 - [x] `internal/patch/apply.go` — write the patched content into the audit workspace
 - [x] **Never** write to the user's real project files — only the workspace copy
 - [x] The original file is backed up in the workspace so the change can be reverted
-- [ ] Rejected patches are recorded with the reason
+- [x] Rejected patches are recorded with the reason
 
 ### Re-scan and compare
-- [ ] Re-run detection on the changed file (SAST + LLM)
+- [x] Re-run detection on the changed file (SAST + LLM)
 - [x] Diff the finding sets before/after
 - [x] Report: findings resolved / introduced / unchanged
-- [ ] Show the before/after finding list and the file diff side by side
+- [x] Show the before/after finding list and the file diff side by side
 - [x] **F§6** — this is the differentiating loop: download → mutate → rescan
 
 ### Export
 - [x] Export the applied change as a `.patch` file
-- [ ] Export a GitHub-ready PR description (summary, finding list, rationale)
+- [x] Export a GitHub-ready PR description (summary, finding list, rationale)
 - [x] Export the whole audit as a patch series
 
 ### API
@@ -57,6 +57,8 @@ workspace, and the re-scan proves the finding is resolved.
 - [x] The change can be exported as a `.patch` file and applied with `git apply`
 
 ## Notes
+
+- Applied patches run static verification and can also run the configured model when requested. Incomplete model scans leave prior findings open. The Diff tab shows findings before and after, and saves a Markdown PR description. The workspace keeps the reason for rejected proposals and attempts. Covered by `TestVerifyPatchOnlyResolvesModelFindingsAfterCompleteScan` and `TestFailedApplyLeavesNoBackup`.
 
 - This turns the legacy README's manual "Package Testing Workflow" — edit the source inside the
   container, re-run with `--skip-download` — into a first-class product flow with evidence.

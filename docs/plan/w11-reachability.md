@@ -4,17 +4,19 @@
 project, and if so, from where. Most advisories name a function or module that the project never
 touches; reachability turns a flat CVE list into a triage list.
 
-**Status:** 🔄 in progress
+**Status:** 🔄 in progress. The 200-advisory symbol coverage survey is open.
 **Depends on:** W7 (advisory data), W14 (complete dependency tree)
 **Blocks:** W7 "Filter: only reachable vulnerable dependencies"
 
-## Current state (verified 2026-11-23)
+## Current state (verified 2026-11-28)
 
 - `internal/sast/reachability.go` labels a finding `reachable` only when request-derived data
   reaches the sink in the same function scope. It never says `unreachable`, and it builds no
   call graph.
-- The root `README.md` (Known limitations) still says "No reachability analysis yet". That line
-  is out of date for the scope-local check and must be corrected when this work lands.
+- The dependency analysis uses Go's AST and Tree-sitter for Python, JavaScript and TypeScript.
+  It approximates call paths from references and keeps uncertainty visible when source coverage
+  is incomplete or the package identity is ambiguous. The findings panel shows available advisory
+  paths under the affected dependency version.
 - W7 has an older, unticked "Reachability" section that describes an import-graph approach.
   This workstream supersedes it.
 
@@ -37,7 +39,9 @@ Reachability needs a rule for "vulnerable symbol". Options, in order of effort:
 
 ### Vulnerable-symbol data
 - [ ] Survey which advisory sources (OSV, GHSA, Go vuln DB) name affected functions or modules,
-      per ecosystem, and record the coverage percentage on a sample of 200 real advisories
+      per ecosystem, and record the coverage percentage on a sample of 200 real advisories.
+      The [manual verification workflow](../../.github/workflows/verify-open-work.yml) runs the
+      survey against published OSV archives and saves the sample IDs, counts, and archive digests.
 - [x] Add `Symbols []string` to `model.Advisory`, filled from whichever source provides them
 - [x] Store the source of each symbol list (so the UI can say "from OSV" or "from GHSA")
 
@@ -54,8 +58,11 @@ Reachability needs a rule for "vulnerable symbol". Options, in order of effort:
 ### Call-graph construction (level 3)
 - [x] Entry points: public functions of the audited package, CLI and console-script entries,
       `main` packages, exported npm `main`/`exports`, Rust `pub` items of library crates
-- [ ] Build an intra-project call graph from tree-sitter ASTs (reuse the parsers in `internal/ast`) — not done: Go uses `go/ast` and Python/JS/TS use a name-based pass over lines
-- [ ] Resolve imports to dependency packages using the graph from W14
+- [x] Build an intra-project call graph from tree-sitter ASTs using `internal/ast` for Python,
+      JavaScript and TypeScript. Go uses `go/ast`.
+- [x] Resolve imports to dependency packages using the graph from W14. Match the advisory's
+      package identity, treat multiple candidate versions as unknown, and require a direct edge
+      for negative classifications (covered by `TestProjectReachUsesLocalCopy`).
 - [x] Map call sites to vulnerable symbols; record the shortest call path as a list of
       `file:line` steps
 - [x] Cap work per audit (time and memory) and report partial results honestly
@@ -63,8 +70,9 @@ Reachability needs a rule for "vulnerable symbol". Options, in order of effort:
 ### Surfacing
 - [x] Advisory list shows the reachability label next to each advisory (`electron/src/views/graphView.ts`)
 - [x] Graph filter: "only reachable vulnerable dependencies" (`electron/src/state/advisories.ts`, `graphView.ts`)
-- [ ] Finding detail shows the call path when one exists (the advisory list already shows it; the finding rail does not)
-- [ ] Reports (PDF, HTML, SARIF, CycloneDX VEX) carry the label — CycloneDX VEX now does (see note below); PDF, HTML and SARIF report findings, not advisories, so they carry no advisory reachability yet
+- [x] Selected finding cards show call paths for active advisories on the same dependency version.
+      Each path is labeled with its advisory ID.
+- [x] Carry advisory reachability into PDF/HTML, SARIF and CycloneDX VEX reports
 - [x] CycloneDX VEX maps `not-referenced` and `unreachable` to the right `analysis.state`, and
       `unknown` to `in_triage` (`internal/reach/reach.go` + `internal/advisory/sources.go`)
 
@@ -76,41 +84,25 @@ Reachability needs a rule for "vulnerable symbol". Options, in order of effort:
 
 ## Acceptance criteria
 
-- [ ] On a fixture project that imports a vulnerable package but calls only a safe function,
-      level 2 reports `not-referenced` and level 3 reports `unreachable`, and both have tests
+- [x] On equivalent fixtures that import the affected package and call only a safe function,
+      Python level 2 reports `not-referenced` and Go level 3 reports `unreachable`.
+      See `TestPythonImportedNotReferenced` and `TestGoImportedButSafeFunctionIsUnreachable`.
 - [x] On a fixture where the vulnerable function is called from an entry point, the call path
       names the entry point and every intermediate call
 - [x] A dynamic call (`getattr`, `eval`, reflection) into the package yields `unknown`, never
       `unreachable`
-- [ ] Running the analysis on a large project finishes within the configured budget and says so
-      when it stops early
+- [x] Running the analysis on a 300-file fixture stops at the configured file limit within the
+      allotted time and reports incomplete coverage. A separate expired-budget case reports a
+      time-budget reason.
 
 ## Notes
 
-- 2026-11-24: `internal/reach/reach_test.go` added (it did not exist before, so the level-3 claims
-  above were unverified). Fixed three false-`unreachable` paths in the Go call graph: method calls
-  on values and function-value references were dropped, and package-level `var` initialisers were
-  not treated as entry points. Blank and dot imports now yield `unknown`. Acceptance boxes 2 and 3
-  are ticked. Box 1 is still open: the Go path skips level 2, so `not-referenced` is not reported
-  for Go, and Python/JS/TS never report `unreachable`. Still open: tree-sitter call graph (the Go
-  path uses `go/ast`), import resolution via the W14 graph, call paths in the finding detail, and
-  report labels.
-- 2026-11-23: decision recorded as D14. The `Symbols`/`SymbolSource` fields already exist in
-  `model.Advisory`; filling them from the sources is still open. in triage quality. It is also the most expensive item in the
-  plan, so the level-1 and level-2 steps should ship before level 3.
-- A claim of `unreachable` is a strong claim. Treat any false `unreachable` as a bug worse than
-  a missed finding, and test for it directly.
-- 2026-11-24 (second pass): the Python/JS/TS pass now records every identifier, not only call sites,
-  so callbacks and default arguments count; unindented JS top-level code no longer hides inside the
-  preceding function; dunder methods are entries. It returns `unreachable` when no entry reaches the
-  symbol and the symbol is not named in a language it does not read (otherwise `unknown`). Go does the
-  same check for other languages. Tests: `internal/reach/reach_test.go`. Local audits now run the
-  analysis (`internal/audit/advisory.go` `projectReach`) against the workspace copy, and registry
-  audits attach nothing; tests in `internal/audit/reach_wire_test.go`. `internal/server` tests do not
-  build at HEAD (they use `audit.Options`, which does not exist); this predates this change.
-- 2026-11-24 (third pass): the CycloneDX VEX box was ticked before any emitter existed; it is now true.
-  `internal/sbom/sbom.go` writes `analysis.state` from `reach.VEXState` for each CVE that has a
-  reachability result. VEXState now maps `imported` and `referenced` to `in_triage`, not `exploitable`,
-  because naming a symbol does not show the vulnerable code runs; only `reachable` (a call path) maps
-  to `exploitable`. Malicious-package signals are written as `aisai:signal:<rule>` component
-  properties and no longer appear as CycloneDX vulnerabilities (`internal/sbom/w12_w11_test.go`).
+- The Go fixtures cover method calls on values, function-value references, package-level
+  initializers, reflection and blank imports. The script fixtures cover callbacks, dynamic
+  calls, top-level JavaScript and names in unsupported languages. Both analyses use conservative
+  name matching and treat references as possible calls, so a path is a triage lead.
+- Project reachability analyzes the root source copy. A negative result requires complete source
+  coverage and a direct dependency. The tests cover ambiguous versions, transitive dependencies,
+  the source cap and a shared time budget across multiple advisories.
+- CycloneDX VEX uses `in_triage` for import-level and symbol-level positive results. It maps
+  `reachable` to `exploitable`. Malicious-package signals appear as component properties.

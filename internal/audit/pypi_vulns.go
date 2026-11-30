@@ -19,10 +19,13 @@ func (m *Manager) pypiAdvisories(ctx context.Context, p model.Package) []model.A
 		if v.ID == "" {
 			continue
 		}
+		affected := model.AffectedRange{Source: "pypi", Exact: p.Version}
 		out = append(out, model.Advisory{
 			ID:        v.ID,
 			Source:    "pypi",
 			Sources:   []string{"pypi"},
+			Records:   []model.AdvisoryRecord{{Source: "pypi", ID: v.ID, Version: p.Version, Ranges: []model.AffectedRange{affected}}},
+			Affected:  &affected,
 			Aliases:   append([]string(nil), v.Aliases...),
 			Summary:   v.Summary,
 			URL:       v.Link,

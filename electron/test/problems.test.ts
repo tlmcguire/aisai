@@ -8,10 +8,17 @@
 
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { EditorView } from '@codemirror/view';
 
+import type { ApiClient } from '../src/api/client';
+import type { Audit, Event as ApiEvent } from '../src/api/types';
+import { AppController } from '../src/app';
 import { findFileLinks, parseDiagnosticsOutput } from '../src/lib/problemMatcher';
 import { useAuditStore } from '../src/state/audit';
-import { selectProblemCounts, useProblemsStore } from '../src/state/problems';
+import { usePrefsStore } from '../src/state/prefs';
+import { selectProblemCounts, useProblemsStore, type CheckCommand, type CheckRunReport } from '../src/state/problems';
+import { useWorkspaceStore } from '../src/state/workspace';
+import { createCodeView } from '../src/views/codeView';
 import { createProblemsPanel } from '../src/views/problemsPanel';
 
 describe('problemMatcher', () => {
@@ -82,6 +89,7 @@ describe('problemMatcher', () => {
 describe('ProblemsPanel', () => {
   beforeEach(() => {
     useProblemsStore.getState().reset();
+    useProblemsStore.getState().setFilterSeverity('all');
     useAuditStore.setState({ current: null });
   });
 
@@ -150,5 +158,123 @@ describe('ProblemsPanel', () => {
     expect(notice?.hidden).toBe(false);
     expect(notice?.textContent).toContain('flask');
     panel.dispose();
+  });
+
+  it('shows a failed check at the source line and clears it after a saved fix passes', async () => {
+    // CodeMirror measures text during reveal; jsdom has no range geometry.
+    const rangeRects = Range.prototype.getClientRects;
+    const rangeBounds = Range.prototype.getBoundingClientRect;
+    Range.prototype.getClientRects ??= () => [] as unknown as DOMRectList;
+    Range.prototype.getBoundingClientRect ??= () => new DOMRect();
+    const autoCheckLocalDeps = usePrefsStore.getState().autoCheckLocalDeps;
+    usePrefsStore.setState({ autoCheckLocalDeps: false });
+    const path = 'pkgs/project/main.go';
+    let content = 'package main\nfunc main() { _ = missingVariable }\n';
+    const fixed = 'package main\nfunc main() {}\n';
+    const audit: Audit = {
+      id: 'local', package: 'project', source: 'local', status: 'ready', progress: 1,
+      createdAt: '', updatedAt: '', root: '/project', fileCount: 1, chunkCount: 0,
+      findingCount: 0, sandboxBytes: 0, sourcesDeleted: false,
+    };
+    const command: CheckCommand = { id: 'go-test', label: 'go test', kind: 'test', command: 'go' };
+    const report = (): CheckRunReport => {
+      const passed = content === fixed;
+      return {
+        id: passed ? 'fixed' : 'broken', auditId: audit.id, timestamp: '', passed,
+        steps: [{
+          command, status: passed ? 'pass' : 'fail', exitCode: passed ? 0 : 1, durationMs: 1,
+          stderr: passed ? undefined : 'undefined: missingVariable',
+        }],
+        diagnostics: passed ? [] : [{
+          id: 'missing', file: path, line: 2, col: 19, severity: 'error', source: 'go',
+          message: 'undefined: missingVariable',
+        }],
+        errorCount: passed ? 0 : 1, warningCount: 0, infoCount: 0,
+      };
+    };
+    let emit: ((event: ApiEvent) => void) | undefined;
+    let releaseFailedCheck: (() => void) | undefined;
+    const failedCheck = new Promise<void>((resolve) => { releaseFailedCheck = resolve; });
+    const client = {
+      onEvent: (handler: typeof emit) => { emit = handler; return () => { emit = undefined; }; },
+      request: async (method: string, url: string, body?: { path: string; content: string }): Promise<unknown> => {
+        if (url === '/api/audits') return { audits: [audit] };
+        switch (url.replace('/api/audits/local', '')) {
+          case '': return { audit };
+          case '/graph': return { graph: { nodes: [], edges: [] } };
+          case '/files': return { tree: { name: 'project', path, type: 'file' } };
+          case '/findings': return { findings: [], total: 0 };
+          case '/advisories': return { advisories: [] };
+          case '/checks': return { commands: [command] };
+          case '/checks/run':
+            if (content !== fixed) await failedCheck;
+            return { report: report() };
+          case `/file?path=${encodeURIComponent(path)}`:
+            return { file: { path, lines: content.split('\n'), language: 'go' } };
+          case `/ast?path=${encodeURIComponent(path)}`: return { ast: { path, nodes: [], edges: [] } };
+          case '/file':
+            if (method !== 'PUT' || body?.path !== path) throw new Error('Unexpected save target');
+            content = body.content;
+            return {};
+          default: throw new Error(`Unexpected request: ${method} ${url}`);
+        }
+      },
+    } as unknown as ApiClient;
+    const controller = new AppController(client);
+    const code = document.createElement('div');
+    const codeView = createCodeView(controller, code);
+    const problems = createProblemsPanel({
+      openFile: (file, line) => controller.openFile(file, line),
+      runPreProdCheck: () => controller.runPreProdCheck(),
+      canRunChecks: () => controller.canRunChecks(),
+    });
+    document.body.append(code, problems.element);
+    try {
+      await controller.bootstrap();
+      const run = problems.element.querySelector<HTMLButtonElement>('.problems-run-btn')!;
+      expect(run.disabled).toBe(false);
+      run.click();
+      expect(run.disabled).toBe(true);
+      const step = report().steps[0];
+      emit?.({ type: 'check.progress', auditId: 'other', data: step });
+      expect(problems.element.querySelector('.problems-step-badge')).toBeNull();
+      emit?.({ type: 'check.progress', auditId: audit.id, data: step });
+      expect(problems.element.querySelector('.problems-step-badge.is-fail')).not.toBeNull();
+      expect(problems.element.querySelector('.problems-check-output')?.textContent).toContain('undefined: missingVariable');
+      expect(useProblemsStore.getState().report).toBeNull();
+      releaseFailedCheck?.();
+      const findProblem = () => problems.element.querySelector<HTMLButtonElement>('.problems-item');
+      await vi.waitFor(() => {
+        expect(useProblemsStore.getState().checkError).toBeNull();
+        expect(findProblem()?.textContent ?? '').toContain('undefined: missingVariable');
+      });
+      findProblem()?.click();
+      await vi.waitFor(() => {
+        expect(useWorkspaceStore.getState()).toMatchObject({ file: { path }, jumpLine: 2 });
+        expect(code.querySelector('.cm-diag-error')?.closest('.cm-line')?.textContent ?? '').toContain('missingVariable');
+      });
+
+      const editor = EditorView.findFromDOM(code.querySelector<HTMLElement>('.cm-editor')!)!;
+      editor.dispatch({ changes: { from: 0, to: editor.state.doc.length, insert: fixed } });
+      const save = () => Array.from(code.querySelectorAll('button')).find((button) => button.textContent === 'Save');
+      expect(save()).toBeDefined();
+      save()?.click();
+      await vi.waitFor(() => expect(save()).toBeUndefined());
+      run.click();
+      await vi.waitFor(() => expect(problems.element.querySelector('.problems-step-badge.is-pass')).not.toBeNull());
+      expect(findProblem()).toBeNull();
+      expect(code.querySelector('.cm-diag-error')).toBeNull();
+      expect(problems.element.querySelector('.problems-check-output')?.textContent).toBe('');
+    } finally {
+      releaseFailedCheck?.();
+      problems.dispose();
+      codeView.dispose();
+      problems.element.remove();
+      code.remove();
+      controller.dispose();
+      usePrefsStore.setState({ autoCheckLocalDeps });
+      Range.prototype.getClientRects = rangeRects;
+      Range.prototype.getBoundingClientRect = rangeBounds;
+    }
   });
 });

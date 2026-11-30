@@ -3,17 +3,19 @@
 **Goal:** accept packages and projects from registries beyond PyPI, npm and crates.io, with the
 same pipeline: index, safe acquisition, dependency tree, advisories and static rules.
 
-**Status:** 🟡 in progress. Go modules are built and tested except for the live-network checks;
-Maven, RubyGems, Packagist, NuGet and Hex/Pub are not started. See "Go modules" below.
+**Status:** 🔄 In progress. Go and Maven Central audit tests use replayed registry responses.
+RubyGems, Packagist and NuGet support local lockfiles and registry acquisition. Public endpoint
+audit runs and effective Maven POM resolution remain open.
 **Depends on:** W1, W14, W15
 **Blocks:** —
 
-## Current state (verified 2026-11-23)
+## Current state (verified 2026-11-28)
 
-- Three package sources: PyPI, npm and crates.io (root README, "Package managers").
-- Lockfile reading covers Cargo, npm, Poetry, Pipfile and Go's `go.mod` (the last only for the
-  tree, see W14).
-- No Maven, Gradle, RubyGems, Packagist, NuGet, Hex, Pub or Go-modules-as-a-source.
+- Registry acquisition supports PyPI, npm, crates.io, Go modules, Maven Central source JARs,
+  RubyGems, Packagist and NuGet.
+- Local inventories include Maven POM, Gradle lock, Bundler, Composer and NuGet parsers.
+  See `TestBuildProjectGraphReadsBundlerGradleAndMaven` and
+  `TestComposerAndNuGetLocksEnumerateNestedDependencies`.
 
 ## Priority order
 
@@ -24,10 +26,11 @@ Starting list, to confirm with the user:
        Highest fit, because the app is written in Go and W11 call-graph work starts there.
        Built (registry client, audit wiring, OSV and PURL mapping, tests). Left open until the
        live run below is done.
-2. [ ] Maven: Maven Central, `pom.xml` and the Gradle lockfile format
-3. [ ] RubyGems: `Gemfile.lock`
-4. [ ] Packagist (PHP): `composer.lock`
-5. [ ] NuGet: `packages.lock.json`
+2. [ ] Maven: Maven Central source acquisition, Gradle lockfiles, local parent POMs and BOMs
+       are implemented. Live registry verification, remote POMs and profile activation remain open.
+3. [x] RubyGems: `Gemfile.lock` and checksummed `.gem` acquisition.
+4. [x] Packagist (PHP): `composer.lock` and verified release acquisition.
+5. [x] NuGet: `packages.lock.json` and checksummed `.nupkg` acquisition.
 6. [ ] Hex (Elixir) and Pub (Dart) — only if there is demand
 
 ## Tasks (repeat for each ecosystem)
@@ -35,8 +38,9 @@ Starting list, to confirm with the user:
 ### Source and index
 - [x] Registry client with the same safety rules as the existing sources: HTTPS only, size and
       time limits, no code execution during acquisition
-      (`TestGoRefusesPlainHTTP`, `TestGoRedirectToPlainHTTPIsRefused`; the archive size limit is
-      the shared `maxArchiveBytes`; nothing runs the `go` command during an audit)
+      (`TestGoRefusesPlainHTTP`, `TestGoRedirectToPlainHTTPIsRefused`,
+      `TestMavenRejectsUnsafeCoordinatesBeforeNetwork`; the archive size limit is the shared
+      `maxArchiveBytes`)
 - [x] Verify the artifact against the registry's published checksum or integrity value before
       extraction (`TestGoDownloadVerifiesTheChecksum`, `TestGoDownloadRefusesATamperedArchive`,
       `TestGoModuleHashMatchesTheGoTool`; see D19)
@@ -57,9 +61,8 @@ Starting list, to confirm with the user:
       calls the same path through `historicalTree`; that call is not separately tested for Go.
 
 ### Advisories
-- [ ] Map the ecosystem to its OSV name and check that OSV covers it; if not, use the ecosystem's
-      own feed (Go vuln DB, GHSA). The mapping to `Go` is tested (`TestGoAdvisoriesUseTheOSVGoEcosystem`).
-      Whether OSV's Go records cover the modules needs a live query, so this stays open.
+- [x] Go maps to OSV Go. `TestGoAuditWithPublishedModuleFixture` checks that a version listed
+      without a `v` prefix in offline OSV resolves to the corresponding Go archive version.
 - [x] PURL type for the ecosystem (`pkg:golang/`, `pkg:maven/`, `pkg:gem/`, `pkg:composer/`,
       `pkg:nuget/`) with tests that the join key round-trips (`TestGoPURLRoundTrips`,
       `TestGoPURLSurvivesCycloneDXExport`; Go keeps the case of the module path)
@@ -68,24 +71,36 @@ Starting list, to confirm with the user:
 - [x] Decide which rule families apply (taint for dynamic languages first, pattern rules for the
       rest), and record that choice per ecosystem in `docs/plan/decisions.md` (D18; confirmed by
       `TestGoModuleRulesFire`)
-- [ ] Install-time hooks for the ecosystem, where it has them (W12): `gem` extensions, Maven
-      plugins, NuGet `install.ps1`. Go has no install-time hooks, so there is nothing to model;
-      this box is left open only so the ecosystem's other hooks are not forgotten.
+- [x] Statically identify RubyGems extension declarations, explicit Maven install-lifecycle
+      bindings, legacy NuGet `tools/install.ps1` files and Composer plugin declarations in
+      acquired package sources. `TestRegistryInstallHooksIdentifyDeclarations` checks the
+      evidence and false-positive notes. Evaluation of Maven parent POMs and profiles remains open.
 
 ### Packaging for the app
-- [ ] Index search and "why is this here" parsing for the ecosystem's requirement syntax. Not
-      started for Go: the module proxy has no search endpoint.
-- [ ] Fixtures for a real package from each ecosystem, kept small, with licence noted. Go has a
-      small synthetic fixture (`internal/audit/testdata/golang/`, MIT, noted in its README). A real
-      public module still needs fetching, which needs network.
+- [x] Index search and "why is this here" parsing for the ecosystem's requirement syntax.
+      **Search registry** queries Go Packages, Maven Central, RubyGems, Packagist or NuGet when
+      pressed. Go search results are deduplicated by module. The graph accepts common requirement
+      forms and namespaced PURLs. Replay tests cover all five providers, the offline gate, and
+      selecting a result with the keyboard. Live endpoint verification is tracked below.
+      [Go Packages](https://pkg.go.dev/v1/api) · [Maven Central](https://central.sonatype.org/search/rest-api-guide/) · [RubyGems](https://guides.rubygems.org/rubygems-org-api/) · [Packagist](https://packagist.org/apidoc) · [NuGet](https://learn.microsoft.com/en-us/nuget/api/search-query-service-resource)
+- [ ] Fixtures for a real package from each ecosystem, kept small, with licence noted.
+      Go has the published MIT-licensed `github.com/mitchellh/go-homedir@v1.1.0` ZIP and a
+      synthetic module for graph edges and checksum rejection. RubyGems has the published
+      `power_assert@1.1.3` archive with BSD-2-Clause and Ruby licenses. Real Maven, Packagist
+      and NuGet fixtures remain open.
 
 ## Acceptance criteria (per ecosystem)
 
-- [ ] A real package pulls, scans and shows its tree, with its advisories, end to end. The fake
-      index test covers the path; the real-network run is open.
+- [ ] A real package pulls, scans and shows its tree, with its advisories, end to end against
+      the public endpoints. `TestGoAuditWithPublishedModuleFixture` acquires the authentic ZIP,
+      verifies it against the published h1 checksum and joins an offline test advisory to the
+      package in the graph. The test replays the proxy, checksum and dependency HTTP endpoints.
+      `TestRubyGemsAuditWithPublishedReleaseFixture` verifies the published archive digest,
+      scans the extracted files and joins an offline advisory using replayed registry responses.
 - [x] A tampered artifact (wrong checksum) is refused with a clear error
       (`TestGoAuditRefusesATamperedArchive`: the audit fails with "failed its checksum check",
-      and nothing is extracted)
+      and nothing is extracted. `TestMavenRequiresAValidPublishedSourceChecksum` covers
+      tampering, malformed or missing sidecars and legacy SHA-1 verification.)
 - [x] Its PURL round-trips through the SBOM export (`TestGoPURLSurvivesCycloneDXExport`)
 
 ## Go modules: what was built
@@ -103,12 +118,51 @@ Starting list, to confirm with the user:
 - `go.mod` and `go.sum` are kept when an archive is extracted, so they are scanned as manifests.
 - Server: the Go index is registered in `cmd/aisai-server/main.go`.
 - Historical resolution: `internal/registry/golang_history.go` (W13, merged from `improvements`).
-- Not done: the signed tree note from sum.golang.org is not verified (D19); `deps` still dedupes Go packages by a PyPI-style normalized name
-  (`purl.NormalizeName`), so two module paths that differ only in case or in `_`/`.` would be
-  treated as one package in the graph's conflict count. Dedupe for Go should use the raw path.
+- The signed tree note from sum.golang.org remains unverified (D19). The dependency resolver
+  now preserves the exact Go module path for node and conflict identities.
+
+## Maven Central
+
+- The desktop accepts `group:artifact` coordinates, package-page links and Maven PURLs. Version
+  lookup reads bounded Maven Central artifact metadata. The desktop and MCP use the same
+  built-in registry set, so MCP can audit the package links the desktop accepts.
+- Published `-sources.jar` artifacts use the shared safe ZIP extractor. The downloader checks the
+  SHA-256 sidecar first and uses a published SHA-1 sidecar when Central omits SHA-256. Missing
+  source JARs are reported in acquisition progress, while resolved graph nodes remain visible.
+- deps.dev resolves published Maven dependency graphs. Its coordinates are preserved for the
+  registry and OSV; PURLs retain the Maven group as the namespace.
+- `TestMavenAuditAcquiresSourceAndJoinsAdvisories` covers version lookup, a three-package graph,
+  checksummed Java extraction and scanning, and OSV attribution against replayed responses.
+  A live Maven Central run and a redistributable public Maven source fixture remain open.
 
 ## Notes
 
 - Each ecosystem is a separate, sizeable job. Ship them one at a time, Go first.
 - The scope warning in the root plan (scope creep) applies here: do not add an ecosystem until
   W11 and W12 have landed for the existing three.
+
+- 2026-11-26: The desktop package picker accepts Go module paths, pkg.go.dev links and
+  `pkg:golang/` PURLs. Local and cloned Go projects use the same `golang` ecosystem
+  identifier for graph nodes and `go mod graph` edges.
+
+- Composer and NuGet lockfiles are recognized in project folders, including nested components.
+  The Packagist client accepts a checksummed distribution or archives a commit named by release
+  metadata. NuGet verifies each package against its catalog digest. Replay tests passed for
+  checksum acceptance and rejection for both clients on 2026-11-29.
+- The desktop accepts Packagist `vendor/name` coordinates, package links and Composer PURLs.
+  The desktop and MCP use the same backend link parser.
+- Bundler inventories registry, Git and local-path gems and links dependencies when the lockfile
+  identifies a unique release. Equivalent platform builds share a release identity. Modern and
+  legacy Gradle locks give exact Maven coordinates by configuration. The lockfiles provide a
+  flat inventory, so their root edges are marked inferred. Maven POMs inherit dependency
+  declarations, properties and managed versions from matching parent POMs in the inspected
+  checkout. `TestLocalMavenGraphUsesParentPropertiesAndManagement` and
+  `TestLocalMavenParentMustMatchAndStayInCheckout` cover the offline graph, coordinate checks
+  and checkout boundary. An imported BOM is resolved by exact coordinates inside the checkout.
+  Explicit dependency management takes precedence. When multiple BOMs supply a version, the
+  first import wins. `TestLocalMavenGraphImportsBOMsInOrder` covers these rules, nested imports
+  and a cycle. Remote POMs and profile activation remain open.
+  [Maven dependency management](https://maven.apache.org/guides/introduction/introduction-to-dependency-mechanism.html)
+  RubyGems and Maven
+  use their own OSV ecosystems and support offline snapshots. The RubyGems client accepted valid
+  archives and rejected invalid checksums in replay tests on 2026-11-29.

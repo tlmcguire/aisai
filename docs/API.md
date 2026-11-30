@@ -65,6 +65,13 @@ included.
 
 Returns the effective configuration (`model.Config`). Never includes API keys.
 
+### `GET /api/config/mcp/activity`
+
+Returns up to 100 completed inbound MCP tool calls in the current workspace, newest first,
+with `at`, `tool`, `ok` and `resultBytes` fields in `entries`. The native desktop transport
+and owner-only Unix sockets can read this endpoint. Unauthenticated TCP and browser requests
+receive `403`.
+
 ### `GET /api/providers`
 
 ```json
@@ -211,6 +218,10 @@ Newest first.
 {"graph": {"nodes": [ /* model.GraphNode[] */ ], "edges": [ /* model.GraphEdge[] */ ]}}
 ```
 
+The audited root can include `summary`, `license`, `homepage`, and a `scorecard` containing
+`date` and `overallScore` when deps.dev provides them. Scorecard data is project metadata
+and does not affect advisory severity.
+
 ### `GET /api/audits/{id}/files`
 
 ```json
@@ -224,6 +235,11 @@ Newest first.
 ```
 
 `404` if the path does not exist. `400` if the path escapes the audit workspace.
+
+The file response and successful `PUT /api/audits/{id}/file` responses include
+`pythonSyntaxMinimum` when recognized Python syntax requires a specific version.
+This optional lower bound applies to the saved source and is independent of the
+project's configured interpreter or dependency metadata.
 
 ### `GET /api/audits/{id}/ast?path=<path>`
 
@@ -317,7 +333,7 @@ prose remediation is used instead.
 
 ### `POST /api/audits/{id}/apply-patch`
 
-Body: `{"path": "pkg/mod.py", "unified": "<diff>"}`
+Body: `{"path": "pkg/mod.py", "unified": "<diff>", "verifyModel": false}`
 
 ```json
 {"applied": true, "rescan": {"resolved": ["f-1"], "introduced": [], "unchanged": 7}}
@@ -331,6 +347,10 @@ reported as a `model.Rescan`:
 | `resolved` | ids of findings that were present before the patch and are gone after it |
 | `introduced` | ids of findings the patch introduced |
 | `unchanged` | number of findings present both before and after |
+| `llmError` | why optional model verification could not complete |
+
+Static analysis runs after every successful apply. Set `verifyModel` to re-scan the file with the
+active detection model as well. An incomplete model run leaves previous model findings open.
 
 Findings are matched by rule and CWE rather than by id, because a finding's
 id includes its line number and a patch moves lines around. A finding that is
@@ -342,6 +362,13 @@ saying otherwise would be a lie.
 
 Only writes inside the audit workspace. The pre-patch contents are backed up
 inside the workspace, so a change can always be undone.
+
+### `POST /api/audits/{id}/reject-patch`
+
+Body: `{"path": "pkg/mod.py"}`
+
+Returns `204 No Content` and records the rejection reason in the workspace. Rejected patches are
+excluded from the applied patch series.
 
 ### `POST /api/audits/{id}/revert-patch`
 

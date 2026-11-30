@@ -2,10 +2,13 @@ package main
 
 import (
 	"encoding/csv"
+	"encoding/json"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
+	"time"
+
+	"github.com/tlmcguire/aisai/internal/bench"
 )
 
 func TestSanitizeTag(t *testing.T) {
@@ -24,34 +27,103 @@ func TestSanitizeTag(t *testing.T) {
 }
 
 func TestDefaultOutputPath(t *testing.T) {
-	path := defaultOutputPath("bandit", "sast")
-	if !strings.HasPrefix(path, filepath.Join("bench", "results")) {
-		t.Errorf("the default path is %q, want it under bench/results", path)
-	}
-	if !strings.HasPrefix(filepath.Base(path), "bench_bandit_sast_") {
-		t.Errorf("the default file name is %q", filepath.Base(path))
-	}
-	if !strings.HasSuffix(path, ".csv") {
-		t.Errorf("the default path is %q, want a .csv", path)
+	path := defaultOutputPath("gemma3n:e4b", time.Date(2026, 11, 28, 0, 0, 0, 0, time.UTC))
+	want := filepath.Join("bench", "results", "benchmarkgemma3ne4b20261128.csv")
+	if path != want {
+		t.Errorf("default path = %q, want %q", path, want)
 	}
 }
 
-func TestOutputLabel(t *testing.T) {
-	label, tag := outputLabel("llm", "", "gemma3n:e4b", "")
-	if label != "llm" || tag != "gemma3n:e4b" {
-		t.Errorf("label/tag = %q/%q", label, tag)
+func TestOutputTag(t *testing.T) {
+	for _, tc := range []struct{ engine, baseline, model, override, want string }{
+		{"llm", "", "gemma3n:e4b", "", "gemma3n:e4b"},
+		{"bandit", "", "gemma3n:e4b", "", "Bandit"},
+		{"llm", "always_safe", "gemma3n:e4b", "", "baselinealways_safe"},
+		{"llm", "", "gemma3n:e4b", "custom", "custom"},
+	} {
+		if got := outputTag(tc.engine, tc.baseline, tc.model, tc.override); got != tc.want {
+			t.Errorf("outputTag(%q, %q, %q, %q) = %q, want %q", tc.engine, tc.baseline, tc.model, tc.override, got, tc.want)
+		}
 	}
-	label, tag = outputLabel("bandit", "", "gemma3n:e4b", "")
-	if label != "bandit" || tag != "sast" {
-		t.Errorf("label/tag = %q/%q", label, tag)
+}
+
+func TestRunTrainingDirectoryProducesSingleSampleCSV(t *testing.T) {
+	dir := t.TempDir()
+	for path, code := range map[string]string{
+		"vulnerable/example.py":  "print('sample one')\n",
+		"patched/example.py":     "print('sample two')\n",
+		"patched/example.py.bak": "ignore this backup",
+	} {
+		path = filepath.Join(dir, path)
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(code), 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
-	label, tag = outputLabel("llm", "always_safe", "gemma3n:e4b", "")
-	if label != "baseline_always_safe" || tag != "baseline" {
-		t.Errorf("label/tag = %q/%q", label, tag)
+	out := filepath.Join(dir, "results.csv")
+	if err := run([]string{"--input", dir, "--out", out, "--baseline", "always_safe", "--no-metrics"}); err != nil {
+		t.Fatal(err)
 	}
-	label, tag = outputLabel("llm", "", "gemma3n:e4b", "custom")
-	if tag != "custom" {
-		t.Errorf("tag = %q, want custom", tag)
+	f, err := os.Open(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	rows, err := csv.NewReader(f).ReadAll()
+	if err != nil || len(rows) != 3 {
+		t.Fatalf("CSV has %d rows, error %v", len(rows), err)
+	}
+	cells := map[string]int{}
+	for i, col := range rows[0] {
+		cells[col] = i
+	}
+	for _, col := range []string{"sample_path", "benchmark_input_mode", "llm_expected_label"} {
+		if _, exists := cells[col]; !exists {
+			t.Fatalf("missing column %q", col)
+		}
+	}
+	for i, expected := range []struct{ path, label string }{
+		{"vulnerable/example.py", "vulnerable"}, {"patched/example.py", "safe"},
+	} {
+		row := rows[i+1]
+		if row[cells["sample_path"]] != expected.path || row[cells["llm_expected_label"]] != expected.label ||
+			row[cells["benchmark_input_mode"]] != "single" {
+			t.Errorf("unexpected result for sample %s", expected.path)
+		}
+	}
+}
+
+func TestRunPublishesRealDatedCutoffMetrics(t *testing.T) {
+	dir := t.TempDir()
+	input := filepath.Join(dir, "input.csv")
+	if err := os.WriteFile(input, []byte("sample_label,code_sample,published_at\nsafe,print(1),2024-01-02\nsafe,print(2),2025-01-02\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	metricsPath := filepath.Join(dir, "metrics.json")
+	if err := run([]string{
+		"--input", input, "--out", filepath.Join(dir, "out.csv"), "--engine", "llm", "--dry-run",
+		"--date-col", "published_at", "--model-cutoff", "2024-10-01", "--metrics-out", metricsPath, "--no-metrics",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(metricsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var metrics bench.MetricsDocument
+	if err := json.Unmarshal(raw, &metrics); err != nil {
+		t.Fatal(err)
+	}
+	if len(metrics.Cutoff) != 1 {
+		t.Fatalf("expected one cutoff report, got %d", len(metrics.Cutoff))
+	}
+	got := metrics.Cutoff[0]
+	if got.Metadata.IsProxy || got.Metadata.ModelCutoff.Format(time.DateOnly) != "2024-10-01" ||
+		got.Metadata.PostCutoffRows != 1 || got.Metadata.PreCutoffRows != 1 || len(got.Groups) != 3 ||
+		got.Groups[1].Group != bench.GroupPostCutoff || got.Groups[1].Completed != 1 {
+		t.Fatalf("unexpected cutoff metrics: %+v", got)
 	}
 }
 

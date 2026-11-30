@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/tlmcguire/aisai/internal/advisory"
 	"github.com/tlmcguire/aisai/internal/findings"
@@ -94,7 +95,7 @@ func (m *Manager) fetchAdvisories(ctx context.Context, id string, refresh bool, 
 	pkgs, edges := selPkgs, selEdges
 	a.mu.RLock()
 	rootName := purl.NormalizeName(a.Package)
-	local := a.source == sourceLocal
+	local := a.source == sourceLocal || a.source == sourceGit
 	a.mu.RUnlock()
 
 	if len(pkgs) == 0 {
@@ -129,6 +130,33 @@ func (m *Manager) fetchAdvisories(ctx context.Context, id string, refresh bool, 
 		done bool
 	}
 	results := make([]lookup, len(pkgs))
+	batched := map[int]advisory.BatchResult{}
+	if status.Mode == "online" {
+		var queries []advisory.PackageVersion
+		var indices []int
+		for i, pkg := range pkgs {
+			if !lookupable(pkg) || (pkg.Source != "" && pkg.Source != "registry") {
+				continue
+			}
+			queries = append(queries, advisory.PackageVersion{
+				Ecosystem: registry.OSVEcosystem(pkg.Ecosystem),
+				Name:      pkg.Name,
+				Version:   pkg.Version,
+			})
+			indices = append(indices, i)
+		}
+		if len(queries) > 1 {
+			batch, err := m.deps.Advisory.QueryBatch(ctx, queries)
+			switch {
+			case err == nil:
+				for i, index := range indices {
+					batched[index] = batch[i]
+				}
+			case !errors.Is(err, advisory.ErrBatchUnsupported):
+				return nil, err
+			}
+		}
+	}
 	var wg sync.WaitGroup
 	slots := make(chan struct{}, advisoryWorkers)
 	for i, p := range pkgs {
@@ -148,8 +176,11 @@ func (m *Manager) fetchAdvisories(ctx context.Context, id string, refresh bool, 
 			defer func() { <-slots }()
 			var advs []model.Advisory
 			var qerr error
-			switch p.Source {
-			case "git", "path", "url":
+			batch, hasBatch := batched[i]
+			switch {
+			case hasBatch:
+				advs, qerr = batch.Advisories, batch.Err
+			case p.Source == "git" || p.Source == "path" || p.Source == "url":
 				// A package from a git checkout, a local path, or a URL is
 				// not a registry release, so its version cannot be matched
 				// against an advisory's affected range. Query by name only:
@@ -161,13 +192,19 @@ func (m *Manager) fetchAdvisories(ctx context.Context, id string, refresh bool, 
 			}
 			// PyPI also records vulnerabilities per release. They are a second
 			// source for the same packages, merged with OSV by shared alias.
-			if qerr == nil && p.Source == "" && m.deps.PyPI != nil && registry.Normalize(p.Ecosystem) == registry.PyPI {
+			if status.Mode == "online" && qerr == nil && (p.Source == "" || p.Source == "registry") && m.deps.PyPI != nil && registry.Normalize(p.Ecosystem) == registry.PyPI {
 				advs = advisory.MergeAdvisories(advs, m.pypiAdvisories(ctx, p))
 			}
 			// NVD fills in the CWE list and CVSS vector that OSV leaves out.
 			// It is rate limited, so it runs only when the app configured it.
-			if nvd := m.nvdClient(); qerr == nil && nvd != nil {
+			if nvd := m.nvdClient(); status.Mode == "online" && qerr == nil && nvd != nil {
 				advisory.EnrichFromNVD(ctx, nvd, advs)
+			}
+			advisory.EnrichRiskSignals(advs, m.epss, m.kev)
+			for i := range advs {
+				for j := range advs[i].Records {
+					advs[i].Records[j].ObservedAt = at
+				}
 			}
 			results[i] = lookup{advs: advs, err: qerr, done: true}
 		}(i, p)
@@ -244,26 +281,24 @@ func (m *Manager) fetchAdvisories(ctx context.Context, id string, refresh bool, 
 		return all[i].ID < all[j].ID
 	})
 
-	// Reachability (W11) asks whether the audited project calls what each
-	// advisory names. Only a local project has code of its own to ask about; a
-	// registry package's source is a dependency, not the audited code.
-	if local {
-		reachFor := m.projectReach(a, pkgs, all)
-		for i := range all {
-			if r, ok := reachFor[reachKey(all[i])]; ok {
-				all[i].Reach = r
-			}
+	// Reachability analyzes only the versioned root of the selected
+	// dependency graph. Dependency source cannot be used as project code.
+	reachFor, imports := m.projectReach(ctx, a, pkgs, edges, rootPURL, local, all, reach.Options{})
+	for i := range all {
+		if r, ok := reachFor[reachKey(all[i])]; ok {
+			all[i].Reach = r
 		}
-		for _, list := range byPkg {
-			for i := range list {
-				if r, ok := reachFor[reachKey(list[i])]; ok {
-					list[i].Reach = r
-				}
+	}
+	for _, list := range byPkg {
+		for i := range list {
+			if r, ok := reachFor[reachKey(list[i])]; ok {
+				list[i].Reach = r
 			}
 		}
 	}
 
-	m.storeCheck(a, id, label, all, byPkg, checked, failed, status, at)
+	m.storeCheck(a, id, label, all, byPkg, imports, checked, failed, status, at)
+	m.saveInventory(a)
 
 	return all, nil
 }
@@ -272,33 +307,103 @@ func reachKey(adv model.Advisory) string {
 	return adv.ID + "|" + string(adv.Package)
 }
 
-// projectReach runs the reachability analysis of W11 for every advisory against
-// the copy of the local project in the workspace. It returns nothing when the
-// copy cannot be read, so the advisories keep no reachability and the UI
-// treats them as unanalysed rather than as proven unreachable.
-func (m *Manager) projectReach(a *Audit, pkgs []model.Package, advs []model.Advisory) map[string]*model.AdvisoryReach {
+// projectReach gives all advisories in a check a shared budget. Negative
+// results require a complete source read and an unambiguous package identity.
+func (m *Manager) projectReach(ctx context.Context, a *Audit, pkgs []model.Package, edges []model.GraphEdge, rootPURL model.PURL, local bool, advs []model.Advisory, opts reach.Options) (map[string]*model.AdvisoryReach, map[model.PURL]*model.SourceImport) {
 	out := map[string]*model.AdvisoryReach{}
-	dir := filepath.Join(sandboxDir(a.Root), safeDirName(a.Package, ""))
-	files, _, err := reach.LoadProjectFiles(dir, reach.Options{})
-	if err != nil || len(files) == 0 {
-		return out
+	if len(advs) == 0 && (len(pkgs) == 0 || len(pkgs) == 1 && pkgs[0].PURL == rootPURL) {
+		return out, nil
 	}
+	duration := opts.MaxDuration
+	if duration <= 0 {
+		duration = 5 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(ctx, duration)
+	defer cancel()
+	opts.Context = ctx
+
 	byPURL := make(map[model.PURL]model.Package, len(pkgs))
+	byName := map[string]int{}
 	for _, p := range pkgs {
 		byPURL[p.PURL] = p
+		if p.PURL != rootPURL {
+			byName[reachPackageName(p)]++
+		}
 	}
+	direct := map[model.PURL]bool{}
+	for _, edge := range edges {
+		if edge.Source == rootPURL {
+			direct[edge.Target] = true
+		}
+	}
+
+	version := ""
+	if !local {
+		version = byPURL[rootPURL].Version
+	}
+	a.mu.RLock()
+	packageName := a.Package
+	ecosystem := a.ecosystem
+	truncated := a.truncated
+	a.mu.RUnlock()
+	dir := filepath.Join(sandboxDir(a.Root), safePackageDirName(packageName, version, ecosystem))
+	files, incomplete, loadErr := reach.LoadProjectFiles(dir, opts)
+	incomplete = incomplete || truncated || loadErr != nil
+	for i := range files {
+		path, err := filepath.Rel(a.Root, filepath.Join(dir, filepath.FromSlash(files[i].Path)))
+		if err == nil {
+			files[i].Path = filepath.ToSlash(path)
+		}
+	}
+
 	for _, adv := range advs {
 		// Malicious-package signals (W12) are not vulnerabilities in a symbol.
 		if adv.Kind == "malicious" {
 			continue
 		}
 		pkg, ok := byPURL[adv.Package]
-		if !ok {
+		key := reachKey(adv)
+		unknown := func(reason string) {
+			out[key] = &model.AdvisoryReach{Level: "import", Status: "unknown", Reason: reason}
+		}
+		switch {
+		case ctx.Err() != nil:
+			unknown("analysis time budget exceeded")
+			continue
+		case loadErr != nil || len(files) == 0:
+			unknown("audited root source is unavailable for reachability analysis")
+			continue
+		case !ok || rootPURL == "" || pkg.PURL == rootPURL:
+			unknown("advisory cannot be attributed to a dependency of the audited root")
+			continue
+		case byName[reachPackageName(pkg)] > 1:
+			unknown("multiple versions of the imported package are present in the dependency graph")
 			continue
 		}
-		out[reachKey(adv)] = reach.Analyze(files, pkg, adv, reach.Options{})
+		result := reach.Analyze(files, pkg, adv, opts)
+		switch result.Status {
+		case "not-imported", "not-referenced", "unreachable":
+			switch {
+			case incomplete:
+				unknown("source coverage is incomplete because a source file was unavailable or an analysis limit was reached")
+				continue
+			case !direct[pkg.PURL]:
+				unknown("the package is transitive and calls made inside dependencies were not analyzed")
+				continue
+			}
+		}
+		out[key] = result
 	}
-	return out
+	return out, reach.ClassifySourceImports(ctx, files, pkgs, rootPURL, direct, incomplete)
+}
+
+func reachPackageName(pkg model.Package) string {
+	ecosystem := registry.Normalize(pkg.Ecosystem)
+	name := pkg.Name
+	if ecosystem == registry.PyPI {
+		name = purl.NormalizeName(name)
+	}
+	return ecosystem + ":" + name
 }
 
 // AdvisoriesRunning reports whether an advisory lookup is in flight for an audit.

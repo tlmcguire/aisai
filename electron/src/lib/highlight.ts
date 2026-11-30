@@ -8,9 +8,9 @@
  *
  * Tokenizing happens with Lezer's syntax tree, the same tree the editor
  * builds, and the classes are assigned by a `tagHighlighter` that maps the
- * Lezer tags to the `tok-*` classes the theme styles. The tree is built in
- * an `EditorState` that is never shown, so this module needs no
- * `EditorView` and can render code into a plain `<div>`.
+ * Lezer tags to the `tok-*` classes the theme styles. Previews parse the
+ * bounded text with the selected grammar directly, without an editor
+ * viewport or an asynchronous parsing schedule.
  *
  * Highlighting is presentation only: it never changes the text, the line
  * count, or the positions the scanner recorded. The function returns one
@@ -18,7 +18,7 @@
  * that carry only the class names the theme defines.
  */
 
-import { HighlightStyle, syntaxTree } from '@codemirror/language';
+import { HighlightStyle, language as languageFacet } from '@codemirror/language';
 import { EditorState, type Extension } from '@codemirror/state';
 import { highlightTree, tagHighlighter, tags } from '@lezer/highlight';
 
@@ -238,9 +238,10 @@ export async function highlightCode(text: string, language: string | undefined, 
   const capped = lines.map((line) => (line.length > HIGHLIGHT_MAX_LINE ? line.slice(0, HIGHLIGHT_MAX_LINE) : line));
   const doc = capped.join('\n');
 
-  const state = EditorState.create({ doc, extensions: ext });
-  const tree = syntaxTree(state);
-  const out: string[] = [];
+  const grammar = EditorState.create({ extensions: ext }).facet(languageFacet);
+  if (!grammar) return lines.map(escapeHtml);
+  const tree = grammar.parser.parse(doc);
+  const out: string[] = [''];
 
   // highlightTree gives us (from, to, classes) positions in the document.
   // We walk those in order, backfilling any gap (whitespace the tree walker
@@ -253,11 +254,7 @@ export async function highlightCode(text: string, language: string | undefined, 
     const parts = gap.split('\n');
     for (let i = 0; i < parts.length; i++) {
       if (i > 0) out.push('');
-      const piece = parts[i];
-      if (piece) {
-        if (out.length) out[out.length - 1] += escapeHtml(piece);
-        else out.push(escapeHtml(piece));
-      }
+      out[out.length - 1] += escapeHtml(parts[i]);
     }
     emitted = to;
   };
@@ -272,21 +269,13 @@ export async function highlightCode(text: string, language: string | undefined, 
       const part = classes
         ? `<span class="${classes}">${escapeHtml(piece)}</span>`
         : escapeHtml(piece);
-      if (out.length) out[out.length - 1] += part;
-      else out.push(part);
+      out[out.length - 1] += part;
     }
     emitted = to;
   };
   highlightTree(tree, highlighter, putStyle, 0, doc.length);
   emitGap(doc.length);
 
-  // A trailing line break would leave one empty entry too many; the line
-  // count must match the input exactly.
-  if (out.length === lines.length + 1 && out[out.length - 1] === '') out.pop();
-  // Fill any lines that were not touched (trailing empty lines, etc.).
-  for (let i = 0; i < lines.length; i++) {
-    if (out[i] === undefined) out[i] = '';
-  }
   // The line that was too long is returned exactly as it is; the spans were
   // only built for the part that was tokenized.
   for (let i = 0; i < lines.length; i++) {

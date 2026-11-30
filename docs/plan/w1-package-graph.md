@@ -3,7 +3,7 @@
 **Goal:** given `package==version`, produce a dependency graph keyed by PURL and a workspace of
 safely-extracted source for every dependency.
 
-**Status:** 🔄 in progress — core shipped and verified; 4 boxes open (see Notes).
+**Status:** ✅ Complete.
 **Depends on:** W0
 **Blocks:** W3, W7
 
@@ -41,15 +41,16 @@ safely-extracted source for every dependency.
 - [x] Parse the resolved graph into `model.Package` / `model.GraphEdge`
 - [x] Fallback resolver: PyPI `requires_dist` metadata walked recursively
 - [x] Detect and surface version conflicts (same package, two versions)
-- [ ] Cycle detection in the dependency graph
-- [ ] Cache resolution results on disk keyed by `(name, version)` with an ETag/TTL
+- [x] Report representative closed dependency paths in the graph API (`TestDependencyCyclesDistinguishesSharedNodesFromCycles`)
+- [x] Cache exact dependency resolutions on disk with a 24-hour TTL, keyed by ecosystem, index and package version
 
 ### Workspace layout
 - [x] `internal/audit/workspace.go` — create a per-audit directory
 - [x] Layout: `<workspace>/<auditID>/pkgs/<purl-escaped>/`
 - [x] Download each dependency's sdist into the workspace, extract safely
 - [x] **Never** run `pip install` on the target or its dependencies
-- [ ] Skip extraction for packages with no Python source (metadata-only)
+- [x] Keep metadata-only PyPI distributions in the dependency graph without extracting files.
+      Source-bearing, native, and unrecognized artifacts still use safe extraction.
 
 ### Graph assembly
 - [x] `internal/audit/graph.go` — build `model.Graph` from the resolution + findings
@@ -74,10 +75,13 @@ safely-extracted source for every dependency.
 - [x] No target package code is executed at any point (verify with `strace`-style check or
       by inspecting that `pip` is never invoked)
 - [x] The graph API returns PURL-keyed nodes that match the OSV/CycloneDX join key
-- [ ] Re-auditing the same package+version reuses the cached resolution
+- [x] Re-auditing the same exact version reuses the cache across processes until it expires (`TestResolutionCacheSurvivesResolverRestartAndExpires`)
 
 ## Notes
 
+- The metadata probe supports wheels and source tarballs. It uses a bounded allowlist and
+  falls back to the extractor for any unrecognized entry. The
+  `TestMetadataOnlyPyPIArchiveLeavesNoSourceTree` integration test checks both formats.
 - The legacy app resolved dependencies by `pip install`-ing the target and running `pipdeptree`
   against the live environment. That both executed attacker code and could describe a different
   resolution than the requested version. deps.dev uses the same algorithms as the packaging

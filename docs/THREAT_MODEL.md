@@ -85,7 +85,8 @@ written as regular files, so no symlink is ever created by this path.
 `internal/pypi/fuzz_test.go`: `FuzzSafeExtract` fuzzes the extractor with arbitrary
 archive bytes.
 
-**Note.** The extraction runs in the backend process, in the user's own security context.
+**Note.** The server and MCP command run extraction in a separate process with a one-minute
+deadline and no inherited application credentials. The worker still has the user's OS privileges.
 The path checks make it *safe*; they do not make it *sandboxed*. See
 [gap G1](#known-gaps).
 
@@ -334,12 +335,11 @@ stays visible. Every other gap is still open.
 
 ### G1 — Extraction is not sandboxed
 
-`pypi.SafeExtract` writes into `<workspace>/<audit-id>/pkgs/...` inside the backend
-process, with the user's own privileges and outside any OS-level sandbox. The path
-checks make the *destination* safe; they do not bound what a subsequent read of a
-malformed file could do (a pathological file that makes the Tree-sitter parser
-misbehave, for example). `docs/plan/w10-hardening-release.md` lists "Optional: run the
-extraction step in a separate, short-lived process" — that has not been done.
+`pypi.SafeExtract` writes into `<workspace>/<audit-id>/pkgs/...` from a short-lived
+worker. The parent cancels it with the audit or after one minute and starts it without
+application credentials. The worker retains the user's privileges. Source parsing still
+runs in the backend process, so the worker does not provide OS-level confinement or isolate
+Tree-sitter from pathological source files.
 
 ### G2 — The detection pipeline has no injection quarantine
 

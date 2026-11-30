@@ -191,7 +191,7 @@ func treeLabelText(tree string) string {
 // notifies the app of the ones a later check added. The audit's own packages
 // and advisory list are updated only when the tree is the one the audit is on.
 func (m *Manager) storeCheck(a *Audit, id, tree string, all []model.Advisory, byPkg map[string][]model.Advisory,
-	checked int, failed []string, st advisory.Status, at time.Time) {
+	sourceImports map[model.PURL]*model.SourceImport, checked int, failed []string, st advisory.Status, at time.Time) {
 
 	failedPkg := make(map[model.PURL]bool, len(failed))
 	for _, p := range failed {
@@ -288,6 +288,7 @@ func (m *Manager) storeCheck(a *Audit, id, tree string, all []model.Advisory, by
 		}
 		a.advisories = all
 		a.advisoriesByPkg = byPkg
+		a.sourceImports = sourceImports
 		a.advisoriesFetched = true
 		a.advisoriesChecked = checked
 	}
@@ -467,6 +468,9 @@ func (m *Manager) RecheckTree(ctx context.Context, id, tree string) (*RecheckRes
 			same = append(same, c)
 		}
 	}
+	if len(same) == 0 {
+		return nil, errors.New("the re-check completed without an advisory record")
+	}
 	res := &RecheckResult{Check: same[len(same)-1]}
 	if len(same) < 2 {
 		res.First = true
@@ -508,12 +512,16 @@ func (m *Manager) RunScheduledRechecks(ctx context.Context) (checked, deferred i
 		if ctx.Err() != nil {
 			return checked, 0
 		}
-		_, err := m.Recheck(ctx, id)
+		result, err := m.Recheck(ctx, id)
 		if errors.Is(err, ErrRateLimited) {
 			return checked, len(ids) - i
 		}
 		if err == nil {
 			checked++
+			m.emit(model.Event{Type: model.EventAdvisories, AuditID: id, Data: map[string]any{
+				"newCount": len(result.Diff.Added),
+				"mode":     result.Check.Mode,
+			}})
 		}
 	}
 	return checked, 0

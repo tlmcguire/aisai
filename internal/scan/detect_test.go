@@ -108,8 +108,8 @@ func TestDetectParsesFindings(t *testing.T) {
 	if len(f.Evidence.Flow) != 1 {
 		t.Errorf("flow = %#v", f.Evidence.Flow)
 	}
-	if f.Patch == "" {
-		t.Error("the patch was dropped")
+	if f.Patch != "" {
+		t.Error("kept a malformed suggestion without any hunks")
 	}
 	if f.ID == "" {
 		t.Error("the finding has no id")
@@ -311,5 +311,35 @@ func TestFewShotExamplesAreIncluded(t *testing.T) {
 	sys := d.detectSystemPrompt()
 	if !strings.Contains(sys, "CWE-78") {
 		t.Error("the few-shot example is missing from the prompt")
+	}
+}
+
+func TestSuggestedDiffRequiresValidHunkCountsAndExactPaths(t *testing.T) {
+	const valid = "--- a/pkg/mod.py\n+++ b/pkg/mod.py\n@@ -1 +1 @@\n-value = 1\n+value = 2\n"
+	if !validSuggestedDiff("pkg/mod.py", valid) {
+		t.Fatal("clean patch was discarded")
+	}
+	for _, bad := range []string{
+		strings.Replace(valid, "+++ b/pkg/mod.py", "+++ b/other.py", 1),
+		strings.Replace(valid, "@@ -1 +1 @@", "@@ -1,2 +1 @@", 1),
+		strings.Replace(valid, "+value = 2\n", "", 1),
+	} {
+		if validSuggestedDiff("pkg/mod.py", bad) {
+			t.Fatalf("invalid patch accepted: %q", bad)
+		}
+	}
+}
+
+func TestWholeFileAndPostPatchPromptVariants(t *testing.T) {
+	provider := &fakeProvider{completions: []*llm.Completion{{JSON: map[string]any{"abstained": true, "findings": []any{}}}}}
+	detector := NewDetector(provider, "test", 8192)
+	chunk := model.Chunk{File: "demo.py", Language: "python", Type: model.ChunkFile, Content: "value = 1", StartLine: 1, EndLine: 1}
+	if _, err := detector.DetectAndVerifyPatched(context.Background(), chunk); err != nil {
+		t.Fatal(err)
+	}
+	sent := provider.requests[0]
+	if !strings.Contains(sent.User, "file context") || !strings.Contains(sent.System, "Post-patch review") ||
+		!strings.Contains(sent.System, "CWE-862") {
+		t.Fatalf("missing review context: %+v", sent)
 	}
 }

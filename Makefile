@@ -1,4 +1,4 @@
-# AISAI — Go backend + Electron desktop app.
+# AISAI — Go backend + Tauri desktop app.
 #
 # The Go toolchain and Node are not always on PATH on developer machines, so
 # the paths below can be overridden:
@@ -11,10 +11,13 @@ SHELL := /bin/bash
 
 GO      ?= $(shell command -v go 2>/dev/null || echo /usr/local/go/bin/go)
 NPM     ?= $(shell command -v npm 2>/dev/null || echo /usr/local/bin/npm)
+CARGO   ?= cargo
+RUSTC   ?= rustc
 NODE    ?= $(shell command -v node 2>/dev/null || echo /usr/local/bin/node)
 PYTHON  ?= $(shell command -v python3 2>/dev/null || echo /usr/local/bin/python3)
 
 BIN_DIR := bin
+SERVER_BIN := $(BIN_DIR)/aisai-server$(if $(filter Windows_NT,$(OS)),.exe)
 WORKSPACE ?= $(CURDIR)/.aisai
 
 # The package the smoke test audits.
@@ -51,7 +54,7 @@ help: ## Show this help.
 .PHONY: build
 build: ## Build the server, MCP, benchmark and SBOM binaries into ./bin.
 	@mkdir -p $(BIN_DIR)
-	$(GO) build $(GOFLAGS) -ldflags '$(LDFLAGS)' -o $(BIN_DIR)/aisai-server ./cmd/aisai-server
+	$(GO) build $(GOFLAGS) -ldflags '$(LDFLAGS)' -o $(SERVER_BIN) ./cmd/aisai-server
 	$(GO) build $(GOFLAGS) -ldflags '$(LDFLAGS)' -o $(BIN_DIR)/aisai-mcp ./cmd/aisai-mcp
 	$(GO) build $(GOFLAGS) -ldflags '$(LDFLAGS)' -o $(BIN_DIR)/aisai-bench ./cmd/aisai-bench
 	$(GO) build $(GOFLAGS) -ldflags '$(LDFLAGS)' -o $(BIN_DIR)/aisai-sbom ./cmd/aisai-sbom
@@ -60,7 +63,7 @@ build: ## Build the server, MCP, benchmark and SBOM binaries into ./bin.
 .PHONY: build-server
 build-server: ## Build only the backend server.
 	@mkdir -p $(BIN_DIR)
-	$(GO) build $(GOFLAGS) -ldflags '$(LDFLAGS)' -o $(BIN_DIR)/aisai-server ./cmd/aisai-server
+	$(GO) build $(GOFLAGS) -ldflags '$(LDFLAGS)' -o $(SERVER_BIN) ./cmd/aisai-server
 
 .PHONY: build-mcp
 build-mcp: ## Build only the MCP server.
@@ -78,7 +81,7 @@ build-sbom: ## Build only the application SBOM generator.
 	$(GO) build $(GOFLAGS) -ldflags '$(LDFLAGS)' -o $(BIN_DIR)/aisai-sbom ./cmd/aisai-sbom
 
 .PHONY: test
-test: test-go test-electron ## Run every test suite.
+test: test-go test-tauri test-electron ## Run every test suite.
 
 .PHONY: test-go
 test-go: ## Run the Go unit tests.
@@ -153,15 +156,23 @@ run-nollm: ## Run the backend server with LLM features disabled.
 	@mkdir -p $(WORKSPACE)
 	DISABLE_LLM=1 $(GO) run ./cmd/aisai-server --workspace $(WORKSPACE) --socket $(WORKSPACE)/aisai.sock
 
-# ---------------------------------------------------------------- Electron
+# ---------------------------------------------------------------- Desktop
 
 .PHONY: install-electron
 install-electron: ## Install the Electron dependencies.
 	cd electron && $(NPM) install
 
 .PHONY: dev
-dev: build ## Run the Electron app in development mode (Vite + Electron).
+dev: build-server ## Run the Tauri desktop app with Vite and the Go sidecar.
+	$(CARGO) tauri dev
+
+.PHONY: dev-electron
+dev-electron: build-server ## Run the legacy Electron host during the migration.
 	cd electron && $(NPM) run dev
+
+.PHONY: test-tauri
+test-tauri: ## Test the Rust desktop host and its IPC rules.
+	$(CARGO) test --locked --manifest-path src-tauri/Cargo.toml
 
 .PHONY: dev-backend
 dev-backend: build ## Run the backend server separately, for the Electron dev flow.
@@ -188,7 +199,16 @@ test-electron: ## Run the Electron unit tests.
 	cd electron && $(NPM) test
 
 .PHONY: package
-package: build build-electron ## Package the desktop app for the current platform.
+package: ## Bundle the Tauri desktop app and Go sidecar for the host platform.
+	@triple=$$($(RUSTC) -vV | awk '/^host: / {print $$2}'); \
+	suffix=""; case "$$triple" in *-windows-*) suffix=".exe";; esac; \
+	test -n "$$triple" && mkdir -p src-tauri/binaries && \
+	CGO_ENABLED=1 $(GO) build $(GOFLAGS) -ldflags '$(LDFLAGS)' \
+		-o "src-tauri/binaries/aisai-server-$$triple$$suffix" ./cmd/aisai-server && \
+	$(CARGO) tauri build --config src-tauri/tauri.bundle.json
+
+.PHONY: package-electron
+package-electron: build build-electron ## Package the legacy Electron app.
 	cd electron && $(NPM) run package
 
 # ---------------------------------------------------------------- benchmark

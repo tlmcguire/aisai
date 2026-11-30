@@ -45,8 +45,9 @@ type OllamaProvider struct {
 	// back to the model names baked into opts.
 	models *Models
 
-	mu     sync.Mutex
-	active int
+	mu       sync.Mutex
+	active   int
+	circuits []endpointCircuit
 }
 
 // NewOllama returns a provider for the given options.
@@ -61,10 +62,11 @@ func NewOllama(opts Options) *OllamaProvider {
 		urls = []string{"http://127.0.0.1:11434"}
 	}
 	return &OllamaProvider{
-		opts:   opts,
-		urls:   urls,
-		client: &http.Client{Timeout: opts.Timeout},
-		models: opts.Models,
+		opts:     opts,
+		urls:     urls,
+		client:   &http.Client{Timeout: opts.Timeout},
+		models:   opts.Models,
+		circuits: make([]endpointCircuit, len(urls)),
 	}
 }
 
@@ -153,37 +155,52 @@ func (p *OllamaProvider) do(ctx context.Context, method, path string, payload an
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		base, idx := p.baseFor(attempt)
-		var reader io.Reader
-		if body != nil {
-			reader = bytes.NewReader(body)
+		var (
+			req            *http.Request
+			idx            int
+			generation     uint64
+			probe, allowed bool
+		)
+		for offset := 0; offset < len(p.urls); offset++ {
+			base, candidate := p.baseFor(attempt + offset)
+			var reader io.Reader
+			if body != nil {
+				reader = bytes.NewReader(body)
+			}
+			var err error
+			req, err = http.NewRequestWithContext(ctx, method, base+path, reader)
+			if err != nil {
+				return nil, fmt.Errorf("ollama: build %s request: %w", path, err)
+			}
+			generation, probe, allowed = p.circuits[candidate].begin(time.Now())
+			if allowed {
+				idx = candidate
+				break
+			}
 		}
-		req, err := http.NewRequestWithContext(ctx, method, base+path, reader)
-		if err != nil {
-			return nil, fmt.Errorf("ollama: build %s request: %w", path, err)
+		if !allowed {
+			return nil, errors.Join(lastErr, ErrCircuitOpen)
 		}
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Accept", "application/json")
 
 		resp, err := p.client.Do(req)
-		if err != nil {
+		failed := err != nil || retryableStatus(resp.StatusCode)
+		p.circuits[idx].finish(generation, probe, time.Now(), failed, ctx.Err() != nil)
+		switch {
+		case err != nil:
 			lastErr = fmt.Errorf("ollama: %s %s: %w", method, path, err)
-			if !sleepCtx(ctx, backoffDelay(attempt)) {
-				return nil, ctx.Err()
-			}
-			continue
-		}
-		if resp.StatusCode >= 500 {
+		case failed:
 			msg, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
 			resp.Body.Close()
 			lastErr = fmt.Errorf("ollama: %s %s: %s: %s", method, path, resp.Status, strings.TrimSpace(string(msg)))
-			if !sleepCtx(ctx, backoffDelay(attempt)) {
-				return nil, ctx.Err()
-			}
-			continue
+		default:
+			p.setActive(idx)
+			return resp, nil
 		}
-		p.setActive(idx)
-		return resp, nil
+		if attempt < ollamaMaxAttempts && !sleepCtx(ctx, backoffDelay(attempt)) {
+			return nil, ctx.Err()
+		}
 	}
 	if lastErr == nil {
 		lastErr = errors.New("ollama: request failed")

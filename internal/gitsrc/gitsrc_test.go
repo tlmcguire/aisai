@@ -2,9 +2,11 @@ package gitsrc
 
 import (
 	"context"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -52,9 +54,15 @@ func TestCloneLocalRepository(t *testing.T) {
 	_ = os.WriteFile(filepath.Join(src, "app.py"), []byte("print(1)\n"), 0o644)
 	run("add", ".")
 	run("commit", "-q", "-m", "init")
+	run("tag", "v1.0.0")
+	run("branch", "release-branch")
 
 	dest := filepath.Join(t.TempDir(), "out")
-	repo := Repo{CloneURL: "file://" + src, Owner: "o", Name: "r"}
+	path := filepath.ToSlash(src)
+	if !strings.HasPrefix(path, "/") {
+		path = "/" + path
+	}
+	repo := Repo{CloneURL: (&url.URL{Scheme: "file", Path: path}).String(), Owner: "o", Name: "r"}
 
 	// The default policy refuses a local transport.
 	if err := Clone(context.Background(), repo, dest, Options{}); err == nil {
@@ -68,5 +76,24 @@ func TestCloneLocalRepository(t *testing.T) {
 	}
 	if err := Clone(context.Background(), Repo{CloneURL: "file:///definitely/missing", Name: "x"}, filepath.Join(t.TempDir(), "o"), Options{Protocols: "file"}); err == nil {
 		t.Error("a missing repository must fail")
+	}
+	tagged := filepath.Join(t.TempDir(), "tagged")
+	repo.Ref = "v1.0.0"
+	if err := Clone(context.Background(), repo, tagged, Options{Protocols: "file", RequireTag: true}); err != nil {
+		t.Fatalf("clone exact tag: %v", err)
+	}
+	if err := Clone(context.Background(), repo, tagged, Options{Protocols: "file", RequireTag: true}); err == nil {
+		t.Fatal("cloning into an existing destination must fail")
+	}
+	if _, err := os.Stat(filepath.Join(tagged, "app.py")); err != nil {
+		t.Fatalf("existing checkout was removed: %v", err)
+	}
+	branch := filepath.Join(t.TempDir(), "branch")
+	repo.Ref = "release-branch"
+	if err := Clone(context.Background(), repo, branch, Options{Protocols: "file", RequireTag: true}); err == nil {
+		t.Fatal("a branch must not satisfy exact tag selection")
+	}
+	if _, err := os.Stat(branch); !os.IsNotExist(err) {
+		t.Fatalf("unexpected branch checkout state: %v", err)
 	}
 }

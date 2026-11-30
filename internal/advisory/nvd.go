@@ -53,6 +53,7 @@ type NVDRecord struct {
 	CVSSSeverity string
 	CWEs         []string
 	Published    string
+	Modified     string
 }
 
 // NewNVD returns a client for the NVD 2.0 API.
@@ -164,6 +165,7 @@ type nvdResponse struct {
 type nvdCVE struct {
 	ID        string `json:"id"`
 	Published string `json:"published"`
+	Modified  string `json:"lastModified"`
 	Metrics   struct {
 		V31 []nvdMetric `json:"cvssMetricV31"`
 		V40 []nvdMetric `json:"cvssMetricV40"`
@@ -188,7 +190,7 @@ type nvdMetric struct {
 // parseNVD takes the newest CVSS metric available (3.1, then 4.0, then 2.0)
 // and every CWE value NVD lists, without the "NVD-CWE-" placeholders.
 func parseNVD(c nvdCVE) *NVDRecord {
-	rec := &NVDRecord{ID: c.ID, Published: c.Published}
+	rec := &NVDRecord{ID: c.ID, Published: c.Published, Modified: c.Modified}
 	for _, set := range [][]nvdMetric{c.Metrics.V40, c.Metrics.V31, c.Metrics.V2} {
 		if len(set) > 0 {
 			d := set[0].CVSSData
@@ -228,6 +230,11 @@ func EnrichFromNVD(ctx context.Context, c *NVDClient, advs []model.Advisory) (fa
 			continue
 		}
 		a := &advs[i]
+		a.Records = append(a.Records, model.AdvisoryRecord{
+			Source: "nvd", ID: rec.ID, Published: rec.Published, Modified: rec.Modified,
+			Severity: unionSorted(nil, []string{rec.CVSSSeverity, rec.CVSSVector}),
+		})
+		a.Sources = normalizeSources(a.Source, append(a.Sources, "nvd"))
 		if len(a.CWE) == 0 {
 			a.CWE = append([]string(nil), rec.CWEs...)
 		}

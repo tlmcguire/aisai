@@ -8,7 +8,7 @@ import (
 // NVDClientFor returns the NVD client the configuration asks for, or nil when
 // NVD must not be asked: it is disabled, or the advisory layer is offline.
 func NVDClientFor(cfg *config.Config) *advisory.NVDClient {
-	if cfg == nil || !cfg.NVDEnabled || cfg.AdvisoryOffline {
+	if cfg == nil || !cfg.NVDEnabled || cfg.AdvisoryOffline || cfg.Offline {
 		return nil
 	}
 	return advisory.NewNVD(advisory.NVDOptions{APIKey: cfg.NVDAPIKey})

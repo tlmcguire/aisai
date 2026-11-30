@@ -17,6 +17,7 @@ import { useChatStore } from '../state/chat';
 import { renderAccessibility, renderEditorAppearance } from './accessibilitySettings';
 import { renderKeyboardSettings } from './keyboardSettings';
 import { renderLanguageSetting } from './languageSetting';
+import { createMCPActivityPanel, type MCPToolActivity } from './mcpActivity';
 import { h } from '../lib/dom';
 import { isMac } from '../lib/shortcuts';
 import { ACCENTS, DEFAULT_LAYOUT, LAYOUT_PRESETS, PANE_IDS, paneName, useUiStore, type SettingsSection } from '../state/ui';
@@ -418,6 +419,12 @@ export const SEARCHABLE_SETTINGS: readonly SettingSearchItem[] = [
 
   // MCP
   {
+    id: 'mcp-activity',
+    section: 'mcp',
+    titleKey: 'settings.mcpActivityTitle',
+    keywords: ['activity', 'MCP tool calls', 'audit log', 'history'],
+  },
+  {
     id: 'mcp-claude-code',
     section: 'mcp',
     titleKey: 'settings.navSectionMcp',
@@ -527,6 +534,9 @@ export function createSettingsDialog(
 ): { dispose: () => void } {
   const nav = h('nav', { class: 'pref-nav', 'aria-label': t('settings.navSections') });
   const pane = h('div', { class: 'pref-pane' });
+  const mcpActivity = createMCPActivityPanel(() =>
+    controller.clientRef.request<{ entries: MCPToolActivity[] }>('GET', '/api/config/mcp/activity'),
+  );
   const close = h(
     'button',
     { class: 'ghost icon pref-close', type: 'button', 'aria-label': t('settings.navClose'), title: t('settings.navCloseTitle') },
@@ -1612,6 +1622,7 @@ export function createSettingsDialog(
         class: 'pref-lede',
         text: t('settings.mcpLede'),
       }),
+      mcpActivity.element,
       ...blocks,
       h('p', { class: 'pref-hint', text: t('settings.mcpHint') }),
       h('h4', { text: t('settings.mcpToolCount') }),
@@ -1716,6 +1727,7 @@ export function createSettingsDialog(
         break;
       case 'mcp':
         content = renderMcp();
+        void mcpActivity.refresh();
         break;
       case 'appearance':
         content = renderAppearance();

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
@@ -78,7 +79,22 @@ func scanDatabase(root string) (int, time.Time) {
 			// A single unreadable entry must not abort the scan.
 			return nil
 		}
-		if info.IsDir() || filepath.Ext(path) != ".json" {
+		if info.Mode().IsRegular() && strings.HasSuffix(path, "-osv.sqlite") {
+			db, err := openSnapshot(path)
+			if err != nil {
+				return nil
+			}
+			defer db.Close()
+			var count int
+			if err := db.QueryRow("SELECT COUNT(DISTINCT id) FROM records").Scan(&count); err == nil {
+				total += count
+				if info.ModTime().After(updated) {
+					updated = info.ModTime()
+				}
+			}
+			return nil
+		}
+		if !info.Mode().IsRegular() || filepath.Ext(path) != ".json" {
 			return nil
 		}
 		if info.ModTime().After(updated) {

@@ -20,7 +20,9 @@ type Hub struct {
 	clients map[*client]struct{}
 
 	// sendTimeout bounds how long a slow client may block a broadcast.
-	sendTimeout time.Duration
+	sendTimeout   time.Duration
+	desktopMu     sync.Mutex
+	desktopOutput func(model.Event)
 }
 
 // client is one connected WebSocket peer.
@@ -110,11 +112,27 @@ func (h *Hub) handleClientMessage(c *client, data []byte) {
 	}
 }
 
+// SetDesktopOutput adds an event sink on the private desktop host pipe.
+func (h *Hub) SetDesktopOutput(send func(model.Event)) {
+	h.desktopMu.Lock()
+	defer h.desktopMu.Unlock()
+	h.desktopOutput = send
+}
+
+func (h *Hub) sendDesktop(ev model.Event) {
+	h.desktopMu.Lock()
+	defer h.desktopMu.Unlock()
+	if h.desktopOutput != nil {
+		h.desktopOutput(ev)
+	}
+}
+
 // Broadcast delivers an event to every subscribed client.
 //
 // Delivery is best-effort: a client whose send times out is dropped rather
 // than allowed to stall the broadcast.
 func (h *Hub) Broadcast(ev model.Event) {
+	h.sendDesktop(ev)
 	h.mu.RLock()
 	clients := make([]*client, 0, len(h.clients))
 	for c := range h.clients {
