@@ -80,7 +80,7 @@ func (g *goRegistry) Timeline(ctx context.Context, name string) ([]Release, erro
 // go command ignores them: only the main module's replace and exclude apply.
 // The notes say which were ignored.
 func (g *goRegistry) Requirements(ctx context.Context, name, version string) ([]Req, []string, error) {
-	data, err := g.goModFile(ctx, name, version)
+	data, err := g.ModuleManifest(ctx, name, version)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -91,9 +91,9 @@ func (g *goRegistry) Requirements(ctx context.Context, name, version string) ([]
 	return reqs, notes, nil
 }
 
-// goModFile downloads the go.mod of one module version and checks it against
+// ModuleManifest downloads the go.mod of one module version and checks it against
 // the checksum database.
-func (g *goRegistry) goModFile(ctx context.Context, name, version string) ([]byte, error) {
+func (g *goRegistry) ModuleManifest(ctx context.Context, name, version string) ([]byte, error) {
 	if err := validateGoModule(name, version); err != nil {
 		return nil, err
 	}

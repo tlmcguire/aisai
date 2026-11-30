@@ -2,14 +2,47 @@ package audit
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"strings"
 	"time"
 
+	"github.com/tlmcguire/aisai/internal/deps"
 	"github.com/tlmcguire/aisai/internal/model"
 	"github.com/tlmcguire/aisai/internal/registry"
 )
+
+// addGoModuleRequirements preserves the package's declared versions when the
+// resolved graph API has no answer. It uses the same checked parser as local
+// audits and leaves full transitive resolution visibly unavailable.
+func addGoModuleRequirements(ctx context.Context, reg registry.Registry, res *deps.Resolution) error {
+	source, ok := reg.(interface {
+		ModuleManifest(context.Context, string, string) ([]byte, error)
+	})
+	if !ok {
+		return errors.New("registry does not expose a verified go.mod")
+	}
+	root := res.Packages[0]
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	data, err := source.ModuleManifest(ctx, root.Name, root.Version)
+	if err != nil {
+		return err
+	}
+	requirements := parseGoModLock(string(data))
+	const maxRequirements = 150
+	if len(requirements) > maxRequirements {
+		res.Conflicts = append(res.Conflicts, "Go module requirement inventory reached the 150-requirement limit")
+		requirements = requirements[:maxRequirements]
+	}
+	res.Packages, res.Edges = goModGraph(root, requirements)
+	res.Source = "go-mod"
+	if len(requirements) > 0 {
+		res.Conflicts = append(res.Conflicts, "Go versions come from the published go.mod; transitive topology and replace or exclude directives are not resolved.")
+	}
+	return nil
+}
 
 // goModGraphTimeout bounds the `go mod graph` call. The first run of a
 // module can download module metadata from the proxy, so it is allowed a

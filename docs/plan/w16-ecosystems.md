@@ -51,7 +51,9 @@ Starting list, to confirm with the user:
 ### Dependency tree
 - [x] Lockfile parser (W14 pattern), or manifest resolution when no lockfile exists
       (`go.mod` require lines via the W14 parser, `TestParsePoetryPipfileGoAndPinned`; for a
-      published module, the tree comes from deps.dev, `TestGoAuditRunsEndToEndOnAFakeIndex`)
+      published module, a root-only response is augmented from the checksum-verified
+      `go.mod`, preserving declared versions and marking indirect relationships inferred.
+      `TestGoRootOnlyFallbackUsesVerifiedManifest` covers fallback and tamper handling.)
 - [x] Historical resolution where the registry has timestamps (W13 pattern). Go implements
       `Historian` (`Timeline`, `Requirements`) and `ResolveAt` dispatches to minimal version
       selection (D20): `TestGoHistoricalTreeUsesMinimalVersionSelection`,

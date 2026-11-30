@@ -271,7 +271,9 @@ export function createToolbar(controller: AppController, container: HTMLElement)
       : '';
     projectMeta.textContent = joinMessages(
       [
-        audit.version && audit.version !== 'local' ? `v${audit.version}` : '',
+        audit.version && audit.version !== 'local'
+          ? (audit.version.startsWith('v') ? audit.version : `v${audit.version}`)
+          : '',
         from,
         audit.truncated ? t('toolbar.partialCopy') : '',
         nested ? tn('toolbar.nestedReposSkipped', nested) : '',

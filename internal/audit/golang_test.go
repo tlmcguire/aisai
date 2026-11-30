@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -222,6 +223,46 @@ type registryFixtureTransport func(*http.Request) (*http.Response, error)
 
 func (f registryFixtureTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	return f(req)
+}
+
+func TestGoRootOnlyFallbackUsesVerifiedManifest(t *testing.T) {
+	const module, version = "example.com/root", "v1.0.0"
+	const manifest = "module example.com/root\n\nrequire (\n\texample.com/direct v1.2.0\n\texample.com/indirect v1.3.0 // indirect\n)\n"
+	for _, tampered := range []bool{false, true} {
+		reg, err := registry.NewGo(registry.GoOptions{Transport: registryFixtureTransport(func(req *http.Request) (*http.Response, error) {
+			var text string
+			switch req.URL.Host + req.URL.Path {
+			case "proxy.golang.org/" + module + "/@v/" + version + ".mod":
+				text = manifest
+				if tampered {
+					text += "// changed"
+				}
+			case "sum.golang.org/lookup/" + module + "@" + version:
+				text = "1\n" + module + " " + version + "/go.mod " + registry.GoModFileHash([]byte(manifest)) + "\n"
+			default:
+				t.Fatalf("unexpected request %s", req.URL)
+			}
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(text))}, nil
+		})})
+		if err != nil {
+			t.Fatal(err)
+		}
+		root := model.Package{PURL: model.PackageURLFor(registry.Go, module, version), Ecosystem: registry.Go, Name: module, Version: version, Direct: true}
+		res := &deps.Resolution{Packages: []model.Package{root}, Source: deps.SourceRootOnly}
+		err = addGoModuleRequirements(context.Background(), reg, res)
+		if tampered {
+			if !errors.Is(err, registry.ErrChecksum) || res.Source != deps.SourceRootOnly || len(res.Packages) != 1 {
+				t.Fatalf("modified manifest produced %+v, error %v", res, err)
+			}
+			continue
+		}
+		if err != nil || res.Source != "go-mod" || len(res.Edges) != 2 || len(res.Packages) != 3 {
+			t.Fatalf("verified manifest produced %+v, error %v", res, err)
+		}
+		if !res.Packages[1].Direct || res.Edges[1].Kind != "inferred" || res.Packages[2].Direct {
+			t.Fatalf("manifest directness was lost: %+v", res)
+		}
+	}
 }
 
 func TestGoAuditWithPublishedModuleFixture(t *testing.T) {
