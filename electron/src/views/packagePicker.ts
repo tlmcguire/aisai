@@ -1,5 +1,5 @@
 import type { AppController } from '../app';
-import type { Ecosystem, LinkInfo } from '../api/types';
+import type { Audit, Ecosystem, LinkInfo } from '../api/types';
 import { h } from '../lib/dom';
 import { t } from '../lib/i18n';
 import { useAuditStore } from '../state/audit';
@@ -42,6 +42,14 @@ export const ECOSYSTEMS = (): Array<{ id: Ecosystem; label: string; example: str
   { id: 'gem', label: 'RubyGems', example: 'rack' },
   { id: 'composer', label: 'Packagist', example: 'symfony/console' },
 ];
+
+/** Display the recorded source for both new and restored audits. */
+export function auditSourceLabel(audit: Pick<Audit, 'source' | 'ecosystem'>): string {
+  if (audit.source === 'local') return t('toolbar.sourceFolder');
+  if (audit.source === 'git' || audit.source === 'repo') return t('toolbar.sourceRepository');
+  const id = audit.ecosystem || audit.source || 'pypi';
+  return ECOSYSTEMS().find((ecosystem) => ecosystem.id === id)?.label ?? id;
+}
 
 /** Coalesce edits to a pasted link before parsing it. */
 const LINK_DELAY_MS = 250;

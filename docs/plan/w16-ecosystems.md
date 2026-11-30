@@ -27,7 +27,8 @@ Starting list, to confirm with the user:
        Live desktop verification downloaded `golang.org/x/text@v0.3.7`, verified its
        `go.mod`, and showed the pinned `golang.org/x/tools` dependency and live OSV advisories.
 2. [ ] Maven: Maven Central source acquisition, Gradle lockfiles, parent POMs and BOMs
-       are implemented. Live registry verification and runtime-selected profiles remain open.
+       are implemented and the live registry verification passed. Runtime-selected profiles
+       remain open.
 3. [x] RubyGems: `Gemfile.lock` and checksummed `.gem` acquisition.
 4. [x] Packagist (PHP): `composer.lock` and verified release acquisition.
 5. [x] NuGet: `packages.lock.json` and checksummed `.nupkg` acquisition.
@@ -94,7 +95,7 @@ Starting list, to confirm with the user:
 
 ## Acceptance criteria (per ecosystem)
 
-- [ ] A real package pulls, scans and shows its tree, with its advisories, end to end against
+- [x] A real package pulls, scans and shows its tree, with its advisories, end to end against
       the public endpoints. `TestGoAuditWithPublishedModuleFixture` acquires the authentic ZIP,
       verifies it against the published h1 checksum and joins an offline test advisory to the
       package in the graph. The test replays the proxy, checksum and dependency HTTP endpoints.
@@ -104,11 +105,29 @@ Starting list, to confirm with the user:
       desktop on 2026-11-30, with 1,014 files, one declared dependency, and CVE-2022-32149
       among the advisories. Full transitive topology for current Go registry audits remains
       unavailable when only the root module's manifest was resolved.
+
 - [x] A tampered artifact (wrong checksum) is refused with a clear error
       (`TestGoAuditRefusesATamperedArchive`: the audit fails with "failed its checksum check",
       and nothing is extracted. `TestMavenRequiresAValidPublishedSourceChecksum` covers
       tampering, malformed or missing sidecars and legacy SHA-1 verification.)
 - [x] Its PURL round-trips through the SBOM export (`TestGoPURLSurvivesCycloneDXExport`)
+
+## Live desktop verification
+
+Native desktop checks on 2026-11-30 pulled and scanned each release below and completed a
+live OSV check. The four graphs with no resolved dependency edges each showed the audited package.
+
+| Registry | Release | Files |
+|---|---|---:|
+| Go module proxy | `golang.org/x/text@v0.3.7` and its pinned `golang.org/x/tools` requirement | 1,014 |
+| Maven Central | `org.slf4j:slf4j-api@2.0.16` | 47 |
+| RubyGems | `power_assert@1.1.3` | 9 |
+| Packagist | `psr/log@3.0.2` | 8 |
+| NuGet | `IsExternalInit@1.0.3` | 10 |
+
+The NuGet run used the release that includes C# sources. `Humanizer.Core@2.14.1` also
+passed live checksum verification and advisory lookup, with its package manifest visible
+and a root-only dependency result.
 
 ## Go modules: what was built
 
@@ -145,7 +164,7 @@ Starting list, to confirm with the user:
   [Maven model reference](https://maven.apache.org/ref/current/maven-model/maven.html)
 - `TestMavenAuditAcquiresSourceAndJoinsAdvisories` covers version lookup, a three-package graph,
   checksummed Java extraction and scanning, and OSV attribution against replayed responses.
-  A live Maven Central run remains open.
+  The desktop also passed a live Maven Central run on SLF4J 2.0.16.
 
 ## Notes
 
