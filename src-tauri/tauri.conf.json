@@ -4,8 +4,8 @@
   "version": "0.8.0",
   "identifier": "dev.aisai.app",
   "build": {
-    "beforeDevCommand": "npm --prefix electron run dev:vite",
-    "beforeBuildCommand": "npm --prefix electron run build:renderer",
+    "beforeDevCommand": "npm run dev:vite",
+    "beforeBuildCommand": "npm run build:renderer",
     "devUrl": "http://localhost:5273",
     "frontendDist": "../electron/dist/renderer"
   },
