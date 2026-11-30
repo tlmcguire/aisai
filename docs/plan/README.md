@@ -15,8 +15,8 @@ Tracking for the AISAI desktop app and Go backend.
 
 ## Workstream status
 
-On 2026-11-30, **16 workstream items and 3 dashboard checks remain open**. W16 now has
-published release fixtures across the five new ecosystems. The Bandit
+On 2026-11-30, **15 workstream items and 3 dashboard checks remain open**. W16 now has
+published release fixtures across the five new ecosystems and live Go audit evidence. The Bandit
 parity gate passed on both severity thresholds, and W11's survey measured structured symbol
 and module coverage in 200 public advisories. The native
 macOS Tauri build passed the AST layout and keyboard walkthrough and the full
@@ -46,7 +46,7 @@ Completed audits now reopen with their dependency graph, advisory history and fi
 | W13 | Historical dependency resolution | [w13-historical-resolution.md](w13-historical-resolution.md) | ✅ done | 21/21 | W1, W14 |
 | W14 | Transitive coverage & lockfiles | [w14-transitive-lockfiles.md](w14-transitive-lockfiles.md) | ✅ done | 23/23 | W1 |
 | W15 | Advisory & risk sources | [w15-advisory-sources.md](w15-advisory-sources.md) | ✅ done | 20/20 | W7 |
-| W16 | More ecosystems | [w16-ecosystems.md](w16-ecosystems.md) | 🔄 in progress | 16/20 | W1, W14, W15 |
+| W16 | More ecosystems | [w16-ecosystems.md](w16-ecosystems.md) | 🔄 in progress | 17/20 | W1, W14, W15 |
 | W17 | Monitoring, re-checks & local projects | [w17-monitoring-local.md](w17-monitoring-local.md) | ✅ done | 17/17 | W13, W15 |
 | W18 | Syntax highlighting & inline diagnostics | [w18-syntax-highlighting.md](w18-syntax-highlighting.md) | ✅ done | 30/30 | W3 |
 | W19 | Debug terminal, diagnostics & pre-prod checks | [w19-debug-diagnostics.md](w19-debug-diagnostics.md) | ✅ done | 23/23 | W3, W18 |
