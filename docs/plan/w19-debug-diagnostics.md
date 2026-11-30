@@ -74,11 +74,14 @@ pre-flight checks for local projects.
       Python tracebacks, and Rust/Cargo diagnostics
 - [x] Unit tests verifying local-only enforcement (refuses execution on PyPI/npm/cargo/git audits)
 - [x] Frontend unit tests for the Problems panel filtering, sorting, and jump-to-line navigation
-- [ ] End-to-end test: introduce a compile or runtime error in a local fixture project, run the
+- [x] End-to-end test: introduce a compile or runtime error in a local fixture project, run the
       check, verify the diagnostic appears in Problems and links to the exact line in the editor.
       `TestChecksLocalOnlyEnforcement` ran the real Go compiler, opened the reported line through
       the file API, saved the fix through the editor API, and verified the subsequent check passed.
-      The native Problems-panel scenario still needs a successful desktop runner.
+      On 2026-11-30 the native macOS Tauri app reported an undefined variable in the fixture at
+      line 2, column 19. Clicking the Problems row opened the marked source. After removing the
+      reference and saving with Cmd+S, rerunning the check passed both Go vet and Go test and
+      cleared the Problems row and inline marker. The original fixture still contained the error.
 
 ## Acceptance criteria
 

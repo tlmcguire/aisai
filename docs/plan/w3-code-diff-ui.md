@@ -84,18 +84,22 @@ viewer: code, syntax tree, and proposed diffs, beside a triage rail.
 
 - [x] Clicking a package node loads its file tree and findings
 - [x] Clicking a finding opens the file at the right line with the line highlighted
-- [ ] The AST tree is readable at 100% zoom without horizontal scrolling
+- [x] The AST tree is readable at 100% zoom without horizontal scrolling
 - [x] A proposed fix renders as a valid unified diff with correct colors
 - [x] No text fails WCAG AA contrast in the dark theme
 - [x] The layout does not break at 1024px width
-- [ ] The app is usable with keyboard only for the main flows
+- [x] The app is usable with keyboard only for the main flows
 
 ## Notes
 
 - The dependency graph scopes both panes by PURL. The `package-scope` regression covers applying and
   clearing the scope. The command palette opens with Cmd+K outside editable controls and Cmd+Shift+P
   everywhere. Cmd+F focuses findings and G then F focuses files. The AST tab shows the current file
-  beside the tree. The visual 100% zoom and keyboard-only desktop walkthrough remain open.
+  beside the tree. On 2026-11-30 the native macOS Tauri build displayed the Go fixture’s source
+  and AST side by side at default zoom with the node labels and line ranges fully visible.
+  The native keyboard walkthrough covered opening a project, using the command palette to filter
+  findings and focus the file tree, selecting a file with arrow keys and Enter, switching between
+  Code and AST, and saving an edit. The renderer suite exercises the remaining command bindings.
 - `test/keyboard-navigation.test.ts` covers the keyboard commands in the renderer, including
   moving from AST children to parents, expanding and collapsing nodes, and opening the source line.
   `e2e/audit-flow.spec.ts` runs the keyboard path and checks AST overflow in the desktop shell.

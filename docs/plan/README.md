@@ -15,7 +15,9 @@ Tracking for the AISAI desktop app and Go backend.
 
 ## Workstream status
 
-On 2026-11-29, **22 workstream items and 5 dashboard checks remain open**. Fresh
+On 2026-11-30, **19 workstream items and 4 dashboard checks remain open**. The native
+macOS Tauri build passed the AST layout and keyboard walkthrough and the full
+diagnostic, edit, save and recheck workflow. On 2026-11-29, fresh
 SARIF and CycloneDX exports validated against local copies of the published
 schemas. A DefectDojo checkout audit produced the same 754 dependency identities
 from the Git clone and local directory. Focused tests also verified offline static
@@ -28,7 +30,7 @@ Completed audits now reopen with their dependency graph, advisory history and fi
 | W0 | Foundations | [w0-foundations.md](w0-foundations.md) | 🔄 in progress | 49/50 | — |
 | W1 | Package acquisition & graph | [w1-package-graph.md](w1-package-graph.md) | ✅ done | 48/48 | — |
 | W2 | SAST engine | [w2-sast-engine.md](w2-sast-engine.md) | ✅ done | 59/59 | — |
-| W3 | Code / AST / Diff UI | [w3-code-diff-ui.md](w3-code-diff-ui.md) | 🔄 in progress | 58/60 | — |
+| W3 | Code / AST / Diff UI | [w3-code-diff-ui.md](w3-code-diff-ui.md) | ✅ done | 60/60 | — |
 | W4 | LLM provider & detection | [w4-llm-detection.md](w4-llm-detection.md) | 🔄 in progress | 53/54 | — |
 | W5 | Index & chat | [w5-index-chat.md](w5-index-chat.md) | 🔄 in progress | 55/56 | — |
 | W6 | Patch loop | [w6-patch-loop.md](w6-patch-loop.md) | ✅ done | 31/31 | — |
@@ -44,7 +46,7 @@ Completed audits now reopen with their dependency graph, advisory history and fi
 | W16 | More ecosystems | [w16-ecosystems.md](w16-ecosystems.md) | 🔄 in progress | 15/20 | W1, W14, W15 |
 | W17 | Monitoring, re-checks & local projects | [w17-monitoring-local.md](w17-monitoring-local.md) | ✅ done | 17/17 | W13, W15 |
 | W18 | Syntax highlighting & inline diagnostics | [w18-syntax-highlighting.md](w18-syntax-highlighting.md) | ✅ done | 30/30 | W3 |
-| W19 | Debug terminal, diagnostics & pre-prod checks | [w19-debug-diagnostics.md](w19-debug-diagnostics.md) | 🔄 in progress | 22/23 | W3, W18 |
+| W19 | Debug terminal, diagnostics & pre-prod checks | [w19-debug-diagnostics.md](w19-debug-diagnostics.md) | ✅ done | 23/23 | W3, W18 |
 
 W11–W17 were added on 2026-11-23 from the known-limitations list in the root `README.md` and a
 review of the code. The suggested order is W14 first (reachability needs the complete tree), then W11 (reachability),
@@ -132,8 +134,8 @@ specific place in the new code. Use the mapping table in §6 of the plan.
 - [x] F§1.8 — target package is never installed or executed
 - [x] F§1.9 — n/a (Dash removed)
 - [x] F§1.10 — dependency nodes keyed by PURL, version conflicts visible
-- [ ] F§2.1 — AST view is readable, with a code view beside it. Source is beside the tree, and
-      the native 100% zoom acceptance check is tracked in W3.
+- [x] F§2.1 — AST view is readable, with a code view beside it. The W3 walkthrough verified both
+      panes at default zoom in the native Tauri build.
 - [x] F§2.2 — all UI text passes contrast checks
 - [x] F§2.3 — single flex root, no absolute positioning
 - [x] F§2.4 — no silently dropped style properties
