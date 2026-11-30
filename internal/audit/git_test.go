@@ -74,14 +74,17 @@ func TestGitAuditEnumeratesDependenciesLikeLocal(t *testing.T) {
 	git("init", "-q")
 	writeFile(t, src, "app.py", "import django\n")
 	writeFile(t, src, "requirements.txt", "Django==4.2.11\nrequests==2.31.0\n")
-	writeFile(t, src, "frontend/package.json", `{"name":"ui","dependencies":{"lodash":"4.17.21"}}`)
-	writeFile(t, src, "frontend/package-lock.json", `{
+	writeFile(t, src, "services/frontend/package.json", `{"name":"ui","dependencies":{"lodash":"4.17.21"}}`)
+	writeFile(t, src, "services/frontend/package-lock.json", `{
   "lockfileVersion": 3,
   "packages": {
     "": {"name": "ui", "dependencies": {"lodash": "4.17.21"}},
     "node_modules/lodash": {"version": "4.17.21"}
   }
 }`)
+	writeFile(t, src, "services/worker/pyproject.toml", "[project]\ndependencies = [\"httpx>=0.27\"]\n")
+	writeFile(t, src, "services/frontend/pyproject.toml", "[project]\ndependencies = [\"jinja2>=3\"]\n")
+	writeFile(t, src, "services/worker/node_modules/ignored/package.json", `{"dependencies":{"ignored":"1.0.0"}}`)
 	git("add", "-A")
 	git("commit", "-q", "-m", "init")
 
@@ -122,8 +125,14 @@ func TestGitAuditEnumeratesDependenciesLikeLocal(t *testing.T) {
 	}
 	gotGit := collectDeps(gitPkgs)
 	gotLocal := collectDeps(localPkgs)
-	if len(gotGit) != 3 {
-		t.Fatalf("git deps = %v, want 3 (Django, requests, lodash)", gotGit)
+	want := []string{"pkg:pypi/django@4.2.11", "pkg:pypi/requests@2.31.0", "pkg:npm/lodash@4.17.21", string(model.PackageURLFor("pypi", "httpx", ">=0.27")), string(model.PackageURLFor("pypi", "jinja2", ">=3"))}
+	if len(gotGit) != len(want) {
+		t.Fatalf("git deps = %v, want %v", gotGit, want)
+	}
+	for _, id := range want {
+		if !gotGit[id] {
+			t.Errorf("git audit missing %s", id)
+		}
 	}
 	if len(gotGit) != len(gotLocal) {
 		t.Fatalf("git deps (%v) != local deps (%v)", gotGit, gotLocal)

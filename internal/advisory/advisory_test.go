@@ -698,7 +698,7 @@ func TestAffectsVersion(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := affectsVersion(tc.vuln, tc.version); got != tc.want {
+			if got := affectsVersion(tc.vuln, "PyPI", tc.version); got != tc.want {
 				t.Fatalf("affectsVersion = %v, want %v", got, tc.want)
 			}
 		})

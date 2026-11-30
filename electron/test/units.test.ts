@@ -182,6 +182,21 @@ describe('the dependency path and package queries', () => {
     expect(packageNameFromQuery('lodash@4.17.21')).toBe('lodash');
     expect(packageNameFromQuery('@types/node@20.1.0')).toBe('@types/node');
     expect(packageNameFromQuery('  "MarkupSafe"  ')).toBe('MarkupSafe');
+    expect(packageNameFromQuery('pkg:npm/%40types/node@20.1.0')).toBe('@types/node');
+    expect(packageNameFromQuery('pkg:golang/github.com/rs/zerolog@v1.34.0')).toBe('github.com/rs/zerolog');
+    expect(packageNameFromQuery('https://pkg.go.dev/github.com/rs/zerolog@v1.34.0/log')).toBe('github.com/rs/zerolog');
+    expect(packageNameFromQuery('require github.com/rs/zerolog v1.34.0')).toBe('github.com/rs/zerolog');
+    expect(packageNameFromQuery('pkg:maven/org.example/library@1.2.0')).toBe('org.example:library');
+    expect(packageNameFromQuery('https://central.sonatype.com/artifact/org.example/library/1.2.0')).toBe('org.example:library');
+    expect(packageNameFromQuery('org.example:library:1.2.0')).toBe('org.example:library');
+    expect(packageNameFromQuery('gem "rack", "~> 2.2"')).toBe('rack');
+    expect(packageNameFromQuery('https://rubygems.org/gems/rack/versions/2.2.0')).toBe('rack');
+    expect(packageNameFromQuery('composer require symfony/console:^7')).toBe('symfony/console');
+    expect(packageNameFromQuery('https://packagist.org/packages/symfony/console')).toBe('symfony/console');
+    expect(packageNameFromQuery('pkg:composer/symfony/console@v7.0.0')).toBe('symfony/console');
+    expect(packageNameFromQuery('<PackageReference Include="Newtonsoft.Json" Version="13.0.3" />')).toBe('Newtonsoft.Json');
+    expect(packageNameFromQuery('https://www.nuget.org/packages/Newtonsoft.Json/13.0.3')).toBe('Newtonsoft.Json');
+    expect(packageNameFromQuery('pkg:composer/%ZZ/console@v7.0.0')).toBe('');
   });
 
   it('matches names the way Python normalises them, and suggests close spellings', async () => {

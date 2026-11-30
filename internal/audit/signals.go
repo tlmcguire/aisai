@@ -13,23 +13,31 @@ import (
 //
 // The install-hook scan needs the extracted source, so it runs only when the
 // archive is on disk. Archives often wrap their files in one folder
-// (npm's "package/", for example), so the hook scan looks at the extraction
-// root and its immediate subfolders. The typosquat check needs only the name.
+// (npm's "package/", for example), so the hook scan handles that as well.
+// The typosquat check needs only the name.
 //
 // A signal is a cautious observation, never a confirmed attack; each one
 // carries its own false-positive note from the malicious package.
-func packageSignals(dir string, p model.Package) []malicious.Signal {
+func packageSignals(root, dir string, p model.Package) []malicious.Signal {
 	eco := registry.Normalize(p.Ecosystem)
 	var out []malicious.Signal
 	if dir != "" {
-		out = append(out, malicious.ScanInstallHooks(dir, eco)...)
-		if entries, err := os.ReadDir(dir); err == nil {
-			for _, e := range entries {
-				if e.IsDir() {
-					out = append(out, malicious.ScanInstallHooks(filepath.Join(dir, e.Name()), eco)...)
+		if entries, err := os.ReadDir(dir); err == nil && len(entries) == 1 && entries[0].IsDir() {
+			dir = filepath.Join(dir, entries[0].Name())
+		}
+		signals := malicious.ScanInstallHooks(dir, eco)
+		for i := range signals {
+			for j, evidence := range signals[i].Evidence {
+				if evidence.File == "" {
+					continue
+				}
+				rel, err := filepath.Rel(root, filepath.Join(dir, filepath.FromSlash(evidence.File)))
+				if err == nil {
+					signals[i].Evidence[j].File = filepath.ToSlash(rel)
 				}
 			}
 		}
+		out = append(out, signals...)
 	}
 	out = append(out, malicious.CheckTyposquat(eco, p.Name)...)
 	return out
@@ -46,12 +54,12 @@ func (m *Manager) dependencySignalAdvisories(a *Audit, pkgs []model.Package) map
 		}
 		dir := ""
 		if p.Source == "" || p.Source == "registry" {
-			candidate := filepath.Join(sandboxDir(a.Root), safeDirName(p.Name, p.Version))
+			candidate := filepath.Join(sandboxDir(a.Root), safePackageDirName(p.Name, p.Version, p.Ecosystem))
 			if info, err := os.Stat(candidate); err == nil && info.IsDir() {
 				dir = candidate
 			}
 		}
-		for _, sig := range packageSignals(dir, p) {
+		for _, sig := range packageSignals(a.Root, dir, p) {
 			out[p.PURL] = append(out[p.PURL], sig.ToAdvisory(p.PURL))
 		}
 	}

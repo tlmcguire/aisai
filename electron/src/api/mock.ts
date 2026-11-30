@@ -632,7 +632,11 @@ const SECURITY_PY_LINES = [
   '    return hmac.compare_digest(str(a), str(b))',
 ];
 
-const FILE_TREE: FileNode = {
+function mockPackageFiles(node: FileNode): FileNode {
+  return { ...node, package: GRAPH.nodes[0].id, children: node.children?.map(mockPackageFiles) };
+}
+
+const FILE_TREE: FileNode = mockPackageFiles({
   name: 'flask-2.0.0',
   path: '',
   type: 'dir',
@@ -731,7 +735,7 @@ const FILE_TREE: FileNode = {
       size: 2044,
     },
   ],
-};
+});
 
 const FILE_CONTENTS: Record<string, FileContent> = {
   'flask/security.py': {
@@ -1208,6 +1212,9 @@ export class MockApi {
 
       if (method === 'POST' && tail === 'apply-patch') {
         return this.applyPatch(body) as Promise<T>;
+      }
+      if (method === 'POST' && tail === 'reject-patch') {
+        return this.ok<T>(undefined as T);
       }
 
       if (method === 'GET' && tail === 'changes') {

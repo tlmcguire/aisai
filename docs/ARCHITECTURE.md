@@ -36,7 +36,7 @@ displays strings that the backend has already decided are safe to display.
 | `internal/chat` | Retrieval-augmented chat over one audited package: query expansion, hybrid retrieval, injection quarantine, context pack, model call, citations. |
 | `internal/config` | Configuration loading (defaults → file → environment → flags) and `Redacted()`, the only way a configuration leaves the process. |
 | `internal/deps` | Dependency resolution from deps.dev, with PyPI metadata as a fallback. Never installs anything. |
-| `internal/findings` | The SQLite findings store, with triage state, filtering and SARIF / JSON export. |
+| `internal/findings` | SQLite findings, triage state and audit inventory, with filtering and SARIF / JSON export. |
 | `internal/index` | The retrieval index: FTS5 keyword search, embedding cache, vector store, and RRF fusion of the two rankings. |
 | `internal/llm` | The model providers: Ollama (local, default) and an OpenAI-compatible BYOK client, behind one `Provider` interface. |
 | `internal/mcp` | The MCP server: JSON-RPC 2.0 over stdio, the tool registry and the fourteen AISAI tools. |

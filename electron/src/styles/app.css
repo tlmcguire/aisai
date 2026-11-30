@@ -356,6 +356,22 @@ button.tiny.is-armed {
   min-width: 0;
 }
 
+.picker-label {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.picker-label .picker-search {
+  padding: 0 4px;
+  font-size: 10px;
+}
+
+.picker-search[hidden] {
+  display: none;
+}
+
 .picker {
   position: relative;
   display: flex;
@@ -1090,6 +1106,30 @@ button.tiny.is-armed {
 /* AST tree                                                            */
 /* ------------------------------------------------------------------ */
 
+.ast-split {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+
+.ast-split.has-source {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.ast-source {
+  margin: 0;
+  padding: var(--space-2);
+  overflow: auto;
+  border-inline-end: 1px solid var(--border);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+}
+
 .ast-tree {
   padding: var(--space-2) var(--space-2) var(--space-5);
   font-family: var(--font-mono);
@@ -1102,27 +1142,28 @@ button.tiny.is-armed {
 
 .ast-row {
   --depth: 0;
+  --ast-indent: min(calc(var(--depth) * 1.1rem + 4px), 22%);
   position: relative;
   display: flex;
   align-items: center;
   gap: var(--space-2);
-  padding: 1px 6px 1px calc(var(--depth) * 1.1rem + 4px);
+  padding: 1px 6px 1px var(--ast-indent);
   border-radius: var(--radius-sm);
   cursor: pointer;
-  white-space: nowrap;
+  flex-wrap: wrap;
   transition: background var(--dur-fast) var(--ease-out);
   animation: row-in var(--dur-base) var(--ease-out) backwards;
   animation-delay: calc(min(var(--i, 0), 24) * 14ms);
 }
 
-/* One guide line per ancestor level, so the nesting reads at a glance. */
+/* Cap the ancestor guides at the same indentation used by the row. */
 .ast-row::before {
   content: '';
   position: absolute;
   top: 0;
   bottom: 0;
   left: 4px;
-  width: calc(var(--depth) * 1.1rem);
+  width: max(0px, calc(var(--ast-indent) - 4px));
   background: repeating-linear-gradient(
     90deg,
     var(--border) 0 1px,
@@ -1180,7 +1221,9 @@ button.tiny.is-armed {
 }
 
 .ast-row .type {
-  flex: 0 0 auto;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
   font-size: var(--text-sm);
   border-radius: var(--radius-sm);
   padding: 0 0.4rem;
@@ -1191,8 +1234,7 @@ button.tiny.is-armed {
 .ast-row .label {
   flex: 1 1 auto;
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  overflow-wrap: anywhere;
   color: var(--fg);
 }
 
@@ -1435,6 +1477,18 @@ button.tiny.is-armed {
   display: flex;
   gap: var(--space-2);
   flex-wrap: wrap;
+}
+
+.finding-card .finding-call-paths {
+  margin-top: var(--space-2);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+
+.finding-call-paths ul,
+.finding-call-paths ol {
+  margin: var(--space-1) 0;
+  padding-inline-start: var(--space-4);
 }
 
 .finding-card .actions {
@@ -2470,6 +2524,20 @@ dialog.prefs.is-translating::before {
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
+}
+.mcp-activity-list {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  max-height: 14rem;
+  overflow-y: auto;
+  font-size: var(--text-sm);
+}
+.mcp-activity-list li {
+  flex-wrap: wrap;
+  min-height: 2rem;
+  padding-block: var(--space-1);
+  border-bottom: 1px solid var(--border);
 }
 .pref-form {
   display: grid;
@@ -5663,6 +5731,14 @@ body.is-moving-pane * {
   border-top: 1px solid var(--border);
   padding: 4px 10px;
   font-size: 11px;
+}
+.problems-check-output {
+  margin: 4px 0 0;
+  max-height: 110px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-family: var(--font-mono);
 }
 .problems-log-list {
   list-style: none;

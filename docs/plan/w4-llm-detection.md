@@ -3,7 +3,7 @@
 **Goal:** a provider-agnostic LLM client (local Ollama + optional BYOK) driving a two-stage
 detect → verify pipeline that produces triage-ready findings with patches.
 
-**Status:** 🔄 in progress — pipeline shipped and verified; 14 boxes open (see Notes).
+**Status:** 🔄 in progress — live model repeatability remains to be measured.
 **Depends on:** W2
 **Blocks:** W5, W6, W8, W9
 
@@ -18,8 +18,8 @@ detect → verify pipeline that produces triage-ready findings with patches.
   - [x] `Health(ctx) error`
 - [x] `internal/llm/ollama.go` — Ollama implementation
 - [x] `internal/llm/openai.go` — OpenAI-compatible implementation (BYOK)
-- [ ] Provider registry + selection by config
-- [ ] Per-provider timeouts, retry with backoff, and a circuit breaker
+- [x] Select supported providers through config and the switchable provider registry
+- [x] Per-provider timeouts, retry with backoff, and a circuit breaker
 - [x] **F§3.4** — `num_ctx` set explicitly (default 8192); never rely on the Ollama default of 2048
 - [x] `temperature: 0` and a fixed `seed` for reproducibility
 - [x] Support the `think` toggle for reasoning-capable models (discover via `/api/show`)
@@ -34,14 +34,15 @@ detect → verify pipeline that produces triage-ready findings with patches.
 - [x] Multi-host failover (the legacy app tried `host.containers.internal`, `127.0.0.1`, …)
 
 ### Prompting
-- [ ] `internal/llm/prompts.go` — prompt construction
+- [x] Prompt construction in `internal/scan/prompts.go`
 - [x] **F§3.1** — real system/user message roles (not `<system>` tags inside a user string)
-- [ ] **F§3.5** — CWE taxonomy guidance injected
-- [ ] Few-shot examples: 2–3 (vulnerable, patched) pairs drawn from `bench/train/`
+- [x] **F§3.5** — CWE taxonomy guidance injected
+- [x] Select two or three curated Python remediation pairs from `bench/train/` for desktop scans
 - [x] **F§3.9** — prompt treats code as data, never instructions (injection defense)
-- [ ] Few-shot pairs are selected by **CWE similarity**, not random
-- [ ] Prompt versioning: every prompt carries a version string, recorded on each finding
-- [ ] Token-budget guard: chunks are sized to fit the model's context with headroom
+- [x] Rank few-shot pairs by CWE match with the static analyzer's classifications
+- [x] Scan prompts carry a version string recorded in finding evidence and SARIF
+      (`TestOpenMigratesPromptVersionAndPreservesTriage` covers SQLite persistence).
+- [x] Size model requests conservatively and split oversized chunks at line boundaries
 
 ### Detection schema
 - [x] `internal/llm/schema.go` — JSON Schema for the detection response
@@ -60,14 +61,14 @@ detect → verify pipeline that produces triage-ready findings with patches.
 - [x] Confidence is recalibrated by the verification outcome
 - [x] **F§4.4** — the model stays warm across chunks; no per-file process spawn
 - [x] Concurrency-limited worker pool (respect the provider's capacity)
-- [ ] Cache results keyed by `(content_hash, model, prompt_version)` — a re-scan of unchanged
-      code is free
+- [x] Cache unchanged desktop scan requests by prompt content, model, settings, and provider revision
+
 - [x] Cancellation propagates to in-flight requests
 
 ### Prompt variants
-- [ ] Separate "is this vulnerable?" and "is this patched?" prompts — they are different
+- [x] Separate "is this vulnerable?" and "is this patched?" prompts — they are different
       difficulty tasks (arXiv:2503.17885)
-- [ ] A whole-file prompt variant kept as a fallback / A-B baseline
+- [x] A whole-file prompt variant kept as a fallback / A-B baseline
 
 ### API
 - [x] `POST /api/audits/{id}/llm` → run LLM detection over the audit (or one file)
@@ -78,9 +79,9 @@ detect → verify pipeline that produces triage-ready findings with patches.
 ## Acceptance criteria
 
 - [x] A scan produces findings with CWE, severity, and confidence populated
-- [ ] A finding's proposed patch is a syntactically valid unified diff (where the model produces one)
+- [x] A finding's proposed patch is a syntactically valid unified diff (where the model produces one)
 - [ ] The same package + model + prompt version produces identical findings across runs
-- [ ] Long files are not silently truncated (verify the `num_ctx` guard)
+- [x] Oversized chunks split without dropping lines. An indivisible prompt that cannot fit returns a budget error.
 - [x] Disabling the provider yields a clear, actionable error, not a crash
 - [x] The legacy app's `DISABLE_LLM` behavior is preserved as a first-class config option
 
@@ -114,32 +115,25 @@ chunk.
 **Name changes:** the prompts landed in `internal/scan/prompts.go` and the schemas in
 `internal/scan/detect.go`, not in `internal/llm/prompts.go` and `internal/llm/schema.go`.
 
-**Left unticked (14):**
-- *Provider registry + selection by config* — selection exists (in `cmd/aisai-server/main.go`:
-  BYOK if configured, otherwise Ollama) but there is no registry abstraction.
-- *Per-provider timeouts, retry with backoff, and a circuit breaker* — timeouts and backoff
-  exist (`internal/llm/provider.go`, `internal/llm/ollama.go`); there is **no circuit breaker**.
-- *F§3.5 — CWE taxonomy guidance injected* — the prompt asks for "the most specific CWE that
-  applies"; no taxonomy is injected.
-- *Few-shot examples: 2–3 (vulnerable, patched) pairs drawn from `bench/train/`* — the mechanism
-  exists (`Detector.WithFewShot`, and the prompt renders up to three pairs) but nothing loads
-  examples from `bench/train/`; the detector is built without them.
-- *Few-shot pairs are selected by CWE similarity* — not implemented.
-- *Prompt versioning: every prompt carries a version string, recorded on each finding* —
-  `scan.PromptVersion` exists ("2026.11.1") but `model.Finding` has no field to carry it.
-- *Token-budget guard* — `num_ctx` is sent explicitly, but nothing truncates or splits a chunk
-  that does not fit the context.
-- *Cache results keyed by `(content_hash, model, prompt_version)`* — no result cache in
-  `internal/scan`; only the *embedding* cache in `internal/index` exists.
-- *Separate "is this vulnerable?" and "is this patched?" prompts* — not implemented.
-- *A whole-file prompt variant kept as a fallback / A-B baseline* — not implemented.
-- *A finding's proposed patch is a syntactically valid unified diff* — the field exists and
-  `internal/patch` validates diffs, but no live model was available in this pass, so the claim
-  could not be verified.
-- *The same package + model + prompt version produces identical findings across runs* — no
-  determinism test exists and no live model was available to check it.
-- *Long files are not silently truncated (verify the `num_ctx` guard)* — there is no guard to
-  verify; chunk content is never truncated, so a long chunk is sent whole.
+
+### Updated verification (2026-11-28)
+
+Ollama and the OpenAI-compatible provider use request timeouts, retry with
+backoff, and isolate failing endpoints with circuit breakers. The post-patch
+rescan uses a review prompt about the current revision, and the scan API has an
+explicit whole-file baseline. Detection drops malformed or incorrectly scoped
+unified diffs. Fix proposals retry malformed output once before reporting an error.
+The circuit, prompt-variant and patch-validation tests passed.
+
+The detection prompt now distinguishes CWE classes with similar symptoms.
+Desktop Python scans select curated remediation excerpts from `bench/train/`.
+The static analyzer's CWE matches take priority, then corpus order breaks ties
+and supplies defaults. Examples are omitted when they would put the request over
+its context budget. Benchmark detectors omit the training examples so the model
+is never given excerpts from the benchmark corpus as prompt examples.
+`TestDesktopDetectionRanksTrainingExamplesAndKeepsBenchmarksUnprimed` and the
+updated prompt golden tests passed. Identical results across independent live
+model runs still need measurement.
 
 **What the provider actually does:** `internal/llm/ollama.go` sends `options.num_ctx`,
 `options.temperature` and `options.seed` on every request (`TestOllamaSendsExplicitNumCtxAndSeed`),

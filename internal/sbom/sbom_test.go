@@ -76,8 +76,8 @@ func TestWriteCycloneDX(t *testing.T) {
 	if doc["bomFormat"] != "CycloneDX" {
 		t.Errorf("bomFormat = %v, want CycloneDX", doc["bomFormat"])
 	}
-	if doc["specVersion"] != "1.5" {
-		t.Errorf("specVersion = %v, want 1.5", doc["specVersion"])
+	if doc["specVersion"] != "1.6" {
+		t.Errorf("specVersion = %v, want 1.6", doc["specVersion"])
 	}
 
 	components, _ := doc["components"].([]any)

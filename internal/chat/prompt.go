@@ -109,6 +109,9 @@ func expansionSchema() map[string]any {
 				"maxItems":    4,
 				"description": "2 to 4 keyword search queries for a code search index.",
 			},
+			"path_filter": map[string]any{
+				"type": "string", "description": "Literal file or module name explicitly scoped by the question, or empty.",
+			},
 		},
 		"required": []any{"queries"},
 	}
@@ -116,7 +119,8 @@ func expansionSchema() map[string]any {
 
 // expansionSystemPrompt frames the query-expansion call.
 const expansionSystemPrompt = `You rewrite a developer's question into 2 to 4 short keyword queries for a source-code search index (BM25 plus embeddings).
-Return JSON only, in the shape {"queries": ["...", "..."]}.
+Return JSON only, in the shape {"queries": ["...", "..."], "path_filter": ""}.
+Use a literal path or module fragment from the question for path_filter only if the user explicitly scopes the question to that file or module (for example "in the auth module" gives "auth"). Otherwise leave it empty.
 Use identifiers, function names, file names and domain words that would appear literally in the source code. Do not answer the question.`
 
 // expansionUserPrompt renders the question for the expansion call.
@@ -128,9 +132,9 @@ func expansionUserPrompt(question string) string {
 //
 // When the model cannot be used, or answers with something unusable, the raw
 // question is used on its own.
-func (c *Chat) expandQueries(ctx context.Context, question string) []string {
+func (c *Chat) expandQueries(ctx context.Context, question string) ([]string, string) {
 	req := llm.ChatRequest{
-		Model: c.deps.Model,
+		Model: c.chatModel(),
 		Messages: []llm.Message{
 			{Role: llm.RoleSystem, Content: expansionSystemPrompt},
 			{Role: llm.RoleUser, Content: expansionUserPrompt(question)},
@@ -141,7 +145,7 @@ func (c *Chat) expandQueries(ctx context.Context, question string) []string {
 	}
 	ch, err := c.deps.LLM.Chat(ctx, req)
 	if err != nil {
-		return []string{question}
+		return []string{question}, ""
 	}
 	var sb strings.Builder
 	for chunk := range ch {
@@ -150,18 +154,34 @@ func (c *Chat) expandQueries(ctx context.Context, question string) []string {
 		}
 		sb.WriteString(chunk.Delta)
 	}
-	queries := parseQueries(sb.String())
-	if len(queries) == 0 {
-		return []string{question}
+	expansion := parseExpansion(sb.String())
+	if len(expansion.Queries) == 0 {
+		return []string{question}, ""
 	}
-	return queries
+	return expansion.Queries, groundedPathFilter(question, expansion.PathFilter)
 }
 
-// parseQueries reads the query variants out of a model reply.
-func parseQueries(text string) []string {
+type queryExpansion struct {
+	Queries    []string `json:"queries"`
+	PathFilter string   `json:"path_filter"`
+}
+
+// groundedPathFilter rejects model-invented paths and SQL/filter syntax.
+// A model can narrow retrieval only to a fragment present in the question.
+func groundedPathFilter(question, proposed string) string {
+	path := strings.TrimSpace(strings.ReplaceAll(proposed, "\\", "/"))
+	if len(path) < 2 || len(path) > 200 || strings.HasPrefix(path, "/") ||
+		strings.Contains(path, "..") || strings.ContainsAny(path, "\r\n\x00") ||
+		!strings.Contains(strings.ToLower(strings.ReplaceAll(question, "\\", "/")), strings.ToLower(path)) {
+		return ""
+	}
+	return path
+}
+
+func parseExpansion(text string) queryExpansion {
 	trimmed := strings.TrimSpace(text)
 	if trimmed == "" {
-		return nil
+		return queryExpansion{}
 	}
 	if strings.HasPrefix(trimmed, "```") {
 		trimmed = strings.TrimPrefix(trimmed, "```")
@@ -173,13 +193,11 @@ func parseQueries(text string) []string {
 	start := strings.IndexByte(trimmed, '{')
 	end := strings.LastIndexByte(trimmed, '}')
 	if start < 0 || end <= start {
-		return nil
+		return queryExpansion{}
 	}
-	var obj struct {
-		Queries []string `json:"queries"`
-	}
+	var obj queryExpansion
 	if err := json.Unmarshal([]byte(trimmed[start:end+1]), &obj); err != nil {
-		return nil
+		return queryExpansion{}
 	}
 	seen := map[string]bool{}
 	var out []string
@@ -194,5 +212,6 @@ func parseQueries(text string) []string {
 			break
 		}
 	}
-	return out
+	obj.Queries = out
+	return obj
 }

@@ -10,6 +10,7 @@ package main
 
 import (
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -34,6 +35,7 @@ import (
 	"github.com/tlmcguire/aisai/internal/findings"
 	"github.com/tlmcguire/aisai/internal/index"
 	"github.com/tlmcguire/aisai/internal/llm"
+	"github.com/tlmcguire/aisai/internal/mcp"
 	"github.com/tlmcguire/aisai/internal/model"
 	"github.com/tlmcguire/aisai/internal/patch"
 	"github.com/tlmcguire/aisai/internal/pypi"
@@ -46,12 +48,20 @@ import (
 )
 
 func main() {
+	if handled, code := audit.RunArchiveWorker(os.Args[1:]); handled {
+		os.Exit(code)
+	}
 	var (
-		socketPath = flag.String("socket", "", "path of the Unix socket to listen on")
-		cfgPath    = flag.String("config", "", "path of the config file")
-		workspace  = flag.String("workspace", "", "override the workspace directory")
-		showVer    = flag.Bool("version", false, "print the version and exit")
-		withParent = flag.Bool("exit-with-parent", false, "shut down when stdin closes (the parent process died)")
+		socketPath    = flag.String("socket", "", "path of the Unix socket to listen on")
+		cfgPath       = flag.String("config", "", "path of the config file")
+		workspace     = flag.String("workspace", "", "override the workspace directory")
+		refreshOSV    = flag.String("refresh-advisories", "", "refresh an offline OSV snapshot and exit")
+		artifact      = flag.String("compare-artifact", "", "compare an extracted registry artifact with a source tag and exit")
+		sourceRepo    = flag.String("source-repo", "", "HTTPS repository from the audited package metadata")
+		sourceTag     = flag.String("source-tag", "", "exact Git tag of the audited release")
+		showVer       = flag.Bool("version", false, "print the version and exit")
+		desktopEvents = flag.Bool("desktop-events", false, "stream events to the authenticated desktop host on stdout")
+		withParent    = flag.Bool("exit-with-parent", false, "shut down when stdin closes (the parent process died)")
 	)
 	flag.Parse()
 
@@ -63,15 +73,71 @@ func main() {
 		return
 	}
 
-	if err := run(*socketPath, *cfgPath, *workspace, *withParent); err != nil {
+	if *refreshOSV != "" {
+		if err := refreshAdvisorySnapshot(*cfgPath, *workspace, *refreshOSV); err != nil {
+			log.Fatalf("refresh advisory snapshot: %v", err)
+		}
+		return
+	}
+	if *artifact != "" || *sourceRepo != "" || *sourceTag != "" {
+		cfg, err := config.Load(*cfgPath)
+		if err != nil {
+			log.Fatalf("compare artifact: %v", err)
+		}
+		if cfg.Offline {
+			log.Fatalf("compare artifact: %v", audit.ErrOffline)
+		}
+		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer cancel()
+		if err := compareArtifact(ctx, os.Stdout, *artifact, *sourceRepo, *sourceTag); err != nil {
+			log.Fatalf("compare artifact: %v", err)
+		}
+		return
+	}
+
+	if err := run(*socketPath, *cfgPath, *workspace, *withParent, *desktopEvents); err != nil {
 		log.Fatalf("fatal: %v", err)
 	}
 }
 
-func run(socketPath, cfgPath, workspaceOverride string, exitWithParent bool) error {
+func refreshAdvisorySnapshot(configPath, workspace, ecosystem string) error {
+	cfg, err := config.Load(configPath)
+	if err != nil {
+		return err
+	}
+	if cfg.Offline {
+		return audit.ErrOffline
+	}
+	if workspace == "" {
+		workspace = cfg.Workspace
+	}
+	dir := cfg.OSVDBPath
+	if dir == "" {
+		dir = filepath.Join(workspace, "osv-db")
+	}
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer cancel()
+	if err := advisory.RefreshOffline(ctx, dir, ecosystem); err != nil {
+		return err
+	}
+	fmt.Println(dir)
+	return nil
+}
+
+func run(socketPath, cfgPath, workspaceOverride string, exitWithParent, desktopEvents bool) error {
+	token := os.Getenv("AISAI_DESKTOP_TOKEN")
+	if desktopEvents && (len(token) < 32 || !exitWithParent) {
+		return errors.New("desktop mode requires a host token and parent lifecycle monitoring")
+	}
+	_ = os.Unsetenv("AISAI_DESKTOP_TOKEN")
 	cfg, err := config.Load(cfgPath)
 	if err != nil {
 		return err
+	}
+	if desktopEvents {
+		// Keep launch credentials out of terminals and project checks.
+		_ = os.Unsetenv("AISAI_BYOK_API_KEY")
+		_ = os.Unsetenv("AISAI_NVD_API_KEY")
 	}
 	if workspaceOverride != "" {
 		cfg.Workspace = workspaceOverride
@@ -100,19 +166,13 @@ func run(socketPath, cfgPath, workspaceOverride string, exitWithParent bool) err
 	defer idx.Close()
 
 	// --- scanners ---------------------------------------------------------
-	pypiClient := pypi.NewClient(pypi.ClientOptions{UserAgent: "AISAI/" + version.Short()})
 	agent := "AISAI/" + version.Short()
-	goIndex, err := registry.NewGo(registry.GoOptions{UserAgent: agent})
+	pypiClient := pypi.NewClient(pypi.ClientOptions{UserAgent: agent})
+	registries, err := registry.NewPublicSet(pypiClient, agent)
 	if err != nil {
 		return err
 	}
-	registries := registry.NewSet(
-		registry.NewPyPI(pypiClient),
-		registry.NewNPM(registry.NPMOptions{UserAgent: agent}),
-		registry.NewCrates(registry.CratesOptions{UserAgent: agent + " (+https://github.com/tlmcguire/aisai)"}),
-		goIndex,
-	)
-	resolver := deps.NewResolver(deps.Options{PyPI: pypiClient})
+	resolver := deps.NewResolver(deps.Options{PyPI: pypiClient, CacheDir: filepath.Join(cfg.Workspace, "resolutions")})
 	engine := sast.NewEngine()
 
 	// --- LLM provider -----------------------------------------------------
@@ -124,7 +184,16 @@ func run(socketPath, cfgPath, workspaceOverride string, exitWithParent bool) err
 	models := llm.NewModels(cfg.ChatModel, cfg.ScanModel, cfg.EmbedModel, cfg.NumCtx, cfg.KeepAlive)
 
 	var provider llm.Provider
-	if !cfg.DisableLLM {
+	if cfg.OfflineOllamaEnabled() {
+		local, err := llm.NewLoopbackOllama(llm.Options{
+			URL: strings.Join(cfg.OllamaURLs, ","), Models: models, Timeout: 180 * time.Second,
+		})
+		if err != nil {
+			return err
+		}
+		provider = local
+		log.Print("using loopback Ollama in offline mode")
+	} else if cfg.LLMEnabled() {
 		kind := cfg.ProviderKind
 		if kind == "" && cfg.BYOKBaseURL != "" && cfg.BYOKAPIKey != "" {
 			kind = llm.KindOpenAI
@@ -163,19 +232,29 @@ func run(socketPath, cfgPath, workspaceOverride string, exitWithParent bool) err
 		// Wrapped so the desktop app can switch backends without a restart.
 		provider = llm.NewSwitchable(inner, kind, url)
 	} else {
-		log.Printf("LLM features are disabled (DISABLE_LLM)")
+		log.Print("LLM features are disabled")
 	}
 
 	// --- advisory ---------------------------------------------------------
 	adv := advisory.New(advisory.Options{
-		OfflineDBPath: cfg.OSVDBPath,
+		OfflineDBPath: cfg.AdvisoryDBPath(),
 		UserAgent:     "AISAI/" + version.Short(),
 	})
 	if adv.Offline() {
-		log.Printf("advisory layer is offline (database at %s)", cfg.OSVDBPath)
+		log.Printf("advisory layer is offline (database at %s)", cfg.AdvisoryDBPath())
 	}
 
 	// --- audit manager ----------------------------------------------------
+	var scanner server.ScannerImporter
+	if !cfg.Offline {
+		adapter, err := mcp.FindingsImporterFromEnvironment()
+		if err != nil {
+			return err
+		}
+		if adapter != nil {
+			scanner = adapter
+		}
+	}
 	srv := server.New(server.Options{
 		Config:     cfg,
 		Store:      store,
@@ -203,6 +282,7 @@ func run(socketPath, cfgPath, workspaceOverride string, exitWithParent bool) err
 		Index:          idx,
 		LLM:            provider,
 		Detector:       detector,
+		Extract:        audit.ExtractArchiveInWorker,
 		Advisory:       adv,
 		AutoCheckLocal: cfg.AutoCheckLocal,
 		Recheck:        audit.RecheckPolicyFor(cfg.RecheckEvery),
@@ -218,24 +298,26 @@ func run(socketPath, cfgPath, workspaceOverride string, exitWithParent bool) err
 
 	// The chat's tools are scoped to one audit, so a chat engine is built
 	// per request.
-	srv.SetChatFactory(func(auditID string) server.ChatEngine {
-		var web *websearch.Client
-		if cfg.WebSearch {
-			web = &websearch.Client{}
-		}
-		tools, err := audit.NewChatTools(mgr, auditID, web)
-		if err != nil {
-			return nil
-		}
-		return server.NewChatEngine(chat.New(chat.Deps{
-			Index:      idx,
-			LLM:        provider,
-			Models:     models,
-			NumCtx:     cfg.NumCtx,
-			Tools:      audit.ChatToolDefinitions(web != nil),
-			ToolRunner: tools,
-		}))
-	})
+	if provider != nil {
+		srv.SetChatFactory(func(auditID string) server.ChatEngine {
+			var web *websearch.Client
+			if cfg.WebSearch && !cfg.Offline {
+				web = &websearch.Client{}
+			}
+			tools, err := audit.NewChatTools(mgr, auditID, web)
+			if err != nil {
+				return nil
+			}
+			return server.NewChatEngine(chat.New(chat.Deps{
+				Index:      idx,
+				LLM:        provider,
+				Models:     models,
+				NumCtx:     cfg.NumCtx,
+				Tools:      audit.ChatToolDefinitions(web != nil),
+				ToolRunner: tools,
+			}))
+		})
+	}
 
 	// --- listener ---------------------------------------------------------
 	addr, listener, err := listen(cfg)
@@ -243,16 +325,36 @@ func run(socketPath, cfgPath, workspaceOverride string, exitWithParent bool) err
 		return err
 	}
 	defer listener.Close()
+	if desktopEvents || listener.Addr().Network() == "unix" {
+		srv.SetScanner(scanner)
+	} else if scanner != nil {
+		log.Print("external scanner import is unavailable on unauthenticated TCP")
+	}
+	if desktopEvents {
+		srv.EnableMCPActivity()
+	} else if listener.Addr().Network() == "unix" {
+		if info, err := os.Stat(addr); err == nil && info.Mode().Perm() == 0o600 {
+			srv.EnableMCPActivity()
+		}
+	}
 	defer srv.CloseTerminals()     // no shell outlives the server
 	defer srv.CloseDebugSessions() // nor a debugged program
 
 	// The Electron main process parses this single line.
-	if err := emitListening(addr); err != nil {
+	if err := emitListening(addr, cfg.Offline); err != nil {
 		return err
 	}
 
+	handler := srv.Handler()
+	if desktopEvents {
+		encoder := json.NewEncoder(os.Stdout)
+		srv.Hub().SetDesktopOutput(func(ev model.Event) {
+			_ = encoder.Encode(ev)
+		})
+		handler = desktopHandler(handler, token)
+	}
 	httpServer := &http.Server{
-		Handler:           srv.Handler(),
+		Handler:           handler,
 		ReadHeaderTimeout: 15 * time.Second,
 		// No write timeout: the WebSocket and streaming chat responses are
 		// long-lived by design.
@@ -367,12 +469,13 @@ func listenUnix(path string) (net.Listener, error) {
 }
 
 // emitListening prints the single JSON line the Electron main process reads.
-func emitListening(addr string) error {
+func emitListening(addr string, offline bool) error {
 	payload := map[string]any{
 		"type":      "listening",
 		"transport": "unix",
 		"address":   addr,
 		"version":   version.Short(),
+		"offline":   offline,
 	}
 	if strings.Contains(addr, ":") && !strings.Contains(addr, "/") {
 		payload["transport"] = "tcp"
@@ -387,4 +490,17 @@ func emitListening(addr string) error {
 		_ = f.Sync()
 	}
 	return nil
+}
+
+// desktopHandler protects the sidecar API when it must use a loopback port.
+func desktopHandler(next http.Handler, token string) http.Handler {
+	want := []byte("Bearer " + token)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), want) != 1 {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		r.Header.Del("Authorization")
+		next.ServeHTTP(w, r)
+	})
 }

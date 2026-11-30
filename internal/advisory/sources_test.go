@@ -42,6 +42,30 @@ func TestMergeAdvisoriesDeduplicatesByAlias(t *testing.T) {
 	}
 }
 
+func TestAdvisoriesKeepSourceRangesAndPreferTheMostSpecificMatch(t *testing.T) {
+	vuln := osvVuln{ID: "CVE-2026-1234", Affected: []osvAffected{
+		{Package: osvPackage{Name: "other", Ecosystem: "PyPI"}, Versions: []string{"1.5"}},
+		{Package: osvPackage{Name: "demo", Ecosystem: "PyPI"}, Ranges: []osvRange{
+			{Type: "ECOSYSTEM", Events: []osvRangeEvent{{Introduced: "0"}, {Fixed: "3"}}},
+			{Type: "ECOSYSTEM", Events: []osvRangeEvent{{Introduced: "1"}, {LastAffected: "2"}}},
+		}},
+	}}
+	osv := convertForPackage([]osvVuln{vuln}, "PyPI", "demo", "1.5")
+	if len(osv) != 1 || osv[0].Affected == nil || osv[0].Affected.Introduced != "1" ||
+		osv[0].Affected.Last != "2" || len(osv[0].Records[0].Ranges) != 2 {
+		t.Fatalf("OSV statements = %+v", osv)
+	}
+	exact := model.AffectedRange{Source: "pypi", Exact: "1.5"}
+	merged := MergeAdvisories(osv, []model.Advisory{{
+		ID: vuln.ID, Source: "pypi", Affected: &exact,
+		Records: []model.AdvisoryRecord{{Source: "pypi", Ranges: []model.AffectedRange{exact}}},
+	}})
+	if len(merged) != 1 || merged[0].Affected.Exact != "1.5" ||
+		len(merged[0].Records) != 2 || len(merged[0].Records[0].Ranges) != 2 {
+		t.Fatalf("merged version evidence = %+v", merged)
+	}
+}
+
 func TestOfflineEPSSKEVWithdrawnAndVEX(t *testing.T) {
 	dir := t.TempDir()
 	epssFile := filepath.Join(dir, "epss.json")

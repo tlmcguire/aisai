@@ -84,3 +84,11 @@ chain from the root to each vulnerable package, whatever lockfile or manifest fo
   historical work in W13.
 - The chain in the UI (`chrono → time`) only helps if the tree under it is complete. This
   workstream is what makes that chain trustworthy.
+
+
+## Git and local project parity
+
+Both entry points discover dependencies from manifests and lockfiles across component
+directories. A component with a lockfile no longer hides another component's declarations.
+The DefectDojo upstream `master` checkout at `cd0a4483a2` yielded 769 dependencies and
+1,593 edges through both the shallow clone and local-folder audit paths.

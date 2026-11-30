@@ -92,6 +92,25 @@ func TestSaveFileWritesBacksUpAndIsRevertible(t *testing.T) {
 	}
 }
 
+func TestFileReportsPythonSyntaxMinimumAfterSave(t *testing.T) {
+	h := newEditorServer(t, nil)
+	path := "/api/audits/" + readyLocalAudit(t, h) + "/file"
+	for _, tt := range []struct{ content, minimum string }{
+		{"match value:\n    case 0: pass\n", "3.10"},
+		{"value = 1\n", ""},
+	} {
+		rec, saved := do(t, h, http.MethodPut, path, `{"path":"pkgs/demo/app.py","content":`+strconv.Quote(tt.content)+`}`)
+		if minimum, _ := saved["pythonSyntaxMinimum"].(string); rec.Code != http.StatusOK || minimum != tt.minimum {
+			t.Fatalf("save returned %d, %v, want syntax minimum %q", rec.Code, saved, tt.minimum)
+		}
+		rec, opened := do(t, h, http.MethodGet, path+"?path=pkgs/demo/app.py", "")
+		file, _ := opened["file"].(map[string]any)
+		if minimum, _ := file["pythonSyntaxMinimum"].(string); rec.Code != http.StatusOK || minimum != tt.minimum {
+			t.Fatalf("open returned %d, %v, want syntax minimum %q", rec.Code, opened, tt.minimum)
+		}
+	}
+}
+
 func TestCompleteAndEditNeedAModel(t *testing.T) {
 	h := newEditorServer(t, nil)
 	id := readyLocalAudit(t, h)

@@ -25,6 +25,8 @@ var configEnvVars = []string{
 	"AISAI_CONFIG",
 	"AISAI_EMBED_MODEL",
 	"AISAI_NUM_CTX",
+	"AISAI_OFFLINE",
+	"AISAI_OFFLINE_OLLAMA",
 	"AISAI_OLLAMA_URL",
 	"AISAI_OLLAMA_URLS",
 	"AISAI_OSV_DB",
@@ -468,6 +470,45 @@ func TestValidateRejectsAnEmptyWorkspace(t *testing.T) {
 	cfg.Workspace = ""
 	if err := cfg.validate(); err == nil {
 		t.Fatal("validate must reject an empty workspace")
+	}
+}
+
+func TestOfflineModeUsesSnapshotAndDisablesProviders(t *testing.T) {
+	isolateEnv(t)
+	workspace := t.TempDir()
+	configPath := filepath.Join(workspace, "config.json")
+	if err := os.WriteFile(configPath, []byte(`{"offline":true}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AISAI_WORKSPACE", workspace)
+	cfg, err := Load(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.Offline || cfg.LLMEnabled() || cfg.AdvisoryDBPath() != filepath.Join(workspace, "osv-db") {
+		t.Fatalf("offline profile did not restrict outbound providers: %+v", cfg)
+	}
+	t.Setenv("AISAI_OFFLINE_OLLAMA", "1")
+	cfg, err = Load(configPath)
+	if err != nil || !cfg.OfflineOllamaEnabled() || !cfg.LLMEnabled() {
+		t.Fatalf("manual Ollama opt-in = %+v, %v", cfg, err)
+	}
+	t.Setenv("AISAI_OFFLINE_OLLAMA", "mistyped")
+	if _, err := Load(configPath); err == nil {
+		t.Fatal("invalid Ollama opt-in must fail startup")
+	}
+	t.Setenv("AISAI_OFFLINE_OLLAMA", "false")
+	t.Setenv("AISAI_OFFLINE", "false")
+	cfg, err = Load(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Offline || !cfg.LLMEnabled() || cfg.AdvisoryDBPath() != "" {
+		t.Fatalf("environment override did not restore online profile: %+v", cfg)
+	}
+	t.Setenv("AISAI_OFFLINE", "mistyped")
+	if _, err := Load(configPath); err == nil {
+		t.Fatal("invalid offline request must fail startup")
 	}
 }
 

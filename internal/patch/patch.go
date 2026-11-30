@@ -8,6 +8,7 @@
 package patch
 
 import (
+	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -16,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/tlmcguire/aisai/internal/ast"
 	"github.com/tlmcguire/aisai/internal/model"
 )
 
@@ -206,53 +208,65 @@ func stripDiffPrefix(p string) string {
 // different file than relPath, and refuses a diff whose context does not
 // match the current file content.
 func Apply(root, relPath, unified string) error {
-	diffs, err := Parse(unified)
-	if err != nil {
-		return err
-	}
-	if len(diffs) != 1 {
-		return fmt.Errorf("expected a patch for exactly one file, got %d", len(diffs))
-	}
-
 	target := model.RelPath(relPath)
-	fd := diffs[0]
-	for _, candidate := range []string{fd.NewPath, fd.OldPath} {
-		if candidate == "" || candidate == "/dev/null" {
-			continue
-		}
-		if model.RelPath(candidate) == target {
-			fd.NewPath = target
-			fd.OldPath = target
-			break
-		}
-	}
-	if fd.NewPath != target && fd.OldPath != target {
-		return fmt.Errorf("the patch targets %q but the request specified %q", fd.NewPath, target)
-	}
-
-	abs, err := resolveInRoot(root, target)
+	name, err := workspacePath(target)
 	if err != nil {
 		return err
 	}
+	workspace, err := os.OpenRoot(root)
+	if err != nil {
+		return err
+	}
+	defer workspace.Close()
 
-	original, err := os.ReadFile(abs)
+	original, err := workspace.ReadFile(name)
 	if err != nil {
 		return fmt.Errorf("read %s: %w", target, err)
 	}
-	patched, err := ApplyToContent(string(original), fd.Hunks)
+	patched, err := checkedContent(target, string(original), unified)
 	if err != nil {
 		return err
 	}
 
-	info, err := os.Stat(abs)
+	info, err := workspace.Stat(name)
 	mode := os.FileMode(0o644)
 	if err == nil {
 		mode = info.Mode().Perm()
 	}
-	if err := os.WriteFile(abs, []byte(patched), mode); err != nil {
+	if err := workspace.WriteFile(name, []byte(patched), mode); err != nil {
 		return fmt.Errorf("write %s: %w", target, err)
 	}
 	return nil
+}
+
+// ValidateFile checks the target, patch context and resulting Python syntax.
+func ValidateFile(path, original, unified string) error {
+	_, err := checkedContent(model.RelPath(path), original, unified)
+	return err
+}
+
+func checkedContent(path, original, unified string) (string, error) {
+	diffs, err := Parse(unified)
+	if err != nil {
+		return "", err
+	}
+	if len(diffs) != 1 || len(diffs[0].Hunks) == 0 {
+		return "", fmt.Errorf("expected a non-empty patch for exactly one file")
+	}
+	fd := diffs[0]
+	if model.RelPath(fd.NewPath) != path || model.RelPath(fd.OldPath) != path {
+		return "", fmt.Errorf("both patch paths must match %q (got %q and %q)", path, fd.OldPath, fd.NewPath)
+	}
+	patched, err := ApplyToContent(original, fd.Hunks)
+	if err != nil {
+		return "", err
+	}
+	if lang := ast.LanguageForPath(path); lang != nil && lang.ID == "python" {
+		if _, err := ast.ParseSource(path, patched, lang); err != nil {
+			return "", fmt.Errorf("the patched file does not parse: %w", err)
+		}
+	}
+	return patched, nil
 }
 
 // ApplyToContent applies hunks to the original content.
@@ -370,18 +384,17 @@ func hunkMatches(src []string, h Hunk, start int) bool {
 	return true
 }
 
-// resolveInRoot resolves rel against root and refuses anything that escapes.
-func resolveInRoot(root, rel string) (string, error) {
+// workspacePath converts an audit path for use with an opened workspace root.
+func workspacePath(rel string) (string, error) {
 	clean := model.RelPath(rel)
 	if clean == "" {
 		return "", fmt.Errorf("empty path")
 	}
-	abs := filepath.Join(root, filepath.FromSlash(clean))
-	rootClean := filepath.Clean(root)
-	if abs != rootClean && !strings.HasPrefix(abs, rootClean+string(os.PathSeparator)) {
+	path := filepath.FromSlash(clean)
+	if !filepath.IsLocal(path) {
 		return "", fmt.Errorf("path escapes the audit workspace")
 	}
-	return abs, nil
+	return path, nil
 }
 
 // ChangeLog is the record of patches applied inside a workspace.
@@ -401,20 +414,48 @@ const changeLogName = ".aisai-changes.json"
 
 // RecordChange appends a change to the workspace change log.
 func RecordChange(root string, c ChangeLog) error {
-	path := filepath.Join(root, changeLogName)
-	existing, _ := LoadChanges(root)
-	existing = append(existing, c)
-	data, err := json.MarshalIndent(existing, "", "  ")
+	existing, err := LoadChanges(root)
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, data, 0o644)
+	return writeChanges(root, append(existing, c))
+}
+
+func writeChanges(root string, changes []ChangeLog) error {
+	data, err := json.MarshalIndent(changes, "", "  ")
+	if err != nil {
+		return err
+	}
+	workspace, err := os.OpenRoot(root)
+	if err != nil {
+		return err
+	}
+	defer workspace.Close()
+	temporary := ".aisai-changes-" + rand.Text() + ".tmp"
+	file, err := workspace.OpenFile(temporary, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	defer workspace.Remove(temporary)
+	_, err = file.Write(data)
+	closeErr := file.Close()
+	if err != nil {
+		return err
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	return workspace.Rename(temporary, changeLogName)
 }
 
 // LoadChanges reads the workspace change log.
 func LoadChanges(root string) ([]ChangeLog, error) {
-	path := filepath.Join(root, changeLogName)
-	data, err := os.ReadFile(path)
+	workspace, err := os.OpenRoot(root)
+	if err != nil {
+		return nil, err
+	}
+	defer workspace.Close()
+	data, err := workspace.ReadFile(changeLogName)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, nil

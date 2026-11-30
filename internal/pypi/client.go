@@ -26,6 +26,9 @@ import (
 // DefaultBaseURL is the public PyPI JSON API endpoint.
 const DefaultBaseURL = "https://pypi.org"
 
+// ErrNotFound marks a project or release that the index no longer serves.
+var ErrNotFound = errors.New("not found")
+
 // DefaultTimeout is the default request timeout for a PyPI client.
 const DefaultTimeout = 30 * time.Second
 
@@ -401,7 +404,7 @@ func (c *Client) do(ctx context.Context, endpoint string, handle func(*http.Resp
 		}
 		if resp.StatusCode == http.StatusNotFound {
 			resp.Body.Close()
-			return fmt.Errorf("pypi: GET %s: not found", endpoint)
+			return fmt.Errorf("pypi: GET %s: %w", endpoint, ErrNotFound)
 		}
 		if resp.StatusCode >= 400 {
 			resp.Body.Close()

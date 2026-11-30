@@ -228,6 +228,10 @@ func RunChecks(ctx context.Context, projectDir, auditID string, cmds []CheckComm
 	seen := make(map[string]struct{})
 
 	for _, c := range cmds {
+		if ctx.Err() != nil {
+			report.Passed = false
+			break
+		}
 		step := runOne(ctx, projectDir, c)
 		if step.Status != "pass" {
 			report.Passed = false

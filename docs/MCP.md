@@ -25,6 +25,15 @@ The protocol version reported by `initialize` is **`2024-11-05`**
 (`mcp.ProtocolVersion`). The server identifies itself as `aisai`, version
 `mcp.ServerVersion`.
 
+## Streamable HTTP
+
+For clients that connect over HTTP, set `AISAI_MCP_TOKEN` to a random value of at
+least 32 characters and start `aisai-mcp --http-listen 127.0.0.1:8300`. Configure the
+client for `http://127.0.0.1:8300/mcp` and send the token in the `Authorization: Bearer`
+header. The HTTP listener accepts numeric loopback addresses. Each audit-specific
+tool call includes an explicit `audit_id`.
+
+
 ## Supported methods
 
 | Method | Behaviour |
@@ -411,6 +420,11 @@ The MCP server builds the same object graph as the HTTP server: config, findings
 index, PyPI client, dependency resolver, SAST engine, LLM provider, advisory client,
 audit manager, chat engine and finally the tool set. Because it shares the workspace
 directory with `aisai-server`, both processes see the same audits, findings and index.
+
+**Settings → MCP → Recent MCP activity** shows the latest 100 completed invocations from
+stdio and Streamable HTTP when both processes use the same workspace. The history includes
+the time, tool name, outcome and result size. It omits arguments, errors and result content.
+Select **Refresh** to load calls that completed while the page was open.
 
 ## Relationship to the chat tool set
 

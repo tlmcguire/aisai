@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/tlmcguire/aisai/internal/advisory"
@@ -13,8 +14,7 @@ import (
 // W12 signals reach the advisory list as Kind "malicious", are never counted
 // as vulnerabilities, and come from the extracted archive on disk.
 func TestDependencySignalsJoinAdvisoryListSeparately(t *testing.T) {
-	srv := osvServer(t, map[string][]map[string]any{})
-	adv := advisory.New(advisory.Options{BaseURL: srv.URL})
+	adv := advisory.New(advisory.Options{OfflineDBPath: t.TempDir()})
 
 	evil := model.Package{PURL: "pkg:npm/evilpkg@1.0.0", Name: "evilpkg", Version: "1.0.0", Ecosystem: "npm", Direct: true}
 	typo := model.Package{PURL: "pkg:pypi/reqeusts@1.0", Name: "reqeusts", Version: "1.0", Ecosystem: "PyPI"}
@@ -41,6 +41,9 @@ func TestDependencySignalsJoinAdvisoryListSeparately(t *testing.T) {
 	for _, a := range list {
 		if a.Kind != "malicious" {
 			t.Errorf("no CVE expected, got %+v", a)
+		}
+		if len(a.Evidence) == 0 || a.Evidence[0].Note == "" || !strings.Contains(a.Summary, "(") {
+			t.Errorf("missing supporting evidence or false-positive context: %+v", a)
 		}
 		if a.Package == evil.PURL && a.Severity == model.SeverityHigh {
 			sawHook = true

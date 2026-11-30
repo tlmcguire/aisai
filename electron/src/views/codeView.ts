@@ -504,7 +504,7 @@ export function createCodeView(controller: AppController, container: HTMLElement
 
   /* ---------------- header ---------------- */
 
-  let headerFile: { path: string; language: string; findings: number; firstLine: string } | null = null;
+  let headerFile: { path: string; language: string; findings: number; firstLine: string; pythonSyntaxMinimum?: string } | null = null;
 
   const refreshHeader = (): void => {
     if (!headerFile) return;
@@ -518,11 +518,16 @@ export function createCodeView(controller: AppController, container: HTMLElement
     // The badge reads from the same languageForFile, with the same inputs
     // (path, first line, the scanner's language) the editor uses, so it
     // cannot disagree with the highlighting.
-    const badgeLang = languageForFile(headerFile.path, headerFile.firstLine, headerFile.language) ?? '';
+    const badgeLang = languageForFile(headerFile.path, headerFile.firstLine, headerFile.language) ?? t('code.plainText');
+    const pythonSyntaxMinimum = dirty || diskChanged ? undefined : headerFile.pythonSyntaxMinimum;
     header.replaceChildren(
       ...(symbol ? [symbol] : []),
       h('span', { text: headerFile.path }),
-      h('span', { class: 'badge neutral', text: badgeLang || t('code.plainText') }),
+      h('span', {
+        class: 'badge neutral',
+        text: pythonSyntaxMinimum ? t('code.pythonSyntaxMinimum', { language: badgeLang, version: pythonSyntaxMinimum }) : badgeLang,
+        title: pythonSyntaxMinimum ? t('code.pythonSyntaxMinimumHint') : undefined,
+      }),
       h('span', {
         class: `badge ${headerFile.findings ? 'bad' : 'ok'}`,
         text: headerFile.findings ? tn('code.findings', headerFile.findings) : t('code.noFindings'),
@@ -701,11 +706,11 @@ export function createCodeView(controller: AppController, container: HTMLElement
     placeholder.hidden = true;
     editorHost.hidden = false;
     const findings = findingsFor(file);
-    const headerKey = `${file.path}|${findings.length}`;
+    const headerKey = `${file.path}|${findings.length}|${file.pythonSyntaxMinimum ?? ''}`;
     if (headerKey !== shownHeader) {
       shownHeader = headerKey;
       const firstLine = file.lines[0] ?? '';
-      headerFile = { path: file.path, language: file.language, findings: findings.length, firstLine };
+      headerFile = { path: file.path, language: file.language, findings: findings.length, firstLine, pythonSyntaxMinimum: file.pythonSyntaxMinimum };
       refreshHeader();
     }
     loadFile(file);

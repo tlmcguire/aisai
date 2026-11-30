@@ -9,6 +9,7 @@ import (
 	"github.com/tlmcguire/aisai/internal/ast"
 	"github.com/tlmcguire/aisai/internal/llm"
 	"github.com/tlmcguire/aisai/internal/model"
+	"github.com/tlmcguire/aisai/internal/patch"
 )
 
 // FixSchema is the JSON schema the remediation model must conform to.
@@ -57,13 +58,39 @@ func ProposeFix(ctx context.Context, provider llm.Provider, modelName string, nu
 		return nil, fmt.Errorf("scan: no LLM provider configured")
 	}
 
-	completion, err := provider.Complete(ctx, llm.CompletionRequest{
+	req := llm.CompletionRequest{
 		Model:  modelName,
 		System: FixSystemPromptFor(languageOfFile(f.File)),
 		User:   FixUserPrompt(f, content),
 		Schema: FixSchema,
 		NumCtx: numCtx,
-	})
+	}
+	var result *Fix
+	var validationErr error
+	for attempt := 0; attempt < 2; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return result, err
+		}
+		fix, err := requestFix(ctx, provider, req)
+		if err != nil {
+			return result, err
+		}
+		result = fix
+		validationErr = patch.ValidateFile(f.File, content, fix.Unified)
+		if validationErr == nil {
+			return fix, nil
+		}
+		req.User += "\n\nThe previous proposal failed validation. Return one non-empty unified diff for the exact file and line context above. Check that the resulting file parses."
+	}
+	return result, fmt.Errorf("scan: the proposed patch failed validation: %w", validationErr)
+}
+
+func requestFix(ctx context.Context, provider llm.Provider, req llm.CompletionRequest) (*Fix, error) {
+	req.System += "\n\nAISAI prompt version " + PromptVersion + "."
+	if err := checkContextBudget(req); err != nil {
+		return nil, err
+	}
+	completion, err := provider.Complete(ctx, req)
 	if err != nil {
 		return nil, fmt.Errorf("scan: the remediation request failed: %w", err)
 	}
@@ -90,9 +117,6 @@ func ProposeFix(ctx context.Context, provider llm.Provider, modelName string, nu
 	}
 	if v, ok := raw["confidence"].(float64); ok {
 		out.Confidence = v
-	}
-	if out.Unified == "" {
-		return out, fmt.Errorf("scan: the model did not produce a patch")
 	}
 	return out, nil
 }

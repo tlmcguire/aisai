@@ -3,7 +3,7 @@
 **Goal:** match vulnerabilities from more than one database, and rank them by how likely they are
 to matter, not only by their severity label.
 
-**Status:** 🔄 in progress (9/20 — alias merging, offline EPSS/KEV, withdrawn toggle, CycloneDX 1.6 VEX, and freshness checks implemented)
+**Status:** ✅ Complete.
 **Depends on:** W7 (OSV layer)
 **Blocks:** W11 (symbol data), W12 (malicious-package records)
 
@@ -21,12 +21,12 @@ to matter, not only by their severity label.
 - [x] NVD (CVE records) for CVSS vectors and CWE when OSV lacks them; respect NVD rate limits and
       cache the responses
 - [x] PyPI per-version `vulnerabilities` field (already in the W7 plan, still open)
-- [ ] Go vulnerability database for Go modules, once W16 adds Go as a package source
-- [ ] Each source keeps its own record and its own timestamp; the normalised record links them
+- [x] Include Go vulnerability records through the OSV Go feed and the indexed offline snapshot
+- [x] Retain each source record, observed time and available publication dates on the normalized advisory
 
 ### Deduplication
 - [x] Merge records that share a CVE or GHSA alias into one advisory with a list of sources (`internal/advisory/sources.go`)
-- [ ] Keep the most specific affected-version range when sources disagree, and show the others
+- [x] Keep the most specific affected-version range when sources disagree, and show the others
 
 ### Prioritisation signals
 - [x] EPSS: load EPSS score for each CVE and show it with its date (`EnrichRiskSignals`, `graphView.ts`)
@@ -42,8 +42,8 @@ to matter, not only by their severity label.
 - [x] CycloneDX 1.6 VEX section for each vulnerability: state (`exploitable`,
       `not_affected`, `in_triage`, `resolved`), justification where it is known (from W11), and
       the source of each claim (`BuildCycloneDX16VEX`)
-- [ ] Validate output against the CycloneDX 1.6 schema in CI (this is the W7 acceptance box,
-      listed here because VEX depends on it)
+- [x] CI checks generated audit BOMs against the published CycloneDX 1.6 schema
+
 
 ### Freshness
 - [x] Record when each source was last synced and detect stale sources (`SourceRecord.IsStale`)
@@ -51,12 +51,14 @@ to matter, not only by their severity label.
 ## Acceptance criteria
 
 - [x] A CVE that appears in both OSV and GHSA is shown once, with both sources listed
-- [ ] EPSS and KEV values appear next to severity, with their dates
-- [ ] With the network off and the snapshots installed, EPSS and KEV still show values and their
-      dates
-- [ ] A withdrawn advisory is hidden by default and visible when the toggle is on
+- [x] EPSS and KEV values appear next to severity, with their dates
+- [x] With the network off and the snapshots installed, EPSS and KEV still show values and their
+      dates (`TestOfflineChecksUseConfiguredRiskSnapshots`; the UI displays dates in badge titles)
+- [x] A withdrawn advisory is hidden by default and visible when the toggle is on
 
 ## Notes
+
+- OSV and PyPI keep their package-specific version statements. Exact release evidence takes priority over an interval, and a contained interval takes priority over a broader one. Incomparable intervals remain listed in the source records. NVD enrichment supplies CVSS and CWE metadata. `TestAdvisoriesKeepSourceRangesAndPreferTheMostSpecificMatch` covers the selection and provenance.
 
 - Severity alone ranks poorly: many high-severity CVEs are never exploited, and some medium ones
   are. EPSS and KEV are the usual fix and are cheap to add once the source layer is generic.
@@ -86,3 +88,7 @@ to matter, not only by their severity label.
   the key field, and whether a key is saved. Tests: `internal/audit/nvd_config_test.go`.
   Still open: an on-disk NVD cache; the server package tests do not build at HEAD, so the new route has
   no HTTP-level test.
+
+- 2026-11-26: The audit loads configured EPSS and KEV snapshots at startup, enriches the merged
+  OSV advisories, and carries the risk dates through to the dependency pane. Offline advisory
+  lookups skip both PyPI release and NVD network enrichment.

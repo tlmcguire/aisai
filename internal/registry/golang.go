@@ -40,6 +40,8 @@ type GoOptions struct {
 	SumURL    string
 	Timeout   time.Duration
 	UserAgent string
+	// Transport optionally supplies the transport for both HTTPS clients.
+	Transport http.RoundTripper
 }
 
 type goRegistry struct {
@@ -67,7 +69,9 @@ func NewGo(opts GoOptions) (Registry, error) {
 			return nil, err
 		}
 	}
-	return &goRegistry{proxy: proxy, sum: sum, http: newHTTP(opts.Timeout, opts.UserAgent)}, nil
+	client := newHTTP(opts.Timeout, opts.UserAgent)
+	client.http.Transport = opts.Transport
+	return &goRegistry{proxy: proxy, sum: sum, http: client}, nil
 }
 
 func (g *goRegistry) ID() string    { return Go }

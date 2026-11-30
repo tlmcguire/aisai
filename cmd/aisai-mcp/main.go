@@ -15,9 +15,12 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"log"
+	"net"
+	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -37,19 +40,24 @@ import (
 	"github.com/tlmcguire/aisai/internal/model"
 	"github.com/tlmcguire/aisai/internal/patch"
 	"github.com/tlmcguire/aisai/internal/pypi"
+	"github.com/tlmcguire/aisai/internal/registry"
 	"github.com/tlmcguire/aisai/internal/sast"
 	"github.com/tlmcguire/aisai/internal/scan"
 	"github.com/tlmcguire/aisai/internal/version"
 )
 
 func main() {
+	if handled, code := audit.RunArchiveWorker(os.Args[1:]); handled {
+		os.Exit(code)
+	}
 	var (
-		workspace = flag.String("workspace", "", "override the workspace directory")
-		dbPath    = flag.String("db", "", "path of the findings database (default: <workspace>/findings.sqlite)")
-		idxPath   = flag.String("index", "", "path of the retrieval index (default: <workspace>/index.sqlite)")
-		cfgPath   = flag.String("config", "", "path of the config file")
-		socket    = flag.String("socket", "", "optional socket path (recorded only: the MCP transport is stdio)")
-		address   = flag.String("address", "", "optional address (recorded only: the MCP transport is stdio)")
+		workspace  = flag.String("workspace", "", "override the workspace directory")
+		dbPath     = flag.String("db", "", "path of the findings database (default: <workspace>/findings.sqlite)")
+		idxPath    = flag.String("index", "", "path of the retrieval index (default: <workspace>/index.sqlite)")
+		cfgPath    = flag.String("config", "", "path of the config file")
+		socket     = flag.String("socket", "", "optional socket path (recorded only: the MCP transport is stdio)")
+		httpListen = flag.String("http-listen", "", "serve MCP over authenticated HTTP on a numeric loopback address")
+		address    = flag.String("address", "", "optional address (recorded only: the MCP transport is stdio)")
 	)
 	flag.Parse()
 
@@ -59,13 +67,13 @@ func main() {
 	log.SetPrefix("aisai-mcp: ")
 	log.SetOutput(os.Stderr)
 
-	if err := run(*workspace, *dbPath, *idxPath, *cfgPath, *socket, *address); err != nil {
+	if err := run(*workspace, *dbPath, *idxPath, *cfgPath, *socket, *address, *httpListen); err != nil {
 		log.Fatalf("fatal: %v", err)
 	}
 }
 
 // run builds the object graph and serves the MCP protocol on stdin/stdout.
-func run(workspaceOverride, dbPath, idxPath, cfgPath, socketPath, address string) error {
+func run(workspaceOverride, dbPath, idxPath, cfgPath, socketPath, address, httpListen string) error {
 	cfg, err := config.Load(cfgPath)
 	if err != nil {
 		return err
@@ -105,13 +113,28 @@ func run(workspaceOverride, dbPath, idxPath, cfgPath, socketPath, address string
 	defer idx.Close()
 
 	// --- scanners ---------------------------------------------------------
-	pypiClient := pypi.NewClient(pypi.ClientOptions{UserAgent: "AISAI/" + version.Short()})
-	resolver := deps.NewResolver(deps.Options{PyPI: pypiClient})
+	agent := "AISAI/" + version.Short()
+	pypiClient := pypi.NewClient(pypi.ClientOptions{UserAgent: agent})
+	registries, err := registry.NewPublicSet(pypiClient, agent)
+	if err != nil {
+		return err
+	}
+	resolver := deps.NewResolver(deps.Options{PyPI: pypiClient, CacheDir: filepath.Join(cfg.Workspace, "resolutions")})
 	engine := sast.NewEngine()
 
 	// --- LLM provider -----------------------------------------------------
 	var provider llm.Provider
-	if !cfg.DisableLLM {
+	if cfg.OfflineOllamaEnabled() {
+		local, err := llm.NewLoopbackOllama(llm.Options{
+			URL: strings.Join(cfg.OllamaURLs, ","), Model: cfg.ChatModel,
+			EmbedModel: cfg.EmbedModel, NumCtx: cfg.NumCtx, Timeout: 180 * time.Second,
+		})
+		if err != nil {
+			return err
+		}
+		provider = local
+		log.Print("using loopback Ollama in offline mode")
+	} else if cfg.LLMEnabled() {
 		if cfg.BYOKBaseURL != "" && cfg.BYOKAPIKey != "" {
 			provider = llm.NewOpenAICompat(llm.Options{
 				URL:     cfg.BYOKBaseURL,
@@ -132,16 +155,16 @@ func run(workspaceOverride, dbPath, idxPath, cfgPath, socketPath, address string
 			log.Printf("using Ollama at %s (model %s)", strings.Join(cfg.OllamaURLs, ","), cfg.ChatModel)
 		}
 	} else {
-		log.Printf("LLM features are disabled (DISABLE_LLM)")
+		log.Print("LLM features are disabled")
 	}
 
 	// --- advisory ---------------------------------------------------------
 	adv := advisory.New(advisory.Options{
-		OfflineDBPath: cfg.OSVDBPath,
+		OfflineDBPath: cfg.AdvisoryDBPath(),
 		UserAgent:     "AISAI/" + version.Short(),
 	})
 	if adv.Offline() {
-		log.Printf("advisory layer is offline (database at %s)", cfg.OSVDBPath)
+		log.Printf("advisory layer is offline (database at %s)", cfg.AdvisoryDBPath())
 	}
 
 	// --- audit manager ----------------------------------------------------
@@ -151,15 +174,18 @@ func run(workspaceOverride, dbPath, idxPath, cfgPath, socketPath, address string
 	}
 
 	mgr := audit.NewManager(audit.Deps{
-		Config:   cfg,
-		PyPI:     pypiClient,
-		Resolver: resolver,
-		SAST:     engine,
-		Store:    store,
-		Index:    idx,
-		LLM:      provider,
-		Detector: detector,
-		Advisory: adv,
+		Config:         cfg,
+		PyPI:           pypiClient,
+		Registries:     registries,
+		Resolver:       resolver,
+		SAST:           engine,
+		Store:          store,
+		Index:          idx,
+		LLM:            provider,
+		Detector:       detector,
+		Extract:        audit.ExtractArchiveInWorker,
+		Advisory:       adv,
+		AutoCheckLocal: cfg.AutoCheckLocal,
 		Emit: func(ev model.Event) {
 			log.Printf("event %s %s", ev.Type, ev.Message)
 		},
@@ -190,6 +216,13 @@ func run(workspaceOverride, dbPath, idxPath, cfgPath, socketPath, address string
 
 	// --- server -----------------------------------------------------------
 	srv := mcp.NewServer()
+	activity, err := mcp.OpenActivityLog(cfg.Workspace)
+	if err != nil {
+		log.Print("could not open local MCP activity history")
+	} else {
+		defer activity.Close()
+		srv.SetActivityLog(activity)
+	}
 	mcp.RegisterTools(srv, toolset)
 
 	if socketPath != "" || address != "" {
@@ -206,13 +239,26 @@ func run(workspaceOverride, dbPath, idxPath, cfgPath, socketPath, address string
 	defer signal.Stop(sigCh)
 
 	errCh := make(chan error, 1)
-	go func() {
-		errCh <- srv.Serve(ctx, os.Stdin, os.Stdout)
-	}()
+	if httpListen != "" {
+		httpServer, listener, err := srv.ListenLoopback(httpListen, os.Getenv("AISAI_MCP_TOKEN"))
+		if err != nil {
+			return err
+		}
+		defer httpServer.Close()
+		httpServer.BaseContext = func(net.Listener) context.Context { return ctx }
+		log.Printf("listening for MCP HTTP requests on %s/mcp", listener.Addr())
+		go func() {
+			errCh <- httpServer.Serve(listener)
+		}()
+	} else {
+		go func() {
+			errCh <- srv.Serve(ctx, os.Stdin, os.Stdout)
+		}()
+	}
 
 	select {
 	case err := <-errCh:
-		if err != nil {
+		if err != nil && !errors.Is(err, http.ErrServerClosed) {
 			return fmt.Errorf("serve: %w", err)
 		}
 		return nil

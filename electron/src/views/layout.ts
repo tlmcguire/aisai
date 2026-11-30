@@ -74,7 +74,7 @@ const uiScale = (): number => parseFloat(getComputedStyle(document.documentEleme
 
 export function createLayout(controller: AppController, root: HTMLElement): Layout {
   /* ---------------- toolbar ---------------- */
-  const toolbar = h('header', { class: 'toolbar' });
+  const toolbar = h('header', { class: 'toolbar', 'data-tauri-drag-region': '' });
   const toolbarView = createToolbar(controller, toolbar);
 
   /* ---------------- status strip ---------------- */
@@ -236,10 +236,11 @@ export function createLayout(controller: AppController, root: HTMLElement): Layo
   graphPane.append(filesResizer, filesPane);
 
   /* ---------------- main pane ---------------- */
-  const tabBar = h('div', { class: 'tabs', role: 'tablist' });
-  const codePanel = h('div', { class: 'tab-panel', role: 'tabpanel' });
-  const astPanel = h('div', { class: 'tab-panel', role: 'tabpanel', hidden: true });
-  const diffPanel = h('div', { class: 'tab-panel', role: 'tabpanel', hidden: true });
+  const activeTab = useUiStore.getState().activeTab;
+  const tabBar = h('div', { class: 'tabs', role: 'tablist', 'aria-label': t('layout.codeAstDiff') });
+  const codePanel = h('div', { id: 'pane-code', class: 'tab-panel', role: 'tabpanel', 'aria-labelledby': 'tab-code', hidden: activeTab !== 'code' });
+  const astPanel = h('div', { id: 'pane-ast', class: 'tab-panel', role: 'tabpanel', 'aria-labelledby': 'tab-ast', hidden: activeTab !== 'ast' });
+  const diffPanel = h('div', { id: 'pane-diff', class: 'tab-panel', role: 'tabpanel', 'aria-labelledby': 'tab-diff', hidden: activeTab !== 'diff' });
   const mainPane = h('section', { class: 'pane pane-main', 'aria-label': t('layout.codeAstDiff') });
   mainPane.append(tabBar, codePanel, astPanel, diffPanel);
 
@@ -250,7 +251,10 @@ export function createLayout(controller: AppController, root: HTMLElement): Layo
         class: 'tab',
         type: 'button',
         role: 'tab',
-        'aria-selected': String(tab.id === 'code'),
+        id: `tab-${tab.id}`,
+        'aria-controls': `pane-${tab.id}`,
+        'aria-selected': String(tab.id === activeTab),
+        tabindex: tab.id === activeTab ? '0' : '-1',
         onclick: () => useUiStore.getState().setActiveTab(tab.id),
       },
       tab.label(),
@@ -258,6 +262,21 @@ export function createLayout(controller: AppController, root: HTMLElement): Layo
   );
   const indicator = h('span', { class: 'tab-indicator', 'aria-hidden': 'true' });
   tabBar.append(...tabButtons, indicator);
+  tabBar.addEventListener('keydown', (event) => {
+    const index = tabButtons.findIndex((button) => button === event.target);
+    if (index < 0) return;
+    let next: number;
+    switch (event.key) {
+      case 'ArrowLeft': next = (index - 1 + tabButtons.length) % tabButtons.length; break;
+      case 'ArrowRight': next = (index + 1) % tabButtons.length; break;
+      case 'Home': next = 0; break;
+      case 'End': next = tabButtons.length - 1; break;
+      default: return;
+    }
+    event.preventDefault();
+    useUiStore.getState().setActiveTab(TABS[next].id);
+    tabButtons[next].focus();
+  });
 
   // The indicator slides under the selected tab.
   const placeIndicator = (): void => {
@@ -735,6 +754,7 @@ export function createLayout(controller: AppController, root: HTMLElement): Layo
       const active = state.activeTab;
       TABS.forEach((tab, index) => {
         tabButtons[index].setAttribute('aria-selected', String(tab.id === active));
+        tabButtons[index].tabIndex = tab.id === active ? 0 : -1;
       });
       codePanel.hidden = active !== 'code';
       astPanel.hidden = active !== 'ast';

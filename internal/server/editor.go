@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/tlmcguire/aisai/internal/assist"
+	"github.com/tlmcguire/aisai/internal/ast"
 	"github.com/tlmcguire/aisai/internal/findings"
 	"github.com/tlmcguire/aisai/internal/model"
 )
@@ -56,6 +57,9 @@ func (s *Server) handleSaveFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	resp := map[string]any{"saved": true, "changed": changed}
+	if minimum := ast.PythonSyntaxMinimum(req.Path, []byte(req.Content)); minimum != "" {
+		resp["pythonSyntaxMinimum"] = minimum
+	}
 	if changed {
 		rescan, rerr := s.manager.RescanFile(r.Context(), id, req.Path)
 		if rerr != nil {

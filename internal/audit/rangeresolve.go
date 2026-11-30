@@ -4,6 +4,7 @@ import (
 	"context"
 	"log"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/tlmcguire/aisai/internal/deps"
@@ -47,52 +48,63 @@ func (m *Manager) resolveRanges(ctx context.Context, skipped []model.SkippedNode
 	cctx, cancel := context.WithTimeout(ctx, rangeResolutionTimeout)
 	defer cancel()
 
+	positions := make(map[model.PURL]int, len(pkgs))
+	for i, pkg := range pkgs {
+		positions[pkg.PURL] = i
+	}
 	var targets []rangeTarget
-	for i, s := range skipped {
-		if s.Reason != "unresolved-range" {
+	seen := map[model.PURL]bool{}
+	for i, skip := range skipped {
+		if skip.Reason != "unresolved-range" {
 			continue
 		}
 		if len(targets) >= maxRangeResolutions {
 			break
 		}
-		idx := -1
-		for j := range pkgs {
-			if pkgs[j].Name == s.Name && pkgs[j].Version == s.Version {
-				idx = j
-				break
-			}
+		id := model.PackageURLFor(skip.Ecosystem, skip.Name, skip.Version)
+		if pos, ok := positions[id]; ok && !seen[id] {
+			seen[id] = true
+			targets = append(targets, rangeTarget{eco: skip.Ecosystem, name: skip.Name, origin: skip.Version, index: pos, skip: i})
 		}
-		if idx < 0 {
-			continue
-		}
-		targets = append(targets, rangeTarget{eco: s.Ecosystem, name: s.Name, origin: s.Version, index: idx, skip: i})
 	}
 
 	type result struct {
 		t   rangeTarget
 		ver string
 	}
-	results := make(chan result, len(targets))
-	for _, t := range targets {
-		go func(t rangeTarget) {
-			if cctx.Err() != nil {
-				return
-			}
-			ver, err := m.lookupRangeVersion(cctx, t)
-			if err != nil {
-				log.Printf("audit: range %s %s@%s did not resolve: %v", t.eco, t.name, t.origin, err)
-				return
-			}
-			results <- result{t: t, ver: ver}
-		}(t)
+	jobs := make(chan rangeTarget, len(targets))
+	for _, target := range targets {
+		jobs <- target
 	}
-	// The channel is buffered to the number of lookups, so a lookup that
-	// outlives the deadline still delivers its answer: no goroutine can
-	// block on the send once the budget is spent.
+	close(jobs)
+	results := make(chan result, len(targets))
+	var workers sync.WaitGroup
+	for range min(rangeResolutionWorkers, len(targets)) {
+		workers.Go(func() {
+			for target := range jobs {
+				if cctx.Err() != nil {
+					return
+				}
+				ver, err := m.lookupRangeVersion(cctx, target)
+				if err != nil {
+					log.Printf("audit: range %s %s@%s did not resolve: %v", target.eco, target.name, target.origin, err)
+				}
+				results <- result{t: target, ver: ver}
+			}
+		})
+	}
+	go func() {
+		workers.Wait()
+		close(results)
+	}()
+
 	resolved := map[int]bool{} // skipped position -> resolved
 	for i := 0; i < len(targets); i++ {
 		select {
-		case r := <-results:
+		case r, ok := <-results:
+			if !ok {
+				return keptSkipped(skipped, resolved)
+			}
 			if r.ver != "" && r.ver != r.t.origin {
 				pkgs[r.t.index].Version = r.ver
 				pkgs[r.t.index].Resolution = "range"

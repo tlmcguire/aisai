@@ -65,6 +65,8 @@ func TestFileTreePathsAreWorkspaceRelative(t *testing.T) {
 		"pkgs/demo-1.0/demo/__init__.py": samplePy,
 		"pkgs/demo-1.0/demo/mod.py":      samplePy,
 	})
+	pkg := model.PackageURL("demo", "1.0")
+	m.audits[id].pkgByDir = map[string]model.PURL{"demo-1.0": pkg}
 
 	tree, err := m.FileTree(context.Background(), id)
 	if err != nil {
@@ -76,6 +78,9 @@ func TestFileTreePathsAreWorkspaceRelative(t *testing.T) {
 	walk = func(n *model.FileNode) {
 		if n.Path != "" {
 			paths = append(paths, n.Path)
+		}
+		if strings.HasPrefix(n.Path, "pkgs/demo-1.0") && n.Package != pkg {
+			t.Errorf("package for %q = %q, want %q", n.Path, n.Package, pkg)
 		}
 		for _, c := range n.Children {
 			walk(c)

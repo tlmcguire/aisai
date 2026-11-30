@@ -40,6 +40,11 @@ import (
 // single request.
 const embedBatchSize = 32
 
+// Six estimated tokens (about four characters per token) is enough to
+// embed a meaningful fragment. Every chunk is still indexed for BM25.
+const minimumEmbeddingCharacters = 24
+const embeddingEligible = "length(trim(content, char(9, 10, 13, 32))) >= ?"
+
 // Index phases reported through Status.
 const (
 	// PhaseEmpty means no chunks have been indexed for the audit.
@@ -48,7 +53,7 @@ const (
 	PhaseKeyword = "keyword"
 	// PhaseEmbedding means embedding is in progress.
 	PhaseEmbedding = "embedding"
-	// PhaseComplete means every chunk is embedded.
+	// PhaseComplete means every eligible chunk has been processed.
 	PhaseComplete = "complete"
 )
 
@@ -69,6 +74,9 @@ type Hit struct {
 	Chunk model.Chunk
 	// Score is the fused Reciprocal Rank Fusion score.
 	Score float64
+	// KeywordScore and VectorScore are the individual rank contributions.
+	KeywordScore float64
+	VectorScore  float64
 }
 
 // Status reports the index build state of one audit.
@@ -77,7 +85,7 @@ type Status struct {
 	Ready bool
 	// Phase is one of empty, keyword, embedding or complete.
 	Phase string
-	// Progress is the fraction of chunks that are embedded, 0..1.
+	// Progress is the fraction of eligible chunks that are embedded, 0..1.
 	Progress float64
 	// Chunks is the number of indexed chunks.
 	Chunks int
@@ -169,6 +177,12 @@ func (ix *Index) initSchema() error {
 			return fmt.Errorf("index: init schema: %w", err)
 		}
 	}
+	// Existing rows use their database key as the public ID. New rows keep
+	// that ID separately so a stable AST identifier can appear in many audits.
+	if _, err := ix.db.Exec(`ALTER TABLE chunks ADD COLUMN source_id TEXT NOT NULL DEFAULT ''`); err != nil &&
+		!strings.Contains(err.Error(), "duplicate column name: source_id") {
+		return fmt.Errorf("index: add public chunk identifier: %w", err)
+	}
 	return nil
 }
 
@@ -251,8 +265,8 @@ func (ix *Index) AddChunks(auditID string, chunks []model.Chunk) error {
 
 	insertChunk, err := tx.Prepare(`INSERT OR REPLACE INTO chunks
 		(chunk_id, audit_id, file, start_line, end_line, chunk_type, symbol_path,
-		 docstring, content, parent_id, calls, imports, language, content_hash)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+		 docstring, content, parent_id, calls, imports, language, content_hash, source_id)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
 	if err != nil {
 		return fmt.Errorf("index: prepare chunk insert: %w", err)
 	}
@@ -264,7 +278,7 @@ func (ix *Index) AddChunks(auditID string, chunks []model.Chunk) error {
 	}
 	defer insertFTS.Close()
 
-	if err := insertChunks(tx, insertChunk, insertFTS, auditID, chunks); err != nil {
+	if err := insertChunks(insertChunk, insertFTS, auditID, chunks); err != nil {
 		return err
 	}
 
@@ -278,23 +292,26 @@ func (ix *Index) AddChunks(auditID string, chunks []model.Chunk) error {
 }
 
 // insertChunks writes chunks into the three tables that back the index.
-func insertChunks(tx *sql.Tx, insertChunk, insertFTS *sql.Stmt, auditID string, chunks []model.Chunk) error {
+func insertChunks(insertChunk, insertFTS *sql.Stmt, auditID string, chunks []model.Chunk) error {
 	for _, c := range chunks {
 		if isSecretFile(c.File) {
 			continue
 		}
 		c.AuditID = auditID
 		id := chunkID(c)
+		// The length prefix makes the pair unambiguous even if either ID
+		// contains the separator. Legacy AST IDs never used this namespace.
+		key := fmt.Sprintf("audit:%d:%s:%s", len(auditID), auditID, id)
 		calls, _ := json.Marshal(c.Calls)
 		imports, _ := json.Marshal(c.Imports)
 		if _, err := insertChunk.Exec(
-			id, auditID, model.RelPath(c.File), c.StartLine, c.EndLine, c.Type,
+			key, auditID, model.RelPath(c.File), c.StartLine, c.EndLine, c.Type,
 			c.SymbolPath, c.Docstring, c.Content, c.ParentID, string(calls),
-			string(imports), c.Language, contentHash(c.Content),
+			string(imports), c.Language, contentHash(c.Content), id,
 		); err != nil {
 			return fmt.Errorf("index: insert chunk %s: %w", id, err)
 		}
-		if _, err := insertFTS.Exec(id, c.SymbolPath, c.Content); err != nil {
+		if _, err := insertFTS.Exec(key, c.SymbolPath, c.Content); err != nil {
 			return fmt.Errorf("index: insert fts row %s: %w", id, err)
 		}
 	}
@@ -333,8 +350,8 @@ func (ix *Index) ReplaceFileChunks(auditID, file string, chunks []model.Chunk) e
 
 	insertChunk, err := tx.Prepare(`INSERT OR REPLACE INTO chunks
 		(chunk_id, audit_id, file, start_line, end_line, chunk_type, symbol_path,
-		 docstring, content, parent_id, calls, imports, language, content_hash)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+		 docstring, content, parent_id, calls, imports, language, content_hash, source_id)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
 	if err != nil {
 		return fmt.Errorf("index: prepare chunk insert: %w", err)
 	}
@@ -346,7 +363,7 @@ func (ix *Index) ReplaceFileChunks(auditID, file string, chunks []model.Chunk) e
 	}
 	defer insertFTS.Close()
 
-	if err := insertChunks(tx, insertChunk, insertFTS, auditID, chunks); err != nil {
+	if err := insertChunks(insertChunk, insertFTS, auditID, chunks); err != nil {
 		return err
 	}
 
@@ -432,7 +449,8 @@ func (ix *Index) Embed(ctx context.Context, auditID string, provider llm.Provide
 		hash    string
 	}
 
-	rows, err := ix.db.Query(`SELECT chunk_id, content, content_hash FROM chunks WHERE audit_id = ?`, auditID)
+	rows, err := ix.db.Query(`SELECT chunk_id, content, content_hash FROM chunks WHERE audit_id = ? AND `+embeddingEligible,
+		auditID, minimumEmbeddingCharacters)
 	if err != nil {
 		return fmt.Errorf("index: load chunks: %w", err)
 	}
@@ -453,7 +471,15 @@ func (ix *Index) Embed(ctx context.Context, auditID string, provider llm.Provide
 
 	total := len(all)
 	if total == 0 {
-		if err := ix.setState(auditID, PhaseEmpty, 0, modelName); err != nil {
+		var chunks int
+		if err := ix.db.QueryRow(`SELECT COUNT(*) FROM chunks WHERE audit_id = ?`, auditID).Scan(&chunks); err != nil {
+			return fmt.Errorf("index: count chunks: %w", err)
+		}
+		phase, fraction := PhaseEmpty, 0.0
+		if chunks > 0 {
+			phase, fraction = PhaseComplete, 1.0
+		}
+		if err := ix.setState(auditID, phase, fraction, modelName); err != nil {
 			return err
 		}
 		if progress != nil {
@@ -591,14 +617,14 @@ func (ix *Index) storeVectors(auditID string, vecs map[string][]float32) error {
 
 // Status reports the index build state of one audit.
 func (ix *Index) Status(auditID string) (Status, error) {
-	var chunks int
-	if err := ix.db.QueryRow(`SELECT COUNT(*) FROM chunks WHERE audit_id = ?`, auditID).Scan(&chunks); err != nil {
-		return Status{}, fmt.Errorf("index: count chunks: %w", err)
-	}
-	var embedded int
-	err := ix.db.QueryRow(`SELECT COUNT(*) FROM chunk_vec v JOIN chunks c ON c.chunk_id = v.chunk_id WHERE c.audit_id = ?`, auditID).Scan(&embedded)
+	var chunks, embedded, eligible, eligibleEmbedded int
+	err := ix.db.QueryRow(`SELECT COUNT(*), COUNT(vec_id), COUNT(CASE WHEN eligible THEN 1 END),
+		COUNT(CASE WHEN eligible THEN vec_id END)
+		FROM (SELECT v.chunk_id AS vec_id, `+embeddingEligible+` AS eligible
+			FROM chunks c LEFT JOIN chunk_vec v ON c.chunk_id = v.chunk_id WHERE c.audit_id = ?)`,
+		minimumEmbeddingCharacters, auditID).Scan(&chunks, &embedded, &eligible, &eligibleEmbedded)
 	if err != nil {
-		return Status{}, fmt.Errorf("index: count vectors: %w", err)
+		return Status{}, fmt.Errorf("index: count chunks and vectors: %w", err)
 	}
 
 	var phase, embedModel string
@@ -620,8 +646,10 @@ func (ix *Index) Status(auditID string) (Status, error) {
 		KeywordOnly: embedded == 0,
 		EmbedModel:  embedModel,
 	}
-	if chunks > 0 {
-		st.Progress = float64(embedded) / float64(chunks)
+	if eligible > 0 {
+		st.Progress = float64(eligibleEmbedded) / float64(eligible)
+	} else if chunks > 0 && phase == PhaseComplete {
+		st.Progress = 1
 	}
 	if st.Phase == "" {
 		switch {
@@ -629,7 +657,7 @@ func (ix *Index) Status(auditID string) (Status, error) {
 			st.Phase = PhaseEmpty
 		case embedded == 0:
 			st.Phase = PhaseKeyword
-		case embedded < chunks:
+		case eligibleEmbedded < eligible:
 			st.Phase = PhaseEmbedding
 		default:
 			st.Phase = PhaseComplete

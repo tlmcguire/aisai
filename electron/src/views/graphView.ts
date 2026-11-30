@@ -11,7 +11,7 @@
  */
 
 import type { AppController } from '../app';
-import { SEVERITIES, type GraphEdge, type GraphNode, type Severity } from '../api/types';
+import { SEVERITIES, type AffectedRange, type GraphEdge, type GraphNode, type Severity } from '../api/types';
 import { h } from '../lib/dom';
 import { joinMessages, t, tn } from '../lib/i18n';
 import { icon } from '../lib/icons';
@@ -31,6 +31,14 @@ import { graphStats } from '../lib/graphStats';
 import { filterAdvisories, isMaliciousAdvisory, packageLabel, splitAdvisoriesByCutoff, useAdvisoryStore } from '../state/advisories';
 import { useUiStore } from '../state/ui';
 import { dependentsOf, findPath, matchPackage, useGraphStore } from '../state/graph';
+
+function affectedRangeLabel(range: AffectedRange): string {
+  if (range.exact) return range.exact;
+  return [
+    range.introduced && range.introduced !== '0' ? `≥ ${range.introduced}` : '',
+    range.fixed ? `< ${range.fixed}` : range.lastAffected ? `≤ ${range.lastAffected}` : range.limit ? `< ${range.limit}` : '',
+  ].filter(Boolean).join(', ') || t('graph.advisoryAllVersions');
+}
 
 /** The theme colours, read from the page so the graph follows light and dark. */
 function themeColors(): { fg: string; muted: string; bg: string; raised: string; border: string; borderStrong: string; accent: string } {
@@ -67,6 +75,8 @@ function nodeColor(node: GraphNode): VisColorSet {
 function nodeTooltip(node: GraphNode): HTMLElement {
   const role = node.root ? t('graph.role.studied') : node.direct ? t('graph.role.direct') : t('graph.role.transitive');
   const counts = joinMessages([tn('graph.finding', node.findingCount), tn('graph.advisory', node.vulnCount)], ' · ');
+  const reportedImport = node.sourceImport?.status;
+  const importStatus = reportedImport === 'imported' || reportedImport === 'not-imported' ? reportedImport : 'unknown';
   return h(
     'div',
     { class: 'graph-tip' },
@@ -74,6 +84,18 @@ function nodeTooltip(node: GraphNode): HTMLElement {
     h('span', { class: 'graph-tip-version', text: node.version }),
     h('div', { class: 'graph-tip-meta', text: role }),
     node.resolution ? h('div', { class: 'graph-tip-meta', text: t('graph.resolutionBadge', { source: node.resolution }) }) : null,
+    node.resolutionReason ? h('div', { class: 'graph-tip-meta', text: node.resolutionReason }) : null,
+    node.sourceImport ? h('div', {
+      class: 'graph-tip-meta',
+      text: t('graph.sourceImport', { status: t(`graph.sourceImport.${importStatus}`) }),
+    }) : null,
+    node.sourceImport?.reason ? h('div', { class: 'graph-tip-meta', text: node.sourceImport.reason }) : null,
+    node.summary ? h('div', { class: 'graph-tip-meta', text: node.summary }) : null,
+    node.license ? h('div', { class: 'graph-tip-meta', text: t('graph.projectLicense', { license: node.license }) }) : null,
+    node.homepage ? h('div', { class: 'graph-tip-meta', text: node.homepage }) : null,
+    node.scorecard ? h('div', { class: 'graph-tip-meta', text: t('graph.projectScorecard', {
+      score: node.scorecard.overallScore.toFixed(1), date: node.scorecard.date.slice(0, 10),
+    }) }) : null,
     h('div', { class: 'graph-tip-meta', text: counts }),
     node.transitiveVulns
       ? h('div', { class: 'graph-tip-meta graph-tip-warn', text: tn('graph.vulnerablePackages', node.transitiveVulns) })
@@ -499,7 +521,7 @@ export function createGraphView(controller: AppController, container: HTMLElemen
     const adv = useAdvisoryStore.getState();
     const audit = useAuditStore.getState().current;
     const nodes = useGraphStore.getState().nodes;
-    const local = audit?.source === 'local';
+    const local = audit?.source === 'local' || audit?.source === 'git';
     vulnBox.hidden = !audit || audit.sourcesDeleted === true || nodes.length === 0;
     if (vulnBox.hidden) return;
     const unpinned = nodes.filter((n) => !n.root).length;
@@ -587,6 +609,8 @@ export function createGraphView(controller: AppController, container: HTMLElemen
             h('div', { class: 'vuln-head' },
               malicious ? h('span', { class: 'badge bad', text: t('graph.maliciousLabel') }) : null,
               h('span', { class: `badge ${severityClass(a.severity)}`, text: severityLabel(a.severity) }),
+              a.label ? h('span', { class: 'badge neutral', text: a.label }) : null,
+              a.newSince ? h('span', { class: 'badge neutral', text: t('graph.advisoryNewSince', { date: new Date(a.newSince).toLocaleDateString() }) }) : null,
               a.kev ? h('span', { class: 'badge bad', title: `CISA KEV (${a.kev.listedOn})`, text: 'KEV' }) : null,
               a.epss ? h('span', { class: 'badge neutral', title: `EPSS ${(a.epss.score * 100).toFixed(1)}% (${a.epss.date})`, text: `EPSS ${Math.round(a.epss.score * 100)}%` }) : null,
               a.reach ? h('span', { class: 'badge neutral', title: a.reach.reason ?? a.reach.level, text: a.reach.status }) : null,
@@ -602,8 +626,49 @@ export function createGraphView(controller: AppController, container: HTMLElemen
               }, packageLabel(a.package)),
             ),
             a.summary ? h('div', { class: 'vuln-summary-text', text: a.summary }) : null,
+            a.affected ? h('div', { class: 'vuln-fix muted', text: t('graph.advisoryAffectedRange', {
+              range: affectedRangeLabel(a.affected), source: a.affected.source,
+            }) }) : null,
+            a.records?.length
+              ? h('details', { class: 'vuln-fix' },
+                  h('summary', { text: t('graph.advisorySourceRecords') }),
+                  h('ul', {}, ...a.records.map((record) =>
+                    h('li', {}, joinMessages([
+                      record.source,
+                      record.id,
+                      record.version ?? '',
+                      record.ranges?.map(affectedRangeLabel).join('; ') ?? '',
+                      record.severity?.join(', ') ?? '',
+                      record.modified
+                        ? t('graph.advisorySourceModified', { date: record.modified })
+                        : record.published
+                          ? t('graph.advisorySourcePublished', { date: record.published })
+                          : '',
+                    ].filter(Boolean), t('toolbar.dotSeparator'))),
+                  )),
+                )
+              : null,
+
             a.reach?.callPath?.length
               ? h('div', { class: 'vuln-fix muted', text: a.reach.callPath.join(' → ') })
+              : null,
+            a.reach?.reason
+              ? h('div', { class: 'vuln-fix muted', text: a.reach.reason })
+              : null,
+            a.evidence?.length
+              ? h('details', { class: 'vuln-fix' },
+                  h('summary', { text: t('graph.advisoryEvidence') }),
+                  h('ul', {}, ...a.evidence.map((item) => {
+                    const location = item.line ? `${item.file}:${item.line}` : item.file;
+                    return h('li', {},
+                      item.file.startsWith('pkgs/')
+                        ? h('button', { type: 'button', class: 'link-button', text: location,
+                            onclick: () => void controller.openFile(item.file, item.line) })
+                        : location,
+                      location ? ' · ' : '',
+                      item.note);
+                  })),
+                )
               : null,
             via.length
               ? h('div', { class: 'vuln-via' },
@@ -630,11 +695,58 @@ export function createGraphView(controller: AppController, container: HTMLElemen
     if (state.nodes !== previous.nodes) renderVulns();
   });
   const unsubscribeVulnAudit = useAuditStore.subscribe((state, previous) => {
-    if (state.current !== previous.current) {
+    if (state.current?.id !== previous.current?.id) {
       vulnTouched = false;
       vulnBox.open = false;
-      renderVulns();
     }
+    if (state.current !== previous.current) renderVulns();
+  });
+
+  const notificationsBody = h('div', { class: 'vuln-body', 'aria-live': 'polite' });
+  const unreadCount = h('span', { class: 'badge neutral', hidden: true });
+  const notificationsBox = h('details', { class: 'vuln-box' },
+    h('summary', { class: 'vuln-summary' }, t('graph.advisoryNotifications'), ' ', unreadCount),
+    notificationsBody,
+  );
+  const renderNotifications = async (): Promise<void> => {
+    try {
+      const notices = await controller.advisoryNotifications();
+      if (destroyed) return;
+      const unread = notices.filter((notice) => !notice.read).length;
+      unreadCount.hidden = unread === 0;
+      unreadCount.textContent = String(unread);
+      if (!notificationsBox.open) return;
+      const markRead = unread > 0
+        ? h('button', { class: 'tiny ghost', type: 'button', onclick: () => {
+          void controller.markAdvisoryNotificationsRead()
+            .then(renderNotifications)
+            .catch((error: unknown) => {
+              notificationsBody.textContent = error instanceof Error ? error.message : String(error);
+            });
+        } }, t('graph.markNotificationsRead'))
+        : null;
+      notificationsBody.replaceChildren(...(notices.length ? [
+        h('ul', { class: 'vuln-list' }, ...notices.map((notice) =>
+          h('li', { class: 'vuln-item' }, h('div', { class: 'vuln-head' },
+            h('span', { class: `badge ${severityClass(notice.severity)}`, text: severityLabel(notice.severity) }),
+            h('button', { class: 'link-button vuln-id', type: 'button', onclick: () => void controller.selectAudit(notice.auditId) }, notice.advisoryId),
+            h('span', { text: notice.auditName }),
+            h('time', { datetime: notice.date, text: new Date(notice.date).toLocaleString() }),
+          )),
+        )),
+        ...(markRead ? [markRead] : []),
+      ] : [h('p', { class: 'vuln-note', text: t('graph.noAdvisoryNotifications') })]));
+    } catch (error: unknown) {
+      if (!destroyed && notificationsBox.open) notificationsBody.textContent = error instanceof Error ? error.message : String(error);
+    }
+  };
+  notificationsBox.addEventListener('toggle', () => {
+    if (notificationsBox.open) void renderNotifications();
+  });
+  const onAdvisoryNotice = (): void => { void renderNotifications(); };
+  window.addEventListener('aisai:advisory-notice', onAdvisoryNotice);
+  const unsubscribeNotices = useAdvisoryStore.subscribe((state, previous) => {
+    if (state.status === 'ready' && state.list !== previous.list) void renderNotifications();
   });
 
   const listBody = h('ul', { class: 'graph-list', 'aria-label': t('graph.packageListLabel') });
@@ -702,7 +814,7 @@ export function createGraphView(controller: AppController, container: HTMLElemen
     const s = graphStats(nodes, edges);
     statsLine.textContent = t('graph.statsLine', { ...s });
   };
-  container.append(controls, statsLine, canvas, status, vulnBox, listBox, legend);
+  container.append(controls, statsLine, canvas, status, vulnBox, notificationsBox, listBox, legend);
   const unsubscribeStats = useGraphStore.subscribe((state, previous) => {
     if (state.nodes !== previous.nodes || state.edges !== previous.edges) renderStats();
   });
@@ -1025,6 +1137,10 @@ export function createGraphView(controller: AppController, container: HTMLElemen
     // The expanded window has a search box of its own, and both write to
     // the same store, so the boxes follow each other.
     if (searchInput.value !== state.search) searchInput.value = state.search;
+    if (state.selectedId !== previous.selectedId) {
+      network?.selectNodes(state.selectedId ? [state.selectedId] : []);
+      highlightNeighbourhood(state.selectedId);
+    }
     if (state.nodes !== previous.nodes || state.edges !== previous.edges) {
       renderData();
       return;
@@ -1082,6 +1198,8 @@ export function createGraphView(controller: AppController, container: HTMLElemen
       destroyed = true;
       unsubscribeList();
       unsubscribeVulns();
+      unsubscribeNotices();
+      window.removeEventListener('aisai:advisory-notice', onAdvisoryNotice);
       unsubscribeVulnGraph();
       unsubscribeVulnAudit();
       unsubscribe();

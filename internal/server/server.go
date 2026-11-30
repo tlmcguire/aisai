@@ -23,6 +23,7 @@ import (
 	"github.com/tlmcguire/aisai/internal/audit"
 	"github.com/tlmcguire/aisai/internal/config"
 	"github.com/tlmcguire/aisai/internal/debug"
+	"github.com/tlmcguire/aisai/internal/diagnostics"
 	"github.com/tlmcguire/aisai/internal/findings"
 	"github.com/tlmcguire/aisai/internal/gitsrc"
 	"github.com/tlmcguire/aisai/internal/index"
@@ -32,6 +33,7 @@ import (
 	"github.com/tlmcguire/aisai/internal/patch"
 	"github.com/tlmcguire/aisai/internal/pypi"
 	"github.com/tlmcguire/aisai/internal/registry"
+	"github.com/tlmcguire/aisai/internal/sast"
 	"github.com/tlmcguire/aisai/internal/sbom"
 	"github.com/tlmcguire/aisai/internal/scan"
 	"github.com/tlmcguire/aisai/internal/terminal"
@@ -40,25 +42,31 @@ import (
 
 // Server wires the HTTP routes to the audit manager and the stores.
 type Server struct {
-	cfg           *config.Config
-	hub           *Hub
-	manager       *audit.Manager
-	store         *findings.Store
-	llm           llm.Provider
-	models        *llm.Models
-	index         IndexStore
-	chat          ChatEngine
-	approvals     approvalBook
-	chatFactory   ChatFactory
-	patches       PatchApplier
-	pypi          *pypi.Client
-	registries    *registry.Set
-	terminals     *terminal.Manager
-	jobs          sync.Map // job id -> jobStatus
-	terminalsOnce sync.Once
-	debugger      *debug.Manager
-	debuggerOnce  sync.Once
-	started       time.Time
+	diagnostics    *diagnostics.Store
+	activeChecks   sync.Map
+	activeRechecks sync.Map
+	cfg            *config.Config
+	hub            *Hub
+	manager        *audit.Manager
+	store          *findings.Store
+	llm            llm.Provider
+	models         *llm.Models
+	index          IndexStore
+	chat           ChatEngine
+	approvals      approvalBook
+	chatFactory    ChatFactory
+	patches        PatchApplier
+	pypi           *pypi.Client
+	registries     *registry.Set
+	scanner        ScannerImporter
+	scannerRuns    sync.Map
+	mcpActivity    bool
+	terminals      *terminal.Manager
+	jobs           sync.Map // job id -> jobStatus
+	terminalsOnce  sync.Once
+	debugger       *debug.Manager
+	debuggerOnce   sync.Once
+	started        time.Time
 }
 
 // IndexStore is the subset of the index API the server needs.
@@ -157,10 +165,20 @@ type Options struct {
 	PyPI *pypi.Client
 	// Registries are the package indexes of every supported ecosystem.
 	Registries *registry.Set
+	Scanner    ScannerImporter
 }
 
 // New creates a server.
 func New(opts Options) *Server {
+	if opts.Config.Offline {
+		_, loopback := opts.LLM.(*llm.LoopbackOllama)
+		if !opts.Config.OfflineOllamaEnabled() || !loopback {
+			opts.LLM = nil
+			opts.Chat = nil
+			opts.ChatFactory = nil
+		}
+		opts.Scanner = nil
+	}
 	models := opts.Models
 	if models == nil {
 		models = llm.NewModels(
@@ -174,6 +192,7 @@ func New(opts Options) *Server {
 	s := &Server{
 		cfg:         opts.Config,
 		hub:         NewHub(),
+		diagnostics: diagnostics.NewStore(filepath.Join(opts.Config.Workspace, "diagnostics")),
 		manager:     opts.Manager,
 		store:       opts.Store,
 		llm:         opts.LLM,
@@ -184,6 +203,7 @@ func New(opts Options) *Server {
 		patches:     opts.Patches,
 		pypi:        opts.PyPI,
 		registries:  opts.Registries,
+		scanner:     opts.Scanner,
 		started:     time.Now(),
 	}
 	return s
@@ -210,6 +230,7 @@ func (s *Server) Handler() http.Handler {
 
 	mux.HandleFunc("GET /api/health", s.handleHealth)
 	mux.HandleFunc("GET /api/config", s.handleConfig)
+	mux.HandleFunc("GET /api/config/mcp/activity", s.handleMCPActivity)
 	mux.HandleFunc("POST /api/config/web-search", s.handleSetWebSearch)
 	mux.HandleFunc("POST /api/config/nvd", s.handleSetNVD)
 	mux.HandleFunc("GET /api/providers", s.handleProviders)
@@ -223,6 +244,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/models/unload", s.handleUnloadModels)
 
 	mux.HandleFunc("GET /api/packages", s.handlePackageLookup)
+	mux.HandleFunc("GET /api/packages/search", s.handlePackageSearch)
 	mux.HandleFunc("GET /api/ecosystems", s.handleEcosystems)
 	mux.HandleFunc("GET /api/packages/link", s.handleLink)
 
@@ -230,12 +252,17 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/audits", s.handleListAudits)
 	mux.HandleFunc("GET /api/audits/{id}", s.handleGetAudit)
 	mux.HandleFunc("GET /api/audits/{id}/graph", s.handleGraph)
+	mux.HandleFunc("GET /api/audits/{id}/checks", s.handleListChecks)
+	mux.HandleFunc("POST /api/audits/{id}/checks/run", s.handleRunChecks)
+	mux.HandleFunc("POST /api/audits/{id}/diagnostics/parse", s.handleParseDiagnostics)
 	mux.HandleFunc("GET /api/audits/{id}/files", s.handleFiles)
 	mux.HandleFunc("GET /api/audits/{id}/file", s.handleFile)
 	mux.HandleFunc("GET /api/audits/{id}/ast", s.handleAST)
 	mux.HandleFunc("GET /api/audits/{id}/chunks", s.handleChunks)
 
 	mux.HandleFunc("GET /api/audits/{id}/findings", s.handleListFindings)
+	mux.HandleFunc("GET /api/audits/{id}/external-scanner", s.handleScannerStatus)
+	mux.HandleFunc("POST /api/audits/{id}/external-scanner", s.handleScannerImport)
 	mux.HandleFunc("GET /api/audits/{id}/findings/{fid}", s.handleGetFinding)
 	mux.HandleFunc("POST /api/audits/{id}/findings/{fid}/state", s.handleSetFindingState)
 	mux.HandleFunc("POST /api/audits/{id}/scan", s.handleScan)
@@ -246,6 +273,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/audits/{id}/edit-selection", s.handleEditSelection)
 	mux.HandleFunc("POST /api/audits/{id}/propose-fix", s.handleProposeFix)
 	mux.HandleFunc("POST /api/audits/{id}/apply-patch", s.handleApplyPatch)
+	mux.HandleFunc("POST /api/audits/{id}/reject-patch", s.handleRejectPatch)
 	mux.HandleFunc("POST /api/audits/{id}/revert-patch", s.handleRevertPatch)
 	mux.HandleFunc("GET /api/audits/{id}/changes", s.handleChanges)
 	mux.HandleFunc("DELETE /api/audits/{id}/workspace", s.handleDeleteWorkspace)
@@ -258,6 +286,11 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/audits/{id}/historical", s.handleResolveHistorical)
 	mux.HandleFunc("DELETE /api/audits/{id}/historical", s.handleClearHistorical)
 	mux.HandleFunc("GET /api/audits/{id}/advisories", s.handleListAdvisories)
+	mux.HandleFunc("GET /api/audits/{id}/advisories/checks", s.handleAdvisoryChecks)
+	mux.HandleFunc("GET /api/audits/{id}/advisories/diff", s.handleAdvisoryDiff)
+	mux.HandleFunc("POST /api/audits/{id}/advisories/recheck", s.handleAdvisoryRecheck)
+	mux.HandleFunc("GET /api/advisories/notifications", s.handleAdvisoryNotifications)
+	mux.HandleFunc("POST /api/advisories/notifications/read", s.handleReadAdvisoryNotifications)
 	mux.HandleFunc("GET /api/advisories/status", s.handleAdvisoryStatus)
 
 	mux.HandleFunc("POST /api/terminals", s.handleOpenTerminal)
@@ -279,7 +312,11 @@ func (s *Server) Handler() http.Handler {
 
 	mux.HandleFunc("GET /ws", s.handleWebSocket)
 
-	return withLogging(withRecover(mux))
+	var handler http.Handler = mux
+	if s.cfg.Offline {
+		handler = offlineRoutes(mux, s.cfg.OfflineOllamaEnabled() && s.llm != nil)
+	}
+	return withLogging(withRecover(handler))
 }
 
 // ---------------------------------------------------------------- helpers
@@ -310,6 +347,8 @@ func writeError(w http.ResponseWriter, status int, code, msg string) {
 // fail maps an internal error onto an HTTP status and a stable error code.
 func fail(w http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, audit.ErrOffline):
+		writeError(w, http.StatusForbidden, "offline", err.Error())
 	case errors.Is(err, findings.ErrNotFound):
 		writeError(w, http.StatusNotFound, "not_found", "not found")
 	case errors.Is(err, audit.ErrNoAdvisorySource):
@@ -345,6 +384,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		"ok":            true,
 		"version":       version.Short(),
 		"workspace":     s.cfg.Workspace,
+		"offline":       s.cfg.Offline,
 		"uptimeSeconds": int(time.Since(s.started).Seconds()),
 		"providers":     providers,
 	})
@@ -357,16 +397,17 @@ func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"config": map[string]any{
 			"workspace":   redacted.Workspace,
+			"offline":     redacted.Offline,
 			"providers":   s.providerInfos(r.Context()),
 			"ollamaUrl":   strings.Join(redacted.OllamaURLs, ","),
-			"nvdEnabled":  redacted.NVDEnabled,
+			"nvdEnabled":  !redacted.Offline && redacted.NVDEnabled,
 			"chatModel":   s.models.Chat(),
 			"embedModel":  s.models.Embed(),
 			"scanModel":   s.models.Scan(),
 			"numCtx":      s.models.NumCtx(),
 			"keepAlive":   s.models.KeepAlive(),
-			"disableLlm":  redacted.DisableLLM,
-			"webSearch":   redacted.WebSearch,
+			"disableLlm":  !redacted.LLMEnabled() || redacted.Offline && s.llm == nil,
+			"webSearch":   !redacted.Offline && redacted.WebSearch,
 			"byokBaseUrl": redacted.BYOKBaseURL,
 			"byokModel":   redacted.BYOKModel,
 		},
@@ -724,8 +765,10 @@ func (s *Server) handleSetFindingState(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleScan(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Engine string `json:"engine"`
-		Path   string `json:"path"`
+		Engine        string   `json:"engine"`
+		Path          string   `json:"path"`
+		ExternalTools []string `json:"externalTools"`
+		WholeFile     bool     `json:"wholeFile"`
 	}
 	if !decodeBody(w, r, &req) {
 		return
@@ -734,12 +777,29 @@ func (s *Server) handleScan(w http.ResponseWriter, r *http.Request) {
 	if engine == "" {
 		engine = "sast"
 	}
+	if s.cfg.Offline && (len(req.ExternalTools) > 0 || engine == "llm" && !(s.cfg.OfflineOllamaEnabled() && s.llm != nil)) {
+		fail(w, audit.ErrOffline)
+		return
+	}
 	if engine != "sast" && engine != "llm" {
 		writeError(w, http.StatusBadRequest, "bad_request", "engine must be \"sast\" or \"llm\"")
 		return
 	}
 	if engine == "llm" && s.cfg.DisableLLM {
 		writeError(w, http.StatusServiceUnavailable, "disabled", "LLM features are disabled by configuration")
+		return
+	}
+	tools, err := sast.ExternalToolNames(req.ExternalTools)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+		return
+	}
+	if len(tools) > 0 && (engine != "sast" || strings.TrimSpace(req.Path) != "") {
+		writeError(w, http.StatusBadRequest, "bad_request", "external tools are available for full static audits")
+		return
+	}
+	if req.WholeFile && engine != "llm" {
+		writeError(w, http.StatusBadRequest, "bad_request", "whole-file mode is available for model scans")
 		return
 	}
 
@@ -756,6 +816,8 @@ func (s *Server) handleScan(w http.ResponseWriter, r *http.Request) {
 			list []model.Finding
 		)
 		switch {
+		case engine == "llm" && req.WholeFile:
+			list, err = s.manager.ScanLLMWholeFiles(ctx, id, req.Path)
 		case engine == "llm":
 			list, err = s.manager.ScanLLM(ctx, id, req.Path)
 		case strings.TrimSpace(req.Path) != "":
@@ -766,7 +828,7 @@ func (s *Server) handleScan(w http.ResponseWriter, r *http.Request) {
 				list = make([]model.Finding, len(res.Introduced)+res.Unchanged)
 			}
 		default:
-			list, err = s.manager.Scan(ctx, id)
+			list, err = s.manager.ScanWithTools(ctx, id, tools)
 		}
 		// The end of a scan is announced and remembered, so the app can stop
 		// waiting even if it missed the event.
@@ -856,23 +918,6 @@ func (s *Server) handleProposeFix(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// The scanner may already have produced a diff, in which case there is
-	// no need to ask the model for one.
-	if strings.TrimSpace(f.Patch) != "" {
-		writeJSON(w, http.StatusOK, map[string]any{
-			"patch": model.Patch{
-				FindingID: f.ID,
-				Unified:   f.Patch,
-				Valid:     true,
-				Error:     "",
-				Summary:   f.Remediation,
-			},
-		})
-		return
-	}
-
-	// Otherwise ask the model for a patch against the current content of
-	// the file, and check that the diff it produced actually applies.
 	root, err := s.manager.AuditRoot(id)
 	if err != nil {
 		fail(w, err)
@@ -889,8 +934,27 @@ func (s *Server) handleProposeFix(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	recordRejectedProposal := func(err error) {
+		if logErr := patch.RecordRejection(root, f.File, err.Error()); logErr != nil {
+			log.Printf("patch: could not record rejected proposal: %v", logErr)
+		}
+	}
+	if strings.TrimSpace(f.Patch) != "" {
+		if err := patch.ValidateFile(f.File, string(content), f.Patch); err == nil {
+			writeJSON(w, http.StatusOK, map[string]any{"patch": model.Patch{
+				FindingID: f.ID, Unified: f.Patch, Valid: true, Summary: f.Remediation,
+			}})
+			return
+		} else {
+			recordRejectedProposal(err)
+		}
+	}
+
 	fix, err := scan.ProposeFix(r.Context(), s.llm, s.models.Chat(), s.models.NumCtx(), *f, string(content))
 	if err != nil {
+		if fix != nil {
+			recordRejectedProposal(err)
+		}
 		// The model failed. The prose remediation is still useful, so it is
 		// returned alongside the error rather than swallowed.
 		writeJSON(w, http.StatusOK, map[string]any{
@@ -907,9 +971,10 @@ func (s *Server) handleProposeFix(w http.ResponseWriter, r *http.Request) {
 
 	valid := true
 	verr := ""
-	if err := patch.Validate(string(content), fix.Unified); err != nil {
+	if err := patch.ValidateFile(f.File, string(content), fix.Unified); err != nil {
 		valid = false
 		verr = err.Error()
+		recordRejectedProposal(err)
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -923,10 +988,38 @@ func (s *Server) handleProposeFix(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (s *Server) handleRejectPatch(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Path string `json:"path"`
+	}
+	if !decodeBody(w, r, &req) {
+		return
+	}
+	if s.patches == nil {
+		writeError(w, http.StatusServiceUnavailable, "disabled", "patch application is not available")
+		return
+	}
+	root, err := s.manager.WorkspaceRoot(r.PathValue("id"))
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	if _, err := audit.ResolvePath(root, req.Path); err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+		return
+	}
+	if err := patch.RecordRejection(root, req.Path, "rejected by the user during review"); err != nil {
+		fail(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
 func (s *Server) handleApplyPatch(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Path    string `json:"path"`
-		Unified string `json:"unified"`
+		Path        string `json:"path"`
+		Unified     string `json:"unified"`
+		VerifyModel bool   `json:"verifyModel"`
 	}
 	if !decodeBody(w, r, &req) {
 		return
@@ -948,7 +1041,7 @@ func (s *Server) handleApplyPatch(w http.ResponseWriter, r *http.Request) {
 	// Re-scan the patched file and report what changed. The delta is the
 	// evidence that the fix worked; without it, applying a patch would only
 	// assert that it did.
-	rescan, rerr := s.manager.RescanFile(r.Context(), r.PathValue("id"), req.Path)
+	rescan, rerr := s.manager.VerifyPatch(r.Context(), r.PathValue("id"), req.Path, req.VerifyModel)
 	if rerr != nil {
 		// The patch was applied; only the verification failed. Say so
 		// rather than pretending the whole request failed.
@@ -1208,7 +1301,7 @@ func (s *Server) handleFetchAdvisories(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		// A lookup already in flight is not started twice.
-		if s.manager.AdvisoriesRunning(id) {
+		if s.advisoriesRunning(id) {
 			writeJSON(w, http.StatusAccepted, map[string]any{"started": false, "running": true, "mode": s.manager.AdvisoryMode()})
 			return
 		}
@@ -1260,7 +1353,7 @@ func (s *Server) handleListAdvisories(w http.ResponseWriter, r *http.Request) {
 		"mode":       s.manager.AdvisoryMode(),
 		"fetched":    fetched,
 		"checked":    checked,
-		"running":    s.manager.AdvisoriesRunning(id),
+		"running":    s.advisoriesRunning(id),
 	})
 }
 
@@ -1292,7 +1385,8 @@ func (s *Server) handleExport(w http.ResponseWriter, r *http.Request) {
 
 	switch format {
 	case "sarif":
-		data, err := findings.WriteSARIF(list, findings.SARIFOptions{ToolVersion: version.Short()})
+		advisories, _ := s.manager.Advisories(id)
+		data, err := findings.WriteSARIF(list, findings.SARIFOptions{ToolVersion: version.Short(), Advisories: advisories})
 		if err != nil {
 			fail(w, err)
 			return
@@ -1366,6 +1460,11 @@ func (s *Server) writeSBOM(r *http.Request, id, format string, list []model.Find
 
 	switch format {
 	case "cyclonedx":
+		graph, err := s.manager.Graph(ctx, id)
+		if err != nil {
+			return nil, "", "", err
+		}
+		opts.Edges = graph.Edges
 		data, err := sbom.WriteCycloneDX(packages, advisories, list, opts)
 		if err != nil {
 			return nil, "", "", err

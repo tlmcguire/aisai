@@ -8,9 +8,11 @@ import (
 	"testing"
 
 	"github.com/tlmcguire/aisai/internal/audit"
+	"github.com/tlmcguire/aisai/internal/chat"
 	"github.com/tlmcguire/aisai/internal/config"
 	"github.com/tlmcguire/aisai/internal/findings"
 	"github.com/tlmcguire/aisai/internal/index"
+	"github.com/tlmcguire/aisai/internal/llm"
 	"github.com/tlmcguire/aisai/internal/model"
 	"github.com/tlmcguire/aisai/internal/patch"
 	"github.com/tlmcguire/aisai/internal/sast"
@@ -305,6 +307,42 @@ func TestLLMToolsFailClearlyWithoutAProvider(t *testing.T) {
 		if !strings.Contains(err.Error(), "LLM") {
 			t.Fatalf("%s error = %v, want it to mention the LLM", name, err)
 		}
+	}
+}
+
+type citationProvider struct{ llm.Provider }
+
+func (citationProvider) Complete(context.Context, llm.CompletionRequest) (*llm.Completion, error) {
+	return &llm.Completion{Text: `{"queries":["labels"]}`}, nil
+}
+
+func (citationProvider) Chat(context.Context, llm.ChatRequest) (<-chan llm.StreamChunk, error) {
+	stream := make(chan llm.StreamChunk, 1)
+	stream <- llm.StreamChunk{Delta: "The package labels are declared in pkg/util.py:1."}
+	close(stream)
+	return stream, nil
+}
+
+func TestAskCodebaseReturnsCitedAnswerThroughMCP(t *testing.T) {
+	tt := newTestToolset(t)
+	if err := tt.toolset.index.AddChunks(tt.auditID, []model.Chunk{{
+		ID: "labels-c1", File: "pkg/util.py", StartLine: 1, EndLine: 1,
+		Content: "labels = ['Amber', 'Blue']",
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	provider := citationProvider{}
+	tt.toolset.llm = provider
+	tt.toolset.SetChat(chat.New(chat.Deps{Index: tt.toolset.index, LLM: provider}))
+	req := `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"ask_codebase","arguments":{"audit_id":"` +
+		tt.auditID + `","question":"Where are the labels declared?"}}}`
+	messages := serve(t, tt.server, req)
+	if len(messages) != 1 {
+		t.Fatalf("MCP returned %d messages", len(messages))
+	}
+	answer := toolResultText(t, messages[0])
+	if !strings.Contains(answer, "Citations:\n  pkg/util.py:1") {
+		t.Fatalf("MCP output missing the verified file citation: %s", answer)
 	}
 }
 

@@ -221,7 +221,7 @@ export function createGraphWindow(controller: AppController, container: HTMLElem
     if (!vis) return;
     const nodeSet = new vis.DataSet<VisNodeData>(nodes);
     const edgeSet = new vis.DataSet<VisEdgeData>(edges);
-    astNetwork = new vis.Network(canvasFor('ast'), { nodes: nodeSet, edges: edgeSet }, astNetworkOptions());
+    astNetwork = new vis.Network(canvasFor('ast'), { nodes: nodeSet, edges: edgeSet }, astNetworkOptions(useAstStore.getState().forceLayout));
     astNetwork.on('click', (params) => {
       const id = (params as { nodes?: string[] }).nodes?.[0];
       const node = id ? ast.nodes.find((entry) => entry.id === id) : undefined;
@@ -353,7 +353,7 @@ export function createGraphWindow(controller: AppController, container: HTMLElem
     if (state.depthLimit !== previous.depthLimit) {
       depthSelect.value = state.depthLimit === Number.POSITIVE_INFINITY ? 'all' : String(state.depthLimit);
     }
-    if (state.depthLimit !== previous.depthLimit || state.nodeCap !== previous.nodeCap) renderAst();
+    if (state.depthLimit !== previous.depthLimit || state.nodeCap !== previous.nodeCap || state.forceLayout !== previous.forceLayout) renderAst();
   });
 
   // The graph is drawn once the library is there.

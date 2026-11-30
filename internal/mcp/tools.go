@@ -144,12 +144,15 @@ func (t *Toolset) CurrentAudit() string {
 	return t.currentAudit
 }
 
-// Run executes a chat tool call against the current audit.
-//
-// It implements chat.ToolRunner so that the toolset can back the tool-calling
-// loop of the chat engine without a per-audit wiring dance.
+type chatAuditKey struct{}
+
+// Run executes a chat tool against the audit selected by the request.
+// It implements chat.ToolRunner.
 func (t *Toolset) Run(ctx context.Context, name string, args map[string]any) (string, error) {
-	id := t.CurrentAudit()
+	id, _ := ctx.Value(chatAuditKey{}).(string)
+	if id == "" {
+		id = t.CurrentAudit()
+	}
 	if id == "" {
 		return "", errNoAudit
 	}
@@ -713,7 +716,7 @@ func (t *Toolset) proposeFix(ctx context.Context, args map[string]any) (string, 
 	}
 
 	// A scanner that already produced a diff saves the model round trip.
-	if strings.TrimSpace(f.Patch) != "" {
+	if strings.TrimSpace(f.Patch) != "" && (t.llm == nil || patch.ValidateFile(f.File, string(content), f.Patch) == nil) {
 		return renderFix(f, f.Patch, string(content), ""), nil
 	}
 	if t.llm == nil {
@@ -737,7 +740,7 @@ func renderFix(f *model.Finding, unified, content, explanation string) string {
 	if explanation != "" {
 		fmt.Fprintf(&b, "%s\n", explanation)
 	}
-	if err := patch.Validate(content, unified); err != nil {
+	if err := patch.ValidateFile(f.File, content, unified); err != nil {
 		fmt.Fprintf(&b, "The diff does not apply cleanly to the current file: %v\n", err)
 	} else {
 		b.WriteString("The diff applies cleanly to the current file.\n")
@@ -780,7 +783,7 @@ func (t *Toolset) applyPatch(ctx context.Context, args map[string]any) (string, 
 	}
 	// Validate before applying so a diff that does not fit never lands
 	// half-applied.
-	if err := patch.Validate(string(current), unified); err != nil {
+	if err := patch.ValidateFile(path, string(current), unified); err != nil {
 		return "", fmt.Errorf("the patch does not apply cleanly to %s: %w", path, err)
 	}
 
@@ -817,7 +820,8 @@ func (t *Toolset) exportReport(ctx context.Context, args map[string]any) (string
 
 	switch format {
 	case "sarif":
-		data, err := findings.WriteSARIF(list, findings.SARIFOptions{ToolVersion: version.Short()})
+		advisories, _ := t.manager.Advisories(id)
+		data, err := findings.WriteSARIF(list, findings.SARIFOptions{ToolVersion: version.Short(), Advisories: advisories})
 		if err != nil {
 			return "", err
 		}
@@ -844,6 +848,11 @@ func (t *Toolset) exportReport(ctx context.Context, args map[string]any) (string
 		}
 		var data []byte
 		if format == "cyclonedx" {
+			graph, graphErr := t.manager.Graph(ctx, id)
+			if graphErr != nil {
+				return "", graphErr
+			}
+			opts.Edges = graph.Edges
 			data, err = sbom.WriteCycloneDX(packages, advisories, list, opts)
 		} else {
 			data, err = sbom.WriteSPDX(packages, advisories, list, opts)
@@ -914,7 +923,7 @@ func (t *Toolset) askCodebase(ctx context.Context, args map[string]any) (string,
 		return "", errLLMDisabled
 	}
 
-	result, err := t.chatEngine().Ask(ctx, chat.Request{AuditID: id, Question: question}, nil)
+	result, err := t.chatEngine().Ask(context.WithValue(ctx, chatAuditKey{}, id), chat.Request{AuditID: id, Question: question}, nil)
 	if err != nil {
 		return "", err
 	}

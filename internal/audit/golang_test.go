@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -13,12 +14,15 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/tlmcguire/aisai/internal/advisory"
 	"github.com/tlmcguire/aisai/internal/config"
 	"github.com/tlmcguire/aisai/internal/deps"
+	"github.com/tlmcguire/aisai/internal/findings"
 	"github.com/tlmcguire/aisai/internal/model"
 	"github.com/tlmcguire/aisai/internal/registry"
+	"github.com/tlmcguire/aisai/internal/sast"
 )
 
 // The Go fixture is a synthetic module written for these tests (licence: MIT,
@@ -211,6 +215,129 @@ func TestGoAuditRunsEndToEndOnAFakeIndex(t *testing.T) {
 	sort.Strings(names)
 	if !contains(names, "main.go") || !contains(names, "go.mod") {
 		t.Errorf("extracted files = %v, want main.go and go.mod", names)
+	}
+}
+
+type registryFixtureTransport func(*http.Request) (*http.Response, error)
+
+func (f registryFixtureTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
+}
+
+func TestGoAuditWithPublishedModuleFixture(t *testing.T) {
+	const moduleName = "github.com/mitchellh/go-homedir"
+	const version = "v1.1.0"
+	const checksum = "h1:lukF9ziXFxDFPkA1vsr5zpc1XuPDn/wFntq5mG+4E0Y="
+	const advisoryID = "AISAI-TEST-GO-FIXTURE"
+	archive, err := os.ReadFile("testdata/golang/go-homedir-v1.1.0.zip")
+	if err != nil {
+		t.Fatal(err)
+	}
+	transport := registryFixtureTransport(func(req *http.Request) (*http.Response, error) {
+		var body io.Reader
+		path := req.URL.Host + req.URL.Path
+		switch path {
+		case "proxy.golang.org/" + moduleName + "/@v/" + version + ".zip":
+			body = bytes.NewReader(archive)
+		case "sum.golang.org/lookup/" + moduleName + "@" + version:
+			body = strings.NewReader("1398\n" + moduleName + " " + version + " " + checksum + "\n")
+		case "api.deps.dev/v3/systems/GO/packages/" + moduleName + "/versions/" + version + ":dependencies":
+			body = strings.NewReader(fmt.Sprintf(`{"nodes":[{"versionKey":{"system":"GO","name":%q,"version":%q},"relation":"SELF"}]}`, moduleName, version))
+		case "api.deps.dev/v3/systems/GO/packages/" + moduleName + "/versions/" + version:
+			body = strings.NewReader(fmt.Sprintf(`{"licenses":["MIT"],"relatedProjects":[{"projectKey":{"id":%q},"relationType":"SOURCE_REPO","relationProvenance":"GO_ORIGIN"}]}`, moduleName))
+		case "api.deps.dev/v3/projects/" + moduleName:
+			body = strings.NewReader(`{"description":"Home directory lookup","homepage":"https://example.org/","scorecard":{"date":"2026-11-24T00:00:00Z","overallScore":5.5}}`)
+		default:
+			t.Errorf("unexpected request: %s", req.URL)
+			return nil, fmt.Errorf("unexpected fixture request: %s", req.URL)
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(body)}, nil
+	})
+	reg, err := registry.NewGo(registry.GoOptions{Transport: transport})
+	if err != nil {
+		t.Fatal(err)
+	}
+	workspace := t.TempDir()
+	store, err := findings.Open(filepath.Join(workspace, "findings.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	db := filepath.Join(workspace, "osv")
+	if err := os.MkdirAll(filepath.Join(db, "Go"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// The advisory is synthetic. Its purpose is to exercise the join to the
+	// exact module version without making a claim about the upstream release.
+	advisoryJSON := fmt.Sprintf(`{"vulns":[{"id":%q,"summary":"Synthetic test advisory","affected":[{"package":{"ecosystem":"Go","name":%q},"versions":["1.1.0"]}]}]}`, advisoryID, moduleName)
+	advisoryPath := filepath.Join(db, "Go", strings.ReplaceAll(moduleName, "/", "%2f")+".json")
+	if err := os.WriteFile(advisoryPath, []byte(advisoryJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	advisoriesDone := make(chan model.Event, 1)
+	m := NewManager(Deps{
+		Config:     &config.Config{Workspace: workspace},
+		Registries: registry.NewSet(reg),
+		Resolver:   deps.NewResolver(deps.Options{Transport: transport}),
+		Store:      store,
+		SAST:       sast.NewEngine(),
+		Advisory:   advisory.New(advisory.Options{OfflineDBPath: db}),
+		Emit: func(event model.Event) {
+			if event.Type == model.EventAdvisories || event.Phase == "advisories" && event.Error != "" {
+				advisoriesDone <- event
+			}
+		},
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	audit, err := m.CreateFor(ctx, registry.Go, moduleName, version)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Run(ctx, audit.ID); err != nil {
+		t.Fatal(err)
+	}
+	got, err := m.Snapshot(audit.ID)
+	if err != nil || got.Status != model.AuditReady || got.ResolutionSource != "registry" {
+		t.Fatalf("audit = %+v, error = %v", got, err)
+	}
+	state, err := m.audit(audit.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.mu.RLock()
+	var parsedSource bool
+	for _, source := range state.files {
+		parsedSource = parsedSource || filepath.Base(source.Path) == "homedir.go"
+	}
+	state.mu.RUnlock()
+	if !parsedSource {
+		t.Fatal("the published module source was not parsed")
+	}
+	if _, err := m.Scan(ctx, audit.ID); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case event := <-advisoriesDone:
+		if event.Error != "" {
+			t.Fatal(event.Error)
+		}
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	wantPURL := model.PackageURLFor(registry.Go, moduleName, version)
+	graph, err := m.Graph(ctx, audit.ID)
+	if err != nil || len(graph.Nodes) != 1 || graph.Nodes[0].ID != wantPURL || graph.Nodes[0].VulnCount != 1 {
+		t.Fatalf("graph = %+v, error = %v", graph, err)
+	}
+	node := graph.Nodes[0]
+	if node.License != "MIT" || node.Summary != "Home directory lookup" || node.Homepage != "https://example.org/" ||
+		node.Scorecard == nil || node.Scorecard.OverallScore != 5.5 {
+		t.Fatalf("missing root project metadata: %+v", node)
+	}
+	list, err := m.Advisories(audit.ID)
+	if err != nil || len(list) != 1 || list[0].ID != advisoryID || list[0].Package != wantPURL {
+		t.Fatalf("advisories = %+v, error = %v", list, err)
 	}
 }
 

@@ -7,11 +7,14 @@ import { useAuditStore } from '../state/audit';
 /**
  * Packages that are worth offering before anything has been audited.
  *
- * The package index has no search endpoint, so the suggestions come from
- * two places: the packages that were audited before, and a short list of
- * the packages people actually install.
+ * The initial suggestions use audit history and common package names.
  */
 const POPULAR_PACKAGES: Record<Ecosystem, string[]> = {
+  golang: ['golang.org/x/crypto', 'golang.org/x/net', 'github.com/google/uuid', 'gopkg.in/yaml.v3'],
+  maven: ['org.slf4j:slf4j-api', 'junit:junit', 'com.google.guava:guava', 'commons-io:commons-io'],
+  nuget: ['Newtonsoft.Json', 'Serilog', 'NUnit', 'Microsoft.Extensions.Logging'],
+  gem: ['rack', 'rails', 'rake', 'minitest'],
+  composer: ['symfony/console', 'monolog/monolog', 'guzzlehttp/guzzle', 'psr/log'],
   pypi: [
     'requests', 'urllib3', 'flask', 'django', 'numpy', 'pandas', 'scipy', 'boto3', 'pyyaml', 'jinja2',
     'click', 'setuptools', 'pytest', 'cryptography', 'pillow', 'sqlalchemy', 'aiohttp', 'fastapi',
@@ -33,6 +36,11 @@ export const ECOSYSTEMS = (): Array<{ id: Ecosystem; label: string; example: str
   { id: 'pypi', label: t('picker.sourcePypi'), example: 'flask' },
   { id: 'npm', label: t('picker.sourceNpm'), example: 'express' },
   { id: 'cargo', label: t('picker.sourceCargo'), example: 'serde' },
+  { id: 'golang', label: 'Go', example: 'golang.org/x/net' },
+  { id: 'maven', label: 'Maven Central', example: 'org.slf4j:slf4j-api' },
+  { id: 'nuget', label: 'NuGet', example: 'Newtonsoft.Json' },
+  { id: 'gem', label: 'RubyGems', example: 'rack' },
+  { id: 'composer', label: 'Packagist', example: 'symfony/console' },
 ];
 
 /** How long to wait before asking the index about the typed name. */
@@ -40,6 +48,8 @@ const LOOKUP_DELAY_MS = 250;
 
 /** The largest number of suggestions shown at once. */
 const MAX_SUGGESTIONS = 8;
+
+const SEARCHABLE_INDEXES = new Set<Ecosystem>(['golang', 'maven', 'nuget', 'gem', 'composer']);
 
 /** A package that can be audited. */
 interface Suggestion {
@@ -106,6 +116,10 @@ export function createPackagePicker(controller: AppController): PackagePicker {
   });
 
   const status = h('span', { class: 'picker-status', role: 'status', 'aria-live': 'polite' });
+  const searchButton = h('button', {
+    type: 'button', class: 'ghost picker-search', text: t('picker.searchRegistry'),
+    hidden: true, disabled: true,
+  });
 
   const versionSelect = h(
     'select',
@@ -133,7 +147,8 @@ export function createPackagePicker(controller: AppController): PackagePicker {
       h(
         'div',
         { class: 'field' },
-        h('label', { for: 'package-input', text: t('picker.packageOrLink') }),
+        h('div', { class: 'picker-label' },
+          h('label', { for: 'package-input', text: t('picker.packageOrLink') }), searchButton),
         // The status sits inside the field, at its right edge, so the
         // toolbar never changes height while the name is looked up.
         h('div', { class: 'picker' }, input, status, list),
@@ -157,6 +172,7 @@ export function createPackagePicker(controller: AppController): PackagePicker {
   let activeIndex = -1;
   let lookupTimer: ReturnType<typeof setTimeout> | null = null;
   let lookupToken = 0;
+  let searchToken = 0;
 
   const closeList = (): void => {
     list.hidden = true;
@@ -269,6 +285,36 @@ export function createPackagePicker(controller: AppController): PackagePicker {
 
   const looksLikeLink = (text: string): boolean => /^(https?:\/\/|git@|pkg:)/i.test(text.trim());
 
+  const syncSearch = (): void => {
+    searchButton.hidden = !SEARCHABLE_INDEXES.has(currentEcosystem());
+    searchButton.disabled = !input.value.trim() || looksLikeLink(input.value);
+  };
+
+  searchButton.addEventListener('click', async () => {
+    const query = input.value.trim();
+    const ecosystem = currentEcosystem();
+    if (!query || looksLikeLink(query) || !SEARCHABLE_INDEXES.has(ecosystem)) return;
+
+    const token = ++searchToken;
+    ++lookupToken;
+    if (lookupTimer) clearTimeout(lookupTimer);
+    lookupTimer = null;
+    input.focus();
+    closeList();
+    populateVersions([]);
+    setStatus(t('picker.searchingRegistry'));
+    const names = await controller.searchPackages(query, ecosystem);
+    if (token !== searchToken) return;
+    if (!names?.length) {
+      setStatus(t(names ? 'picker.noRegistryResults' : 'picker.registryUnreachable'));
+      return;
+    }
+    setStatus('');
+    if (document.activeElement === input) {
+      renderSuggestions(names.slice(0, MAX_SUGGESTIONS).map((name) => ({ name, version: '', recent: false })));
+    }
+  });
+
   /** A pasted link fills in the fields: a package page sets the source, name and version. */
   const resolveLink = async (text: string): Promise<void> => {
     const token = ++linkToken;
@@ -301,6 +347,7 @@ export function createPackagePicker(controller: AppController): PackagePicker {
     versionSelect.disabled = false;
     if (link.ecosystem) ecosystemSelect.value = link.ecosystem;
     input.value = link.name ?? '';
+    syncSearch();
     await resolve(input.value.trim());
     if (token !== linkToken) return;
     if (link.version) {
@@ -312,7 +359,9 @@ export function createPackagePicker(controller: AppController): PackagePicker {
   };
 
   const choose = (item: Suggestion): void => {
+    ++searchToken;
     input.value = item.name;
+    syncSearch();
     closeList();
     void resolve(item.name);
   };
@@ -375,6 +424,7 @@ export function createPackagePicker(controller: AppController): PackagePicker {
   input.addEventListener('animationend', () => input.classList.remove('is-invalid'));
 
   const submit = (): void => {
+    ++searchToken;
     const name = input.value.trim();
     if (!name) {
       promptForName();
@@ -389,6 +439,8 @@ export function createPackagePicker(controller: AppController): PackagePicker {
   };
 
   input.addEventListener('input', () => {
+    ++searchToken;
+    syncSearch();
     if (looksLikeLink(input.value)) {
       closeList();
       if (lookupTimer) clearTimeout(lookupTimer);
@@ -411,7 +463,7 @@ export function createPackagePicker(controller: AppController): PackagePicker {
   input.addEventListener('blur', () => {
     // The list is closed on the next tick so a click on an option still
     // reaches it.
-    setTimeout(closeList, 120);
+    setTimeout(() => { if (document.activeElement !== input) closeList(); }, 120);
   });
 
   input.addEventListener('keydown', (event: KeyboardEvent) => {
@@ -424,6 +476,7 @@ export function createPackagePicker(controller: AppController): PackagePicker {
       return;
     }
     if (event.key === 'Escape') {
+      ++searchToken;
       if (!list.hidden) {
         event.preventDefault();
         closeList();
@@ -441,6 +494,8 @@ export function createPackagePicker(controller: AppController): PackagePicker {
   });
 
   const syncEcosystem = (): void => {
+    ++searchToken;
+    syncSearch();
     const eco = ecosystems.find((candidate) => candidate.id === currentEcosystem()) ?? ecosystems[0];
     input.placeholder = eco.example;
     populateVersions([]);
@@ -477,6 +532,7 @@ export function createPackagePicker(controller: AppController): PackagePicker {
     focus: () => input.focus(),
     promptForName,
     dispose: () => {
+      ++searchToken;
       if (lookupTimer) clearTimeout(lookupTimer);
       lookupTimer = null;
       scanHandler = null;

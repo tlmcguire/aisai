@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/tlmcguire/aisai/internal/model"
+	"github.com/tlmcguire/aisai/internal/registry"
 )
 
 // goModGraphTimeout bounds the `go mod graph` call. The first run of a
@@ -40,8 +41,15 @@ func goModTree(ctx context.Context, dir, parent string, rootPURL model.PURL) (ed
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(),
 		"GOFLAGS=-mod=mod",
-		"GOPROXY=https://proxy.golang.org,direct",
-		"GOSUMDB=off",
+		"GOPROXY=https://proxy.golang.org",
+		"GOSUMDB=sum.golang.org",
+		"GOPRIVATE=",
+		"GONOSUMDB=",
+		"GONOPROXY=",
+		"GOTOOLCHAIN=local",
+		"GOWORK=off",
+		"GOENV=off",
+		"GOVCS=*:off",
 	)
 	out, err := cmd.Output()
 	if err != nil {
@@ -84,7 +92,7 @@ func modRef(ref, parent string, rootPURL model.PURL) model.PURL {
 	if path == parent {
 		return rootPURL
 	}
-	return model.PackageURLFor("go", path, version)
+	return model.PackageURLFor(registry.Go, path, version)
 }
 
 // goModGraph builds the graph of a project whose only lockfile is a go.mod:
@@ -160,30 +168,12 @@ func goModulePath(dir string) string {
 	return ""
 }
 
-// lockfileProvenance names the lockfile the locked packages came from. The
-// first lockfile read wins: a project with several lockfiles reports the
-// one its graph is mostly built from, which is the first one the reader
-// found.
-func lockfileProvenance(locked []lockPkg) string {
-	for _, p := range locked {
-		switch p.Ecosystem {
-		case "cargo":
-			return "Cargo.lock"
-		case "npm":
-			return "package-lock.json"
-		case "pypi":
-			return "poetry.lock"
-		}
-	}
-	return ""
-}
-
 // hasPipfileLock reports whether any locked package came from a Pipfile.lock.
 // Pipfile.lock packages are pypi but carry no tree, so the graph needs the
 // deps.dev enrichment pass to connect them.
 func hasPipfileLock(locked []lockPkg) bool {
 	for _, p := range locked {
-		if p.Ecosystem == "pypi" && p.Source == "" && !p.Direct {
+		if p.from == "Pipfile.lock" {
 			return true
 		}
 	}
@@ -193,7 +183,7 @@ func hasPipfileLock(locked []lockPkg) bool {
 // hasGoModLock reports whether any locked package came from a go.mod.
 func hasGoModLock(locked []lockPkg) bool {
 	for _, p := range locked {
-		if p.Ecosystem == "go" {
+		if p.Ecosystem == registry.Go {
 			return true
 		}
 	}
@@ -204,7 +194,7 @@ func hasGoModLock(locked []lockPkg) bool {
 // that records a tree — anything other than a go.mod pin.
 func hasRealLockfile(locked []lockPkg) bool {
 	for _, p := range locked {
-		if p.Ecosystem != "go" {
+		if p.Ecosystem != registry.Go {
 			return true
 		}
 	}

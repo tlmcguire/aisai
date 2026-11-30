@@ -49,9 +49,9 @@ func TestGoModGraphWithoutGo(t *testing.T) {
 
 	root := model.Package{PURL: "pkg:generic/myapp", Name: "myapp", Ecosystem: "local", Direct: true}
 	locked := []lockPkg{
-		{Ecosystem: "go", Name: "github.com/a/b", Version: "v1.2.3", Source: "registry", Direct: true},
-		{Ecosystem: "go", Name: "golang.org/x/text", Version: "v0.3.0", Source: "registry"},
-		{Ecosystem: "go", Name: "github.com/c/d", Version: "v0.1.0", Source: "registry", Direct: true},
+		{Ecosystem: registry.Go, Name: "github.com/a/b", Version: "v1.2.3", Source: "registry", Direct: true},
+		{Ecosystem: registry.Go, Name: "golang.org/x/text", Version: "v0.3.0", Source: "registry"},
+		{Ecosystem: registry.Go, Name: "github.com/c/d", Version: "v0.1.0", Source: "registry", Direct: true},
 	}
 
 	pkgs, edges := goModGraph(root, locked)
@@ -112,8 +112,8 @@ require (
 
 	root := model.Package{PURL: "pkg:generic/myapp", Name: "myapp", Ecosystem: "local", Direct: true}
 	locked := []lockPkg{
-		{Ecosystem: "go", Name: "github.com/a/b", Version: "v1.2.3", Source: "registry", Direct: true},
-		{Ecosystem: "go", Name: "golang.org/x/text", Version: "v0.3.0", Source: "registry"},
+		{Ecosystem: registry.Go, Name: "github.com/a/b", Version: "v1.2.3", Source: "registry", Direct: true},
+		{Ecosystem: registry.Go, Name: "golang.org/x/text", Version: "v0.3.0", Source: "registry"},
 	}
 
 	_, edges := goModGraph(root, locked)
@@ -131,8 +131,8 @@ github.com/a/b@v1.2.3 golang.org/x/text@v0.3.0
 	// Replace synthesized root edges with the real tree edges.
 	finalEdges := replaceSynthesizedRootEdges(edges, realEdges)
 
-	a := model.PackageURLFor("go", "github.com/a/b", "v1.2.3")
-	text := model.PackageURLFor("go", "golang.org/x/text", "v0.3.0")
+	a := model.PackageURLFor(registry.Go, "github.com/a/b", "v1.2.3")
+	text := model.PackageURLFor(registry.Go, "golang.org/x/text", "v0.3.0")
 	rootToA := false
 	aToText := false
 	for _, e := range finalEdges {

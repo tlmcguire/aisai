@@ -7,7 +7,7 @@
  */
 
 import type { AppController } from '../app';
-import { SEVERITIES, type Finding, type FindingState, type Severity } from '../api/types';
+import { SEVERITIES, type Finding, type FindingState, type ScannerImportRun, type Severity } from '../api/types';
 import { h } from '../lib/dom';
 import { t } from '../lib/i18n';
 import { setBusy } from './toolbar';
@@ -15,6 +15,14 @@ import { confirmDialog } from './confirm';
 import { icon } from '../lib/icons';
 import { severityClass, severityLabel, severityWeight } from '../lib/severity';
 import { useFindingsStore, type FindingSortKey } from '../state/findings';
+import { useGraphStore } from '../state/graph';
+import { useAuditStore } from '../state/audit';
+import { isMaliciousAdvisory, useAdvisoryStore } from '../state/advisories';
+
+interface AdvisoryCallPath {
+  id: string;
+  steps: string[];
+}
 
 /** The sort keys, with their labels in the current language. */
 function sortKeys(): Array<{ key: FindingSortKey; label: string }> {
@@ -41,6 +49,7 @@ export interface FindingsRail {
 export function createFindingsRail(controller: AppController, container: HTMLElement): FindingsRail {
   const searchInput = h('input', {
     type: 'search',
+    'data-findings-search': '',
     placeholder: t('findings.filterPlaceholder'),
     'aria-label': t('findings.searchLabel'),
   });
@@ -80,6 +89,12 @@ export function createFindingsRail(controller: AppController, container: HTMLEle
     h('option', { value: 'suppressed' }, t('findings.stateSuppressed')),
     h('option', { value: 'fixed' }, t('findings.stateFixed')),
   );
+  const packageSelect = h(
+    'select',
+    { 'aria-label': t('findings.filterByPackage'), onchange: () => onSelectChange(packageSelect, 'package') },
+    h('option', { value: '' }, t('findings.allPackages')),
+  );
+  const activeFilters = h('div', { class: 'row' });
 
   const expiryInput = h('input', {
     type: 'date',
@@ -152,13 +167,58 @@ export function createFindingsRail(controller: AppController, container: HTMLEle
   htmlButton.addEventListener('click', () => void runExport('html', htmlButton));
   const reportRow = h('div', { class: 'row export-row' }, h('span', { class: 'export-label', text: t('findings.exportReport') }), pdfButton, htmlButton, exportStatus);
 
+  const scannerButton = h('button', { class: 'tiny', type: 'button' }, t('findings.importScanner'));
+  const scannerActivity = h('span', { role: 'status', 'aria-live': 'polite' });
+  const scannerRow = h('div', { class: 'row', hidden: true }, scannerButton, scannerActivity);
+  let scannerRequest = 0;
+  const showScannerActivity = (last: ScannerImportRun | null | undefined): void => {
+    scannerActivity.textContent = !last ? '' : last.failed ? t('findings.scannerFailed') : t('findings.scannerSummary', {
+      tool: last.tool,
+      imported: last.imported,
+      duplicates: last.duplicates,
+      invalid: last.invalid,
+      resultBytes: last.resultBytes,
+    });
+  };
+  const refreshScanner = async (): Promise<void> => {
+    const { current } = useAuditStore.getState();
+    const request = ++scannerRequest;
+    scannerRow.hidden = true;
+    scannerActivity.textContent = '';
+    setBusy(scannerButton, false);
+    if (current?.status !== 'ready' || current.sourcesDeleted) return;
+    try {
+      const status = await controller.scannerStatus(current.id);
+      if (request !== scannerRequest || !status.enabled) return;
+      scannerRow.hidden = false;
+      showScannerActivity(status.last);
+    } catch {
+      if (request === scannerRequest) scannerRow.hidden = true;
+    }
+  };
+  scannerButton.addEventListener('click', async () => {
+    const { current } = useAuditStore.getState();
+    if (current?.status !== 'ready' || current.sourcesDeleted) return;
+    const request = ++scannerRequest;
+    setBusy(scannerButton, true);
+    try {
+      const result = await controller.importScannerFindings(current.id);
+      if (request === scannerRequest) showScannerActivity(result);
+    } catch {
+      if (request === scannerRequest) scannerActivity.textContent = t('findings.scannerFailed');
+    } finally {
+      if (request === scannerRequest) setBusy(scannerButton, false);
+    }
+  });
+
   const controls = h(
     'div',
     { class: 'rail-controls' },
     h('div', { class: 'row' }, searchInput),
     // The graph pane has its own severity row; the label tells the two apart.
     h('div', { class: 'row' }, h('span', { class: 'row-label', text: t('findings.filterLabel') }), ...severityChips),
-    h('div', { class: 'row' }, cweSelect, toolSelect, stateSelect),
+    h('div', { class: 'row' }, cweSelect, toolSelect, stateSelect, packageSelect),
+    activeFilters,
     h(
       'div',
       { class: 'row' },
@@ -169,6 +229,7 @@ export function createFindingsRail(controller: AppController, container: HTMLEle
     ),
     sortRow,
     reportRow,
+    scannerRow,
   );
 
   const body = h('div', { class: 'pane-body' }, list);
@@ -176,7 +237,7 @@ export function createFindingsRail(controller: AppController, container: HTMLEle
   reportRow.dataset.tour = 'export';
   container.append(controls, body);
 
-  function onSelectChange(select: HTMLSelectElement, kind: 'cwe' | 'tool' | 'state'): void {
+  function onSelectChange(select: HTMLSelectElement, kind: 'cwe' | 'tool' | 'state' | 'package'): void {
     const value = select.value;
     const store = useFindingsStore.getState();
     if (kind === 'cwe') {
@@ -184,6 +245,9 @@ export function createFindingsRail(controller: AppController, container: HTMLEle
       select.value = '';
     } else if (kind === 'tool') {
       store.toggleTool(value);
+      select.value = '';
+    } else if (kind === 'package') {
+      store.togglePackage(value);
       select.value = '';
     } else {
       store.toggleState(value as FindingState);
@@ -194,6 +258,7 @@ export function createFindingsRail(controller: AppController, container: HTMLEle
   function visibleFindings(): Finding[] {
     const state = useFindingsStore.getState();
     const search = state.search.trim().toLowerCase();
+    const selectedPackage = useGraphStore.getState().selectedId;
     const list = state.findings.filter((finding) => {
       if (!state.showSuppressed && finding.state === 'suppressed') return false;
       if (state.severities.length && !state.severities.includes(finding.severity)) return false;
@@ -201,6 +266,7 @@ export function createFindingsRail(controller: AppController, container: HTMLEle
       if (state.tools.length && !state.tools.includes(finding.tool)) return false;
       if (state.packages.length && !(finding.package && state.packages.includes(finding.package)))
         return false;
+      if (selectedPackage && finding.package !== selectedPackage) return false;
       if (state.states.length && !state.states.includes(finding.state)) return false;
       if (!search) return true;
       return (
@@ -237,7 +303,7 @@ export function createFindingsRail(controller: AppController, container: HTMLEle
     });
   }
 
-  function findingCard(finding: Finding): HTMLElement {
+  function findingCard(finding: Finding, callPaths: AdvisoryCallPath[]): HTMLElement {
     const store = useFindingsStore.getState();
     const selected = store.selectedId === finding.id;
 
@@ -342,6 +408,7 @@ export function createFindingsRail(controller: AppController, container: HTMLEle
           void controller.openFile(finding.file, finding.startLine);
         },
         onkeydown: (event: Event) => {
+          if (event.target !== event.currentTarget) return;
           const key = (event as KeyboardEvent).key;
           if (key === 'Enter' || key === ' ') {
             event.preventDefault();
@@ -360,6 +427,13 @@ export function createFindingsRail(controller: AppController, container: HTMLEle
       ),
       h('div', { class: 'message', text: finding.message }),
       meta,
+      callPaths.length ? h('div', { class: 'finding-call-paths' },
+        h('div', { text: t('findings.packageAdvisoryCallPaths') }),
+        h('ul', {}, ...callPaths.map(({ id, steps }) => h('li', {},
+          h('span', { class: 'mono', text: id }),
+          h('ol', {}, ...steps.map((step) => h('li', { text: step }))),
+        ))),
+      ) : null,
       actions,
     );
   }
@@ -374,8 +448,28 @@ export function createFindingsRail(controller: AppController, container: HTMLEle
     // Filter dropdown options reflect what is actually present.
     const cwes = Array.from(new Set(state.findings.map((f) => f.cwe).filter((c): c is string => !!c)));
     const tools = Array.from(new Set(state.findings.map((f) => f.tool)));
+    const packages = Array.from(new Set(state.findings.flatMap((f) => f.package ? [f.package] : [])));
     syncOptions(cweSelect, cwes, t('findings.allCwes'));
     syncOptions(toolSelect, tools, t('findings.allTools'));
+    syncOptions(packageSelect, packages, t('findings.allPackages'));
+    const graph = useGraphStore.getState();
+    const scopedPackage = graph.nodes.find((node) => node.id === graph.selectedId);
+    const addChip = (label: string, remove: () => void): HTMLElement => h('button', {
+      class: 'chip', type: 'button', 'aria-pressed': 'true',
+      'aria-label': t('findings.removeFilter', { label }),
+      onclick: () => { remove(); searchInput.focus(); },
+    }, label, ' ×');
+    const chips = [
+      ...state.cwes.map((value) => addChip(value, () => state.toggleCwe(value))),
+      ...state.tools.map((value) => addChip(value, () => state.toggleTool(value))),
+      ...state.states.map((value) => addChip(value, () => state.toggleState(value))),
+      ...state.packages.map((value) => addChip(value, () => state.togglePackage(value))),
+    ];
+    if (scopedPackage) {
+      chips.unshift(addChip(t('files.clearPackage', { package: scopedPackage.name }), () => graph.select(null)));
+    }
+    activeFilters.hidden = !chips.length;
+    activeFilters.replaceChildren(...chips);
 
     for (const chip of severityChips) {
       const severity = chip.dataset.severity as Severity | undefined;
@@ -437,16 +531,27 @@ export function createFindingsRail(controller: AppController, container: HTMLEle
     // Reconcile by finding id: a card is rebuilt only when what it shows
     // changed, and the rest keep their element, hover and focus.
     const live = new Set<string>();
+    const advisories = useAdvisoryStore.getState().list;
     findings.forEach((finding, index) => {
       live.add(finding.id);
+      const selected = state.selectedId === finding.id;
+      const callPaths = selected && finding.package
+        ? advisories.flatMap((advisory) => {
+          const reach = advisory.reach;
+          return advisory.package === finding.package && !advisory.withdrawn && !isMaliciousAdvisory(advisory) &&
+            reach?.level === 'call' && reach.status === 'reachable' && reach.callPath?.length
+            ? [{ id: advisory.id, steps: reach.callPath }]
+            : [];
+        })
+        : [];
       const signature = JSON.stringify([
         finding.severity, finding.state, finding.message, finding.confidence, finding.cwe,
         finding.tool, finding.rule, finding.reachability, finding.suppressedUntil,
-        finding.file, finding.startLine, state.selectedId === finding.id,
+        finding.file, finding.startLine, selected, callPaths,
       ]);
       let entry = cards.get(finding.id);
       if (!entry || entry.signature !== signature) {
-        const element = findingCard(finding);
+        const element = findingCard(finding, callPaths);
         if (entry) entry.element.replaceWith(element);
         entry = { signature, element };
         cards.set(finding.id, entry);
@@ -482,11 +587,22 @@ export function createFindingsRail(controller: AppController, container: HTMLEle
   });
 
   const unsubscribe = useFindingsStore.subscribe(() => render());
+  const unsubscribeAdvisories = useAdvisoryStore.subscribe((state, previous) => {
+    if (state.list !== previous.list && useFindingsStore.getState().selectedId) render();
+  });
+  const unsubscribeGraph = useGraphStore.subscribe((state, previous) => {
+    if (state.selectedId !== previous.selectedId) render();
+  });
+  const unsubscribeAudit = useAuditStore.subscribe((state, previous) => {
+    if (state.current?.id !== previous.current?.id || state.current?.status !== previous.current?.status ||
+      state.current?.sourcesDeleted !== previous.current?.sourcesDeleted) void refreshScanner();
+  });
 
   render();
+  void refreshScanner();
 
   return {
     element: container,
-    dispose: unsubscribe,
+    dispose: () => { scannerRequest++; unsubscribe(); unsubscribeGraph(); unsubscribeAudit(); unsubscribeAdvisories(); },
   };
 }

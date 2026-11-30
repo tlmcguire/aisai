@@ -1,0 +1,143 @@
+package audit
+
+import (
+	"context"
+	"path/filepath"
+	"testing"
+
+	"github.com/tlmcguire/aisai/internal/config"
+	"github.com/tlmcguire/aisai/internal/model"
+)
+
+func TestLocalMavenGraphUsesParentPropertiesAndManagement(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, root, "parent/pom.xml", `<project>
+  <groupId>org.example</groupId><artifactId>parent</artifactId><version>1</version>
+  <properties><library.version>2.0</library.version><utility.version>3.0</utility.version></properties>
+  <dependencyManagement><dependencies>
+    <dependency><groupId>org.example</groupId><artifactId>library</artifactId><version>${library.version}</version></dependency>
+    <dependency><groupId>org.example</groupId><artifactId>unused</artifactId><version>5.0</version></dependency>
+  </dependencies></dependencyManagement>
+  <dependencies>
+    <dependency><groupId>org.example</groupId><artifactId>utility</artifactId><version>${utility.version}</version></dependency>
+  </dependencies>
+</project>`)
+	writeFile(t, root, "app/pom.xml", `<project>
+  <parent><groupId>org.example</groupId><artifactId>parent</artifactId><version>1</version>
+    <relativePath>../parent</relativePath></parent>
+  <artifactId>app</artifactId>
+  <properties><library.version>2.5</library.version><utility.version>3.5</utility.version></properties>
+  <dependencies><dependency><groupId>${project.groupId}</groupId><artifactId>library</artifactId></dependency></dependencies>
+</project>`)
+	manager := NewManager(Deps{Config: &config.Config{Offline: true}})
+	project := model.Package{PURL: "pkg:generic/maven-project", Name: "maven-project"}
+	packages, _, skipped, resolution := manager.buildProjectGraph(context.Background(), root, project)
+	if resolution != "manifest" || len(skipped) != 0 {
+		t.Fatalf("resolution = %s, skipped = %+v", resolution, skipped)
+	}
+	want := map[model.PURL]bool{
+		"pkg:maven/org.example/library@2.5": true,
+		"pkg:maven/org.example/utility@3.0": true,
+		"pkg:maven/org.example/utility@3.5": true,
+	}
+	for _, pkg := range packages[1:] {
+		if !want[pkg.PURL] {
+			t.Errorf("unexpected package %s", pkg.PURL)
+		}
+		delete(want, pkg.PURL)
+	}
+	if len(want) != 0 {
+		t.Errorf("missing packages %v", want)
+	}
+}
+
+func TestLocalMavenParentMustMatchAndStayInCheckout(t *testing.T) {
+	base := t.TempDir()
+	root := filepath.Join(base, "project")
+	parent := `<project><groupId>org.example</groupId><artifactId>parent</artifactId><version>1</version>
+  <dependencyManagement><dependencies>
+    <dependency><groupId>org.example</groupId><artifactId>library</artifactId><version>2.0</version></dependency>
+  </dependencies></dependencyManagement></project>`
+	writeFile(t, base, "pom.xml", parent)
+	writeFile(t, root, "pom.xml", parent)
+	dir := filepath.Join(root, "app")
+	read := localMavenParents([]string{root, dir})
+	for _, test := range []struct{ name, version, relative, want string }{
+		{"default path", "1", "", "2.0"},
+		{"mismatched coordinates", "3", "", ""},
+		{"disabled", "1", "<relativePath/>", ""},
+		{"outside checkout", "1", "<relativePath>../../pom.xml</relativePath>", ""},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			pom := `<project><parent><groupId>org.example</groupId><artifactId>parent</artifactId><version>` + test.version + `</version>` + test.relative + `</parent>
+  <artifactId>app</artifactId><dependencies>
+    <dependency><groupId>org.example</groupId><artifactId>library</artifactId></dependency>
+  </dependencies></project>`
+			got := read(dir, pom)
+			if len(got) != 1 || got[0].Version != test.want {
+				t.Fatalf("read dependencies = %+v, want library version %q", got, test.want)
+			}
+		})
+	}
+}
+
+func TestLocalMavenGraphImportsBOMsInOrder(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, root, "platform/pom.xml", `<project>
+  <groupId>org.example</groupId><artifactId>platform</artifactId><version>1</version><packaging>pom</packaging>
+  <properties><shared.version>2.0</shared.version></properties>
+  <dependencyManagement><dependencies>
+    <dependency><groupId>org.example</groupId><artifactId>shared</artifactId><version>${shared.version}</version></dependency>
+    <dependency><groupId>org.example</groupId><artifactId>nested</artifactId><version>1</version><type>pom</type><scope>import</scope></dependency>
+  </dependencies></dependencyManagement>
+</project>`)
+	writeFile(t, root, "nested/pom.xml", `<project>
+  <groupId>org.example</groupId><artifactId>nested</artifactId><version>1</version><packaging>pom</packaging>
+  <dependencyManagement><dependencies>
+    <dependency><groupId>org.example</groupId><artifactId>utility</artifactId><version>3.0</version></dependency>
+    <dependency><groupId>org.example</groupId><artifactId>platform</artifactId><version>1</version><type>pom</type><scope>import</scope></dependency>
+  </dependencies></dependencyManagement>
+</project>`)
+	writeFile(t, root, "later/pom.xml", `<project>
+  <groupId>org.example</groupId><artifactId>later</artifactId><version>1</version><packaging>pom</packaging>
+  <dependencyManagement><dependencies>
+    <dependency><groupId>org.example</groupId><artifactId>shared</artifactId><version>9.0</version></dependency>
+    <dependency><groupId>org.example</groupId><artifactId>another</artifactId><version>4.0</version></dependency>
+  </dependencies></dependencyManagement>
+</project>`)
+	writeFile(t, root, "app/pom.xml", `<project>
+  <groupId>org.example</groupId><artifactId>app</artifactId><version>1</version>
+  <properties><platform.version>1</platform.version><shared.version>8.0</shared.version></properties>
+  <dependencyManagement><dependencies>
+    <dependency><groupId>org.example</groupId><artifactId>platform</artifactId><version>${platform.version}</version><type>pom</type><scope>import</scope></dependency>
+    <dependency><groupId>org.example</groupId><artifactId>later</artifactId><version>1</version><type>pom</type><scope>import</scope></dependency>
+    <dependency><groupId>org.example</groupId><artifactId>another</artifactId><version>5.0</version></dependency>
+  </dependencies></dependencyManagement>
+  <dependencies>
+    <dependency><groupId>org.example</groupId><artifactId>shared</artifactId></dependency>
+    <dependency><groupId>org.example</groupId><artifactId>utility</artifactId></dependency>
+    <dependency><groupId>org.example</groupId><artifactId>another</artifactId></dependency>
+  </dependencies>
+</project>`)
+
+	manager := NewManager(Deps{Config: &config.Config{Offline: true}})
+	project := model.Package{PURL: "pkg:generic/maven-project", Name: "maven-project"}
+	packages, _, skipped, _ := manager.buildProjectGraph(context.Background(), root, project)
+	if len(packages) != 4 || len(skipped) != 0 {
+		t.Fatalf("inventory = %+v, skipped = %+v", packages, skipped)
+	}
+	want := map[model.PURL]bool{
+		"pkg:maven/org.example/shared@2.0":  true,
+		"pkg:maven/org.example/utility@3.0": true,
+		"pkg:maven/org.example/another@5.0": true,
+	}
+	for _, pkg := range packages[1:] {
+		if !want[pkg.PURL] {
+			t.Errorf("unexpected package %s", pkg.PURL)
+		}
+		delete(want, pkg.PURL)
+	}
+	if len(want) != 0 {
+		t.Errorf("missing packages %v", want)
+	}
+}

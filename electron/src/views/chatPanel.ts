@@ -578,6 +578,17 @@ export function createChatPanel(controller: AppController, container: HTMLElemen
       ),
     );
 
+  const buildActivity = (message: ChatMessage): HTMLElement[] => {
+    const steps = buildSteps(message);
+    if (message.streaming || steps.length === 0) return steps;
+    return [block(
+      `${message.id}:activity`,
+      [h('span', { text: t('chat.toolActivity') })],
+      h('div', { class: 'tool-body' }, ...steps),
+      'chat-tool',
+    )];
+  };
+
   const buildThinking = (message: ChatMessage): HTMLElement | null => {
     if (!message.thinking) return null;
     const live = Boolean(message.streaming) && !message.content;
@@ -626,7 +637,7 @@ export function createChatPanel(controller: AppController, container: HTMLElemen
         ? h('div', { class: 'chat-compacted muted' }, message.compacting ? h('span', { class: 'spinner', 'aria-hidden': 'true' }) : icon('archive'), message.compacting ? t('chat.compactingConversation') : message.compacted ?? '')
         : null,
       message.role === 'assistant' ? buildThinking(message) : null,
-      ...(message.role === 'assistant' ? buildSteps(message) : []),
+      ...(message.role === 'assistant' ? buildActivity(message) : []),
       message.content ? renderContent(controller, message) : null,
       message.error
         ? h(

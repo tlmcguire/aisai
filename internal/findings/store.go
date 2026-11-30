@@ -113,9 +113,31 @@ CREATE TABLE IF NOT EXISTS scans (
     finding_count INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (audit_id, scan_id)
 );
+
+CREATE TABLE IF NOT EXISTS meta (
+    audit_id TEXT PRIMARY KEY,
+    revision INTEGER NOT NULL,
+    payload  BLOB NOT NULL
+);
+CREATE TABLE IF NOT EXISTS packages (
+    audit_id TEXT NOT NULL REFERENCES meta(audit_id) ON DELETE CASCADE,
+    position INTEGER NOT NULL,
+    payload  BLOB NOT NULL,
+    PRIMARY KEY (audit_id, position)
+);
+CREATE TABLE IF NOT EXISTS advisories (
+    audit_id TEXT NOT NULL REFERENCES meta(audit_id) ON DELETE CASCADE,
+    position INTEGER NOT NULL,
+    payload  BLOB NOT NULL,
+    PRIMARY KEY (audit_id, position)
+);
 `
 	if _, err := s.db.ExecContext(ctx, schema); err != nil {
 		return fmt.Errorf("migrate findings db: %w", err)
+	}
+	if _, err := s.db.ExecContext(ctx, `ALTER TABLE findings ADD COLUMN prompt_version TEXT NOT NULL DEFAULT ''`); err != nil &&
+		!strings.Contains(err.Error(), "duplicate column name: prompt_version") {
+		return fmt.Errorf("migrate finding prompt version: %w", err)
 	}
 	return nil
 }
@@ -139,10 +161,10 @@ func (s *Store) Upsert(ctx context.Context, auditID string, fs []model.Finding) 
 INSERT INTO findings (
     id, audit_id, rule, tool, cwe, severity, confidence, file,
     start_line, end_line, code, message,
-    evidence_source, evidence_sink, evidence_flow, evidence_note,
+    evidence_source, evidence_sink, evidence_flow, evidence_note, prompt_version,
     remediation, patch, reachability, state, suppressed_until,
     pkg_purl, verified, verifier_note, updated_at
-) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 ON CONFLICT(audit_id, id) DO UPDATE SET
     rule=excluded.rule,
     tool=excluded.tool,
@@ -158,6 +180,7 @@ ON CONFLICT(audit_id, id) DO UPDATE SET
     evidence_sink=excluded.evidence_sink,
     evidence_flow=excluded.evidence_flow,
     evidence_note=excluded.evidence_note,
+    prompt_version=excluded.prompt_version,
     remediation=excluded.remediation,
     patch=excluded.patch,
     reachability=excluded.reachability,
@@ -185,7 +208,7 @@ ON CONFLICT(audit_id, id) DO UPDATE SET
 		_, err := stmt.ExecContext(ctx,
 			f.ID, auditID, f.Rule, f.Tool, f.CWE, string(f.Severity), f.Confidence,
 			model.RelPath(f.File), f.StartLine, f.EndLine, f.Code, f.Message,
-			f.Evidence.Source, f.Evidence.Sink, string(flow), f.Evidence.Note,
+			f.Evidence.Source, f.Evidence.Sink, string(flow), f.Evidence.Note, f.Evidence.PromptVersion,
 			f.Remediation, f.Patch, f.Reachability, state, suppressed,
 			string(f.Package), boolToInt(f.Verified), f.VerifierNote, now,
 		)
@@ -271,7 +294,7 @@ func (s *Store) List(ctx context.Context, auditID string, f Filter) ([]model.Fin
 		if err := rows.Scan(
 			&fd.ID, &fd.Rule, &fd.Tool, &fd.CWE, &severity, &fd.Confidence, &fd.File,
 			&fd.StartLine, &fd.EndLine, &fd.Code, &fd.Message,
-			&fd.Evidence.Source, &fd.Evidence.Sink, &flow, &fd.Evidence.Note,
+			&fd.Evidence.Source, &fd.Evidence.Sink, &flow, &fd.Evidence.Note, &fd.Evidence.PromptVersion,
 			&fd.Remediation, &fd.Patch, &fd.Reachability, &state, &supp,
 			&pkg, &verified, &fd.VerifierNote,
 		); err != nil {
@@ -399,7 +422,7 @@ ON CONFLICT(audit_id, scan_id) DO UPDATE SET
 
 const findingColumns = `id, rule, tool, cwe, severity, confidence, file,
     start_line, end_line, code, message,
-    evidence_source, evidence_sink, evidence_flow, evidence_note,
+    evidence_source, evidence_sink, evidence_flow, evidence_note, prompt_version,
     remediation, patch, reachability, state, suppressed_until,
     pkg_purl, verified, verifier_note`
 

@@ -26,7 +26,6 @@ func TestCycloneDXSignalsAndVEX(t *testing.T) {
 	}
 	var doc struct {
 		Components []struct {
-			Advisories []string `json:"advisories"`
 			Properties []struct {
 				Name  string `json:"name"`
 				Value string `json:"value"`
@@ -49,9 +48,7 @@ func TestCycloneDXSignalsAndVEX(t *testing.T) {
 		t.Errorf("analysis = %+v, want exploitable", a)
 	}
 	c := doc.Components[0]
-	if len(c.Advisories) != 1 || c.Advisories[0] != "CVE-2026-1" {
-		t.Errorf("component advisories = %v, want only the CVE", c.Advisories)
-	}
+
 	found := false
 	for _, p := range c.Properties {
 		if p.Name == "aisai:signal:AISAI-MAL-INSTALL-HOOK" && strings.Contains(p.Value, "package.json:4") {

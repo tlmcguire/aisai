@@ -20,6 +20,8 @@ type Options struct {
 	Input string
 	// Out is the path of the output CSV.
 	Out string
+	// ExclusiveOutput protects a default report from being replaced.
+	ExclusiveOutput bool
 	// Engines selects the engines to run: "llm", "bandit" or "both".
 	Engines string
 	// Limit caps the number of rows that are evaluated. Zero means all rows.
@@ -40,8 +42,6 @@ type Options struct {
 	// HTTP round trip to the model, so a handful of workers keeps the
 	// pipeline busy without overwhelming a local Ollama server.
 	Concurrency int
-	// ModelTag is embedded in the default output file name.
-	ModelTag string
 	// DryRun replaces the LLM engine with a stub that makes no model call.
 	DryRun bool
 	// Baseline selects a trivial baseline instead of a real engine. The known
@@ -54,6 +54,8 @@ type Options struct {
 	NumCtx int
 	// Timeout bounds a single LLM classification.
 	Timeout time.Duration
+	// Cutoff adds an optional dated or explicitly proxy-based corpus split.
+	Cutoff *CutoffOptions
 }
 
 // fileSHA256 returns the SHA-256 of a file, or the empty string when it
@@ -94,17 +96,32 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 		table.Rows = table.Rows[:opts.Limit]
 	}
 
+	var split *CutoffSplit
+	if opts.Cutoff != nil {
+		if col := opts.Cutoff.DateColumn; col != "" && !tableHasColumn(table, col) {
+			return nil, fmt.Errorf("bench: requested date column %q is missing", col)
+		}
+		split, err = SplitByCutoff(table, *opts.Cutoff)
+		if err != nil {
+			return nil, err
+		}
+	}
 	engines, err := selectEngines(opts)
 	if err != nil {
 		return nil, err
 	}
 
+	digest := table.digest
+	if digest == "" {
+		digest = fileSHA256(opts.Input)
+	}
 	rep := &Report{
 		Schema:      schema,
 		Header:      table.Header,
 		Rows:        table.Rows,
 		InputPath:   opts.Input,
-		InputSHA256: fileSHA256(opts.Input),
+		InputSHA256: digest,
+		Cutoff:      split,
 	}
 	if schema.Mode == ModeSingle {
 		rep.ExpectedLabels = make([]string, len(table.Rows))
@@ -139,7 +156,7 @@ func RunAndWrite(ctx context.Context, opts Options) (*Report, error) {
 	if opts.Out == "" {
 		return rep, fmt.Errorf("bench: no output path given")
 	}
-	if err := WriteReport(opts.Out, rep); err != nil {
+	if err := writeReport(opts.Out, rep, opts.ExclusiveOutput); err != nil {
 		return rep, err
 	}
 	return rep, nil

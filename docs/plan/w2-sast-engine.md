@@ -3,7 +3,8 @@
 **Goal:** a deterministic, dependency-free rule engine over the Tree-sitter AST, producing
 canonical `model.Finding` records, plus a SQLite store and SARIF export.
 
-**Status:** 🔄 in progress — engine shipped and verified; 8 boxes open (see Notes).
+**Status:** ✅ Verified. Audit inventories reopen with the dependency graph, advisory history
+and findings. The retrieval index keeps its existing SQLite file.
 **Depends on:** W0
 **Blocks:** W3, W4, W8, W9
 
@@ -16,7 +17,7 @@ canonical `model.Finding` records, plus a SQLite store and SARIF export.
 - [x] Always `Close()` C-allocated objects (`Parser`, `Tree`, `TreeCursor`) — required by the
       upstream docs because of a `runtime.SetFinalizer`/CGO interaction
 - [x] Parse errors do not abort the file; record them and continue
-- [ ] Detect Python version from the source (syntax features) where needed
+- [x] Report a minimum Python version from recognized syntax in the file response and code pane
 - [x] Handle non-UTF-8 files (skip with a logged reason)
 
 ### Chunking
@@ -48,15 +49,17 @@ canonical `model.Finding` records, plus a SQLite store and SARIF export.
 - [x] Rules are individually unit-testable against fixtures
 
 ### Optional external scanners
-- [ ] Detect `bandit` / `semgrep` on `PATH`
-- [ ] Run them per package, merge results into `model.Finding`
-- [ ] Normalize Bandit test IDs (`B602`) into the same CWE-bearing schema
-- [ ] Merge is opt-in per audit; clearly labelled in the UI by `tool` field
+- [x] Detect `bandit` / `semgrep` on `PATH`
+- [x] Run them per package, merge results into `model.Finding`
+- [x] Normalize Bandit test IDs (`B602`) into the same CWE-bearing schema
+- [x] Merge is opt-in per audit; clearly labelled in the UI by `tool` field
 
 ### Findings store
 - [x] `internal/findings/store.go` — SQLite persistence
 - [x] Pure-Go SQLite driver (`modernc.org/sqlite`) — verify FTS5 availability for W5
-- [ ] Schema: `findings`, `chunks`, `packages`, `advisories`, `meta`
+- [x] SQLite schema for `findings`, `chunks`, `packages`, `advisories` and audit `meta`.
+      The findings database checkpoints the audit inventory in one transaction. The existing
+      retrieval database keeps `chunks` and its FTS and embedding tables.
 - [x] Finding IDs are deterministic (see `model.FindingID`) so re-scans reconcile rather than
       duplicate
 - [x] Upsert semantics — a re-scan updates a finding rather than adding a second copy
@@ -70,7 +73,7 @@ canonical `model.Finding` records, plus a SQLite store and SARIF export.
 - [x] `ruleId`, `level` (error/warning/note), `message.text`
 - [x] `locations[].physicalLocation.artifactLocation.uri` + `region.startLine`
 - [x] `properties` carrying `cwe`, `confidence`, `reachability`, `patch`
-- [ ] Validates against the SARIF 2.1.0 schema in CI
+- [x] CI generates an audit report and validates it against the OASIS SARIF 2.1.0 schema
 - [x] `GET /api/audits/{id}/export?format=sarif`
 
 ### API
@@ -84,7 +87,7 @@ canonical `model.Finding` records, plus a SQLite store and SARIF export.
 - [x] The rule engine runs over `bench/train/vulnerable/` and flags known-vulnerable samples
 - [x] It runs over `bench/train/patched/` and does not flag the corresponding fixes
 - [x] Every finding carries a CWE, a severity, and a confidence
-- [ ] SARIF output validates against the official schema
+- [x] SARIF output validates against the official schema
 - [x] Re-running a scan updates findings in place instead of duplicating them
 - [x] A scan of a 300-file package completes in under 5 seconds (no LLM involved)
 
@@ -111,18 +114,30 @@ canonical `model.Finding` records, plus a SQLite store and SARIF export.
 `TestScan300Files` scanned 300 files in 85 ms, well under the 5 s criterion. `go test ./internal/sast`
 passes.
 
-**Left unticked (8):**
-- *Detect Python version from the source (syntax features) where needed* — every parsed file is
-  recorded as `LanguagePython`; there is no version detection.
-- *Optional external scanners* (4 boxes) — there is no Bandit/Semgrep detection, no merge, no
-  test-ID normalisation and no opt-in switch. The rule engine is the only scanner.
-- *Schema: `findings`, `chunks`, `packages`, `advisories`, `meta`* — the store creates only
-  `findings` and `scans` (`internal/findings/store.go`); chunks live in `index.sqlite` and
-  advisories are held in memory by the audit manager, so the single-database schema is not there.
-- *Validates against the SARIF 2.1.0 schema in CI* — `findings.ValidateSARIF` is a hand-written
-  structural check, and the CI workflow does not run it.
-- *SARIF output validates against the official schema* — same gap: no official-schema validation
-  exists, locally or in CI.
+
+### Updated verification (2026-11-28)
+
+The scan menu offers Bandit and Semgrep as opt-in options for a full static audit.
+The backend resolves their executables on the desktop PATH, rejects executables
+inside audited source trees, and runs scanners against a source snapshot for each
+package. Imported findings identify their scanner in the findings rail.
+`TestExternalReportNormalizesKnownRulesAndScopesPaths` and
+`TestExternalScannerUsesAnIsolatedSnapshotAndRejectsProjectExecutable` passed.
+
+Opening or saving a Python source file reports the minimum version required by
+recognized syntax. The code pane shows the value alongside the language for
+saved source. The check covers selected syntax introduced from Python 3.6
+through 3.12 and leaves the field unset when that syntax provides no bound.
+
+`TestAuditInventorySurvivesRestartAndSourceDeletion` verified that a completed audit
+reopens with the same graph, advisory check and finding triage state. A rescan uses the
+stored source copy. Removing the copy keeps the report available after another restart.
+`TestAuditInventoryRejectsStaleWriters` covers competing database handles and rollback
+on serialization failure. Databases created before this change retain their findings
+and index tables. Audit inventories are recorded when an audit completes or updates.
+The CI workflow validates an export generated by the production writer. On
+2026-11-29 a fresh export passed validation against a local copy of the OASIS
+SARIF 2.1.0 schema.
 
 **Also worth recording:** `internal/findings/store.go` keys findings on `(audit_id, id)` where
 `id = model.FindingID(file, start_line, cwe, rule)` — a hash of exactly the tuple the plan asks

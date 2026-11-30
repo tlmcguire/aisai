@@ -62,6 +62,7 @@ func MergeAdvisories(groups ...[]model.Advisory) []model.Advisory {
 			if idx < 0 {
 				copyAdv := adv
 				copyAdv.Sources = normalizeSources(adv.Source, adv.Sources)
+				copyAdv.Records = append([]model.AdvisoryRecord(nil), adv.Records...)
 				merged = append(merged, copyAdv)
 				idx = len(merged) - 1
 				for _, k := range keys {
@@ -86,6 +87,8 @@ func MergeAdvisories(groups ...[]model.Advisory) []model.Advisory {
 			}
 			dst.Withdrawn = dst.Withdrawn || adv.Withdrawn
 			dst.Sources = unionSorted(dst.Sources, normalizeSources(adv.Source, adv.Sources))
+			dst.Records = append(dst.Records, adv.Records...)
+			dst.Affected = preferredRange(dst.Affected, adv.Affected)
 			dst.Aliases = unionSorted(dst.Aliases, append([]string{adv.ID}, adv.Aliases...))
 			dst.CWE = unionSorted(dst.CWE, adv.CWE)
 			dst.FixedIn = unionSorted(dst.FixedIn, adv.FixedIn)
@@ -100,6 +103,68 @@ func MergeAdvisories(groups ...[]model.Advisory) []model.Advisory {
 	}
 
 	return merged
+}
+
+func preferredRange(current, candidate *model.AffectedRange) *model.AffectedRange {
+	if candidate == nil {
+		return current
+	}
+	if current == nil || (current.Exact == "" && candidate.Exact != "") {
+		return candidate
+	}
+	if current.Exact != "" {
+		return current
+	}
+	// A strictly contained interval is more specific. Incomparable
+	// intervals stay in source order and are both visible in provenance.
+	lower := compareVersions(candidate.Introduced, current.Introduced)
+	cc, ccInclusive := rangeEnd(*current)
+	nc, ncInclusive := rangeEnd(*candidate)
+	upper := 0
+	switch {
+	case cc == "" && nc != "":
+		upper = -1
+	case cc != "" && nc == "":
+		upper = 1
+	case cc != "":
+		upper = compareVersions(nc, cc)
+		if upper == 0 && ncInclusive != ccInclusive {
+			upper = 1
+			if !ncInclusive {
+				upper = -1
+			}
+		}
+	}
+	if lower >= 0 && upper <= 0 && (lower > 0 || upper < 0) {
+		return candidate
+	}
+	return current
+}
+
+func rangeEnd(r model.AffectedRange) (string, bool) {
+	switch {
+	case r.Fixed != "":
+		return r.Fixed, false
+	case r.Last != "":
+		return r.Last, true
+	default:
+		return r.Limit, false
+	}
+}
+
+func rangeContains(r model.AffectedRange, version string) bool {
+	if r.Exact != "" {
+		return r.Exact == version
+	}
+	if r.Introduced != "0" && compareVersions(version, r.Introduced) < 0 {
+		return false
+	}
+	end, inclusive := rangeEnd(r)
+	if end == "" {
+		return true
+	}
+	comparison := compareVersions(version, end)
+	return comparison < 0 || (inclusive && comparison == 0)
 }
 
 func normalizeSources(primary string, list []string) []string {

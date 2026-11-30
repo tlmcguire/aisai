@@ -3,7 +3,7 @@
 **Goal:** a Go backend binary and an Electron shell that start together and talk over a Unix
 socket, with a typed contract between them.
 
-**Status:** 🔄 in progress — core shipped and verified; 4 boxes open (see Notes).
+**Status:** 🔄 in progress — core shipped and verified; 1 box open (see Notes).
 **Depends on:** —
 **Blocks:** everything
 
@@ -58,24 +58,28 @@ socket, with a typed contract between them.
 ### Contracts
 - [x] `docs/API.md` — full HTTP + WebSocket contract
 - [x] `electron/src/api/types.ts` — TypeScript mirror of `internal/model`
-- [ ] Contract test that fails if Go and TS types drift
+- [x] Go/TypeScript contract test for the shared graph and evidence models (`TestRendererGraphContract`)
 
 ### Toolchain
 - [x] Go 1.25.4 available at `/usr/local/go/bin/go`
 - [x] Node 26.4.0 / npm 12.2.2 available at `/usr/local/bin/node`
 - [x] Add a `Makefile` (`make build`, `make dev`, `make test`, `make lint`)
-- [ ] Add `.tool-versions` or document required versions
+- [x] Document the required Go, Node, Rust and desktop dependencies in the root README
 
 ## Acceptance criteria
 
-- [ ] `make dev` starts the Go backend and the Electron app with one command
-- [ ] The Electron window shows the backend version and Ollama reachability
+- [ ] `make dev` starts Vite, the Tauri host, and the Go sidecar with one command
+- [x] The desktop shows the backend version in Settings → About and Ollama reachability in the provider chip
 - [x] `curl` against the socket returns a valid `/api/health` payload
 - [x] Killing the Go backend produces a clear error in the UI, not a blank screen
 - [x] No debug server is reachable from the network (verify with `lsof -i`)
 
 ## Notes
 
+- The current `make dev` builds the Go sidecar before invoking Tauri, whose `beforeDevCommand`
+  starts Vite. The desktop workflow now runs `scripts/smoke-tauri-dev.mjs` in Xvfb and checks
+  for both the Tauri sidecar handshake and the Vite renderer. This gate still needs a run on
+  the Linux CI runner.
 - **Transport:** Unix socket, with an ephemeral TCP fallback. Keeps the API off the network and
   removes port collisions. The Go binary must also be runnable standalone for MCP/CI.
 - **Why `utilityProcess` over `child_process.spawn`:** `utilityProcess` (Electron ≥22) gives the

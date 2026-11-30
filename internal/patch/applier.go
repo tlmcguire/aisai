@@ -2,9 +2,12 @@ package patch
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"github.com/tlmcguire/aisai/internal/model"
@@ -12,7 +15,7 @@ import (
 
 // Applier applies patches inside an audit workspace and records what it
 // changed.
-type Applier struct{}
+type Applier struct{ mu sync.Mutex }
 
 // NewApplier creates an Applier.
 func NewApplier() *Applier { return &Applier{} }
@@ -27,28 +30,58 @@ func NewApplier() *Applier { return &Applier{} }
 // change can be reverted. If the patch does not apply, the backup is
 // discarded and the file is left untouched.
 func (a *Applier) Apply(ctx context.Context, root, path, unified string) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 
 	backup, err := Backup(root, path)
 	if err != nil {
-		return err
+		return errors.Join(err, RecordRejection(root, path, err.Error()))
 	}
 
 	if err := Apply(root, path, unified); err != nil {
 		// The patch did not apply, so the file is unchanged. Drop the
 		// backup rather than leaving a stale copy behind.
-		_ = os.Remove(filepath.Join(root, filepath.FromSlash(backup)))
-		return err
+		if workspace, openErr := os.OpenRoot(root); openErr == nil {
+			_ = workspace.Remove(filepath.FromSlash(backup))
+			_ = workspace.Close()
+		}
+		return errors.Join(err, RecordRejection(root, path, err.Error()))
 	}
 
-	return RecordChange(root, ChangeLog{
+	err = RecordChange(root, ChangeLog{
 		Path:    model.RelPath(path),
 		Unified: unified,
 		Applied: time.Now().UTC(),
 		Backup:  backup,
 	})
+	if err != nil {
+		return errors.Join(err, Restore(root, path, backup))
+	}
+	return nil
+}
+
+// RecordRejection appends the reason an attempted or proposed patch was
+// rejected. Rejections are kept apart from the applied patch series.
+func RecordRejection(root, path, reason string) error {
+	workspace, err := os.OpenRoot(root)
+	if err != nil {
+		return fmt.Errorf("open workspace for rejection log: %w", err)
+	}
+	defer workspace.Close()
+
+	log, err := workspace.OpenFile(".aisai-patch-rejections.jsonl", os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		return fmt.Errorf("open rejection log: %w", err)
+	}
+	entry := struct {
+		Path   string    `json:"path"`
+		Reason string    `json:"reason"`
+		At     time.Time `json:"at"`
+	}{model.RelPath(path), reason, time.Now().UTC()}
+	return errors.Join(json.NewEncoder(log).Encode(entry), log.Close())
 }
 
 // MaxWriteBytes bounds a file saved from the editor.
@@ -62,6 +95,8 @@ const MaxWriteBytes = 4 << 20
 //
 // It reports whether anything changed.
 func (a *Applier) Write(ctx context.Context, root, path, content string) (bool, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
@@ -69,11 +104,16 @@ func (a *Applier) Write(ctx context.Context, root, path, content string) (bool, 
 		return false, fmt.Errorf("the file is larger than %d MB", MaxWriteBytes>>20)
 	}
 	target := model.RelPath(path)
-	abs, err := resolveInRoot(root, target)
+	name, err := workspacePath(target)
 	if err != nil {
 		return false, err
 	}
-	original, err := os.ReadFile(abs)
+	workspace, err := os.OpenRoot(root)
+	if err != nil {
+		return false, err
+	}
+	defer workspace.Close()
+	original, err := workspace.ReadFile(name)
 	if err != nil {
 		return false, fmt.Errorf("read %s: %w", target, err)
 	}
@@ -86,19 +126,24 @@ func (a *Applier) Write(ctx context.Context, root, path, content string) (bool, 
 		return false, err
 	}
 	mode := os.FileMode(0o644)
-	if info, err := os.Stat(abs); err == nil {
+	if info, err := workspace.Stat(name); err == nil {
 		mode = info.Mode().Perm()
 	}
-	if err := os.WriteFile(abs, []byte(content), mode); err != nil {
-		_ = os.Remove(filepath.Join(root, filepath.FromSlash(backup)))
+	if err := workspace.WriteFile(name, []byte(content), mode); err != nil {
+		_ = workspace.Remove(filepath.FromSlash(backup))
 		return false, fmt.Errorf("write %s: %w", target, err)
 	}
-	return true, RecordChange(root, ChangeLog{
+	err = RecordChange(root, ChangeLog{
 		Path:    target,
 		Unified: unified,
 		Applied: time.Now().UTC(),
 		Backup:  backup,
 	})
+	if err != nil {
+		restoreErr := Restore(root, path, backup)
+		return restoreErr != nil, errors.Join(err, restoreErr)
+	}
+	return true, nil
 }
 
 // Changes returns the patches applied to this workspace.

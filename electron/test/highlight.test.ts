@@ -10,7 +10,7 @@
  * changes the text or the line count.
  */
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -105,6 +105,21 @@ describe('the shared highlighter', () => {
       for (const cls of requiredClasses(language)) {
         expect(html, `${language} produced no ${cls}`).toContain(cls);
       }
+    }
+  });
+
+  it('highlights complete previews even if the editor parsing time budget would expire', async () => {
+    let elapsed = 0;
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => (elapsed += 100));
+    try {
+      const sample = '\n\n' + '# leading comment\n'.repeat(200) + 'name = "tail"\n';
+      const preview = await highlightCode(sample, 'python');
+      expect(preview).toHaveLength(sample.split('\n').length);
+      expect(preview.slice(0, 2)).toEqual(['', '']);
+      expect(preview.at(-2)).toContain('tok-string');
+      expect(preview.at(-1)).toBe('');
+    } finally {
+      clock.mockRestore();
     }
   });
 

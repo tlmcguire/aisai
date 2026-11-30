@@ -64,11 +64,13 @@ export function createProblemsPanel(controller: ProblemsPanelController): Proble
   );
 
   const notice = h('div', { class: 'problems-notice', hidden: true, role: 'status' });
-  const stepsBar = h('div', { class: 'problems-steps', hidden: true });
+  const stepsBar = h('div', { class: 'problems-steps', hidden: true, 'aria-live': 'polite' });
+  const output = h('pre', { class: 'problems-check-output' });
+  const outputBox = h('details', { class: 'problems-log', hidden: true }, h('summary', {}, t('problems.checkOutput')), output);
   const list = h('div', { class: 'problems-list', role: 'list', 'aria-label': t('problems.listLabel') });
   const logBox = h('details', { class: 'problems-log', hidden: true });
 
-  const element = h('div', { class: 'problems-panel' }, bar, notice, stepsBar, list, logBox);
+  const element = h('div', { class: 'problems-panel' }, bar, notice, stepsBar, outputBox, list, logBox);
 
   const renderFilters = (
     active: ProblemFilterSeverity,
@@ -127,15 +129,16 @@ export function createProblemsPanel(controller: ProblemsPanelController): Proble
       notice.textContent = '';
     }
 
-    // Per-step pass/fail summary for the latest pre-prod check run.
-    if (state.report && state.report.steps.length > 0) {
+    const report = state.checking ? null : state.report;
+    const steps = report?.steps ?? state.checkSteps;
+    if (steps.length > 0) {
       stepsBar.hidden = false;
       stepsBar.replaceChildren(
-        h('span', {
-          class: `problems-run-pill ${state.report.passed ? 'is-pass' : 'is-fail'}`,
-          text: state.report.passed ? t('problems.runPassed') : t('problems.runFailed'),
-        }),
-        ...state.report.steps.map((step) =>
+        ...(report ? [h('span', {
+          class: `problems-run-pill ${report.passed ? 'is-pass' : 'is-fail'}`,
+          text: report.passed ? t('problems.runPassed') : t('problems.runFailed'),
+        })] : []),
+        ...steps.map((step) =>
           h('span', {
             class: `problems-step-badge is-${step.status}`,
             title: `${step.command.label} (exit ${step.exitCode}, ${step.durationMs}ms)`,
@@ -147,6 +150,12 @@ export function createProblemsPanel(controller: ProblemsPanelController): Proble
       stepsBar.hidden = true;
       stepsBar.replaceChildren();
     }
+    const checkOutput = steps.flatMap(({ command, stdout, stderr }) => {
+      const text = [stdout?.trimEnd(), stderr?.trimEnd()].filter(Boolean).join('\n');
+      return text ? [`${command.label}\n${text}`] : [];
+    }).join('\n\n');
+    outputBox.hidden = !checkOutput;
+    if (output.textContent !== checkOutput) output.textContent = checkOutput;
 
     // Group items by file (preserving sort order).
     if (!items.length) {

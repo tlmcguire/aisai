@@ -2,7 +2,7 @@ import type { AppController } from '../app';
 import { h } from '../lib/dom';
 import { t } from '../lib/i18n';
 import { keysFor, toAccelerator, useKeybindingStore } from '../lib/keybindings';
-import { displayKeys, isMac, matches, parseKeys, type Shortcut } from '../lib/shortcuts';
+import { displayKeys, eventKey, isMac, matches, parseKeys, type Shortcut } from '../lib/shortcuts';
 import { useAuditStore } from '../state/audit';
 import { useChatStore } from '../state/chat';
 import { useUiStore } from '../state/ui';
@@ -45,6 +45,7 @@ export function appShortcuts(controller: AppController, openSheet: () => void): 
     return audit.current?.status === 'ready' && audit.busy === null;
   };
   return [
+    { id: 'app.palette', group: t('shortcuts.groupGeneral'), keys: 'Mod+Shift+P', label: t('shortcuts.commandPalette'), inFields: true, run: () => window.dispatchEvent(new Event('aisai:command-palette')) },
     { id: 'app.settings', group: t('shortcuts.groupGeneral'), keys: 'Mod+,', label: t('shortcuts.openSettings'), inFields: true, run: () => ui().setSettingsOpen(true) },
     { id: 'app.shortcuts', group: t('shortcuts.groupGeneral'), keys: 'Mod+Shift+/', label: t('shortcuts.showKeyboardShortcuts'), inFields: true, run: openSheet },
     { id: 'app.terminal', group: t('shortcuts.groupGeneral'), keys: 'Ctrl+`', label: t('shortcuts.toggleTerminal'), inFields: true, run: () => ui().setTerminalOpen(!ui().terminalOpen) },
@@ -77,6 +78,10 @@ export function appShortcuts(controller: AppController, openSheet: () => void): 
     { id: 'debug.runToCursor', group: t('shortcuts.groupDebug'), keys: 'Mod+F10', label: t('shortcuts.runToCursor'), inFields: true, run: () => window.dispatchEvent(new Event('aisai:run-to-cursor')) },
 
     { id: 'audit.package', group: t('shortcuts.groupAudit'), keys: 'Mod+L', label: t('shortcuts.goToPackageField'), run: () => document.getElementById('package-input')?.focus() },
+    { id: 'audit.filterFindings', group: t('shortcuts.groupAudit'), keys: 'Mod+F', label: t('shortcuts.filterFindings'), run: () => {
+      ui().setPaneHidden('findings', false);
+      document.querySelector<HTMLInputElement>('[data-findings-search]')?.focus();
+    } },
     { id: 'audit.scanFile', group: t('shortcuts.groupAudit'), keys: 'Mod+Alt+S', label: t('shortcuts.scanOpenFile'), inFields: true, run: () => window.dispatchEvent(new Event('aisai:scan-file')) },
     { id: 'audit.static', group: t('shortcuts.groupAudit'), keys: 'Mod+Shift+S', label: t('shortcuts.staticScan'), inFields: true, run: () => canScan() && void controller.runScan('sast') },
     { id: 'audit.llm', group: t('shortcuts.groupAudit'), keys: 'Mod+Shift+L', label: t('shortcuts.llmScan'), inFields: true, run: () => canScan() && void controller.runScan('llm') },
@@ -86,6 +91,11 @@ export function appShortcuts(controller: AppController, openSheet: () => void): 
     { id: 'view.diff', group: t('shortcuts.groupView'), keys: 'Mod+3', label: t('shortcuts.diffTab'), inFields: true, run: () => ui().setActiveTab('diff') },
     { id: 'view.deps', group: t('shortcuts.groupView'), keys: 'Mod+B', label: t('shortcuts.toggleDependenciesPane'), inFields: true, run: () => ui().setPaneHidden('deps', !ui().hiddenPanes.includes('deps')) },
     { id: 'view.findings', group: t('shortcuts.groupView'), keys: 'Mod+Alt+B', label: t('shortcuts.toggleFindingsPane'), inFields: true, run: () => ui().setPaneHidden('findings', !ui().hiddenPanes.includes('findings')) },
+    { id: 'view.focusFiles', group: t('shortcuts.groupView'), keys: 'g f', fixed: true, label: t('shortcuts.focusFiles'), run: () => {
+      ui().setPaneHidden('deps', false);
+      (document.querySelector<HTMLElement>('.tree-row[tabindex="0"]') ??
+        document.querySelector<HTMLElement>('.tree-filter'))?.focus();
+    } },
 
     { id: 'chat.focus', group: t('shortcuts.groupChat'), keys: 'Mod+J', label: t('shortcuts.goToChat'), inFields: true, run: () => window.dispatchEvent(new Event('aisai:focus-chat')) },
     {
@@ -128,6 +138,7 @@ function inTextField(target: EventTarget | null): boolean {
 /** The reference sheet's keys for one shortcut; "not set" when unbound. */
 export function keyCaps(keys: string): HTMLElement[] {
   if (!keys) return [h('span', { class: 'muted', text: t('shortcuts.notSet') })];
+  if (keys === 'g f') return ['G', 'F'].map((key) => h('kbd', { text: key }));
   return displayKeys(keys).map((k) => h('kbd', { text: k }));
 }
 
@@ -140,7 +151,14 @@ export function keyCaps(keys: string): HTMLElement[] {
  */
 export function installShortcuts(controller: AppController, root: HTMLElement): () => void {
   const sheet = h('dialog', { class: 'shortcuts-dialog', 'aria-label': t('shortcuts.sheetAria') });
-  root.append(sheet);
+  const palette = h('dialog', { class: 'shortcuts-dialog', 'aria-label': t('shortcuts.commandPalette') });
+  const query = h('input', { type: 'search', 'aria-label': t('shortcuts.searchCommands'), placeholder: t('shortcuts.searchCommands') });
+  const commands = h('div', { class: 'shortcuts-group' });
+  palette.append(
+    h('div', { class: 'shortcuts-head' }, query, h('button', { type: 'button', onclick: () => palette.close() }, t('shortcuts.close'))),
+    commands,
+  );
+  root.append(sheet, palette);
   const openSheet = (): void => {
     if (sheet.open) {
       sheet.close();
@@ -163,6 +181,32 @@ export function installShortcuts(controller: AppController, root: HTMLElement): 
   };
   rebind();
   const offBindings = useKeybindingStore.subscribe(rebind);
+
+  const renderPalette = (): void => {
+    const search = query.value.trim().toLowerCase();
+    commands.replaceChildren(...shortcuts.filter(({ id, run, group, label }) =>
+      run && id !== 'app.palette' && `${group} ${label}`.toLowerCase().includes(search),
+    ).map(({ label, keys, run }) => h('button', {
+      type: 'button', class: 'tiny',
+      onclick: () => { palette.close(); run?.(); },
+    }, label, ...keyCaps(keys))));
+  };
+  const openPalette = (): void => {
+    if (palette.open) return;
+    query.value = '';
+    renderPalette();
+    palette.showModal();
+    query.focus();
+  };
+  query.addEventListener('input', renderPalette);
+  query.addEventListener('keydown', (event) => {
+    if (event.key !== 'Enter' && event.key !== 'ArrowDown') return;
+    const first = commands.querySelector('button');
+    if (!first) return;
+    event.preventDefault();
+    if (event.key === 'Enter') first.click();
+    else first.focus();
+  });
 
   const renderSheet = (): void => {
     // The name of a group is translated, and every call of t() gives a new
@@ -201,11 +245,28 @@ export function installShortcuts(controller: AppController, root: HTMLElement): 
 
   globalShortcut = (event) => parsed.some(({ shortcut, spec }) => shortcut.run && shortcut.inFields && matches(spec, event));
 
+  let prefixAt = -Infinity;
+  const paletteAlias = parseKeys('Mod+K');
+  const focusFiles = shortcuts.find((shortcut) => shortcut.id === 'view.focusFiles')?.run;
   const onKeyDown = (event: KeyboardEvent): void => {
-    if (event.defaultPrevented || event.repeat) return;
+    if (event.defaultPrevented || event.repeat || palette.open || sheet.open) return;
     // The Keyboard section of Settings is recording a new binding.
     if (document.body.classList.contains('is-recording-keys')) return;
     const typing = inTextField(event.target);
+    if (!typing && matches(paletteAlias, event) && !parsed.some(({ shortcut, spec }) => shortcut.run && matches(spec, event))) {
+      event.preventDefault();
+      openPalette();
+      return;
+    }
+    const key = eventKey(event);
+    const plain = !typing && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey;
+    const focusSequence = plain && key === 'f' && event.timeStamp - prefixAt < 750;
+    prefixAt = plain && key === 'g' ? event.timeStamp : -Infinity;
+    if (focusSequence) {
+      event.preventDefault();
+      focusFiles?.();
+      return;
+    }
     for (const { shortcut, spec } of parsed) {
       if (!shortcut.run || !matches(spec, event)) continue;
       if (typing && !shortcut.inFields) return;
@@ -225,12 +286,15 @@ export function installShortcuts(controller: AppController, root: HTMLElement): 
   // The bubbling phase, so the editor and fields see their keys first.
   document.addEventListener('keydown', onKeyDown);
   window.addEventListener('aisai:show-shortcuts', openSheet);
+  window.addEventListener('aisai:command-palette', openPalette);
   return () => {
     document.removeEventListener('keydown', onKeyDown);
     window.removeEventListener('aisai:show-shortcuts', openSheet);
+    window.removeEventListener('aisai:command-palette', openPalette);
     offBindings();
     offMenu();
     sheet.remove();
+    palette.remove();
     globalShortcut = () => false;
   };
 }

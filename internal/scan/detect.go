@@ -23,6 +23,7 @@ import (
 	"github.com/tlmcguire/aisai/internal/injection"
 	"github.com/tlmcguire/aisai/internal/llm"
 	"github.com/tlmcguire/aisai/internal/model"
+	"github.com/tlmcguire/aisai/internal/patch"
 )
 
 // ErrQuarantined is returned when a chunk was withheld from the model
@@ -61,7 +62,9 @@ func quarantineChunk(chunk model.Chunk) (string, bool) {
 // PromptVersion identifies the prompt set. It is recorded on every finding,
 // so a change in prompting is visible in the results and a re-scan can be
 // compared against an older one.
-const PromptVersion = "2026.11.1"
+const PromptVersion = "2026.11.4"
+
+const promptVersionSuffix = "\n\nAISAI prompt version " + PromptVersion + "."
 
 // Tool names used for the detection and verification prompts.
 const (
@@ -176,10 +179,12 @@ type Detector struct {
 	// model resolves the model name on every request, so the model picker
 	// can switch models while the server is running.
 	model  func() string
-	numCtx int
+	numCtx func() int
 	think  bool
+	cache  *completionCache
 	// FewShot holds optional example pairs used to prime the model.
-	FewShot []Example
+	FewShot             []Example
+	useTrainingExamples bool
 	// VerifyFindings enables the second stage. It should be on except in
 	// benchmarks that specifically measure a single-pass detector.
 	VerifyFindings bool
@@ -210,7 +215,11 @@ func NewDetectorWithModels(provider llm.Provider, models *llm.Models, numCtx int
 	if models == nil {
 		return newDetector(provider, func() string { return "" }, numCtx)
 	}
-	return newDetector(provider, models.Scan, numCtx)
+	detector := newDetector(provider, models.Scan, numCtx)
+	detector.cache = &completionCache{}
+	detector.numCtx = models.NumCtx
+	detector.useTrainingExamples = true
+	return detector
 }
 
 // newDetector builds a detector around a model resolver.
@@ -221,7 +230,7 @@ func newDetector(provider llm.Provider, model func() string, numCtx int) *Detect
 	return &Detector{
 		provider:       provider,
 		model:          model,
-		numCtx:         numCtx,
+		numCtx:         func() int { return numCtx },
 		VerifyFindings: true,
 	}
 }
@@ -246,6 +255,10 @@ func (d *Detector) WithFewShot(examples []Example) *Detector {
 // empty, or when the model returns something that does not conform to the
 // schema.
 func (d *Detector) Detect(ctx context.Context, chunk model.Chunk) ([]model.Finding, error) {
+	return d.detect(ctx, chunk, false)
+}
+
+func (d *Detector) detect(ctx context.Context, chunk model.Chunk, patched bool) ([]model.Finding, error) {
 	if d.provider == nil {
 		return nil, fmt.Errorf("scan: no LLM provider configured")
 	}
@@ -260,33 +273,33 @@ func (d *Detector) Detect(ctx context.Context, chunk model.Chunk) ([]model.Findi
 		return nil, &QuarantineError{Chunk: chunk, Pattern: pattern}
 	}
 
+	numCtx := d.numCtx()
+	examples := d.FewShot
+	useTrainingExamples := examples == nil && d.useTrainingExamples && len(chunk.Content) < numCtx
+	if useTrainingExamples {
+		examples = selectTrainingExamples(chunk)
+	}
 	req := llm.CompletionRequest{
 		Model:       d.modelName(),
-		System:      d.detectSystemPromptFor(chunk.Language),
+		System:      detectionSystem(chunk.Language, patched, examples),
 		User:        d.detectUserPrompt(chunk),
 		Schema:      DetectionSchema,
-		NumCtx:      d.numCtx,
+		NumCtx:      numCtx,
 		Temperature: 0,
 		Seed:        llm.DefaultSeed,
 		Think:       d.think,
 	}
-
-	completion, err := d.provider.Complete(ctx, req)
-	if err != nil {
-		return nil, fmt.Errorf("scan: detection failed: %w", err)
-	}
-	if completion == nil {
-		return nil, fmt.Errorf("scan: detection returned nothing")
-	}
-
-	raw := completion.JSON
-	if raw == nil {
-		// Some providers return the schema-conforming JSON as text.
-		var parsed map[string]any
-		if err := json.Unmarshal([]byte(completion.Text), &parsed); err != nil {
-			return nil, fmt.Errorf("scan: could not parse the detection response: %w", err)
+	if useTrainingExamples && len(examples) > 0 {
+		budgetRequest := req
+		budgetRequest.System += promptVersionSuffix
+		if errors.Is(checkContextBudget(budgetRequest), ErrContextBudget) {
+			req.System = detectionSystem(chunk.Language, patched, nil)
 		}
-		raw = parsed
+	}
+
+	raw, err := d.complete(ctx, req, "detection")
+	if err != nil {
+		return nil, err
 	}
 
 	findings, err := parseDetection(raw, chunk)
@@ -317,27 +330,15 @@ func (d *Detector) Verify(ctx context.Context, chunk model.Chunk, f model.Findin
 		System:      d.verifySystemPrompt(),
 		User:        d.verifyUserPrompt(chunk, f),
 		Schema:      VerificationSchema,
-		NumCtx:      d.numCtx,
+		NumCtx:      d.numCtx(),
 		Temperature: 0,
 		Seed:        llm.DefaultSeed,
 		Think:       d.think,
 	}
 
-	completion, err := d.provider.Complete(ctx, req)
+	raw, err := d.complete(ctx, req, "verification")
 	if err != nil {
-		return f, false, fmt.Errorf("scan: verification failed: %w", err)
-	}
-	if completion == nil {
-		return f, false, fmt.Errorf("scan: verification returned nothing")
-	}
-
-	raw := completion.JSON
-	if raw == nil {
-		var parsed map[string]any
-		if err := json.Unmarshal([]byte(completion.Text), &parsed); err != nil {
-			return f, false, fmt.Errorf("scan: could not parse the verification response: %w", err)
-		}
-		raw = parsed
+		return f, false, err
 	}
 
 	verdict, _ := raw["verdict"].(string)
@@ -366,9 +367,87 @@ func (d *Detector) Verify(ctx context.Context, chunk model.Chunk, f model.Findin
 	}
 }
 
+// complete shares request handling across stages. The cache key includes all
+// prompt text and request parameters, as well as the current provider revision.
+func (d *Detector) complete(ctx context.Context, req llm.CompletionRequest, stage string) (map[string]any, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	req.System += promptVersionSuffix
+	if err := checkContextBudget(req); err != nil {
+		return nil, err
+	}
+	var revision uint64
+	switchable, isSwitchable := d.provider.(*llm.Switchable)
+	if isSwitchable {
+		revision = switchable.Revision()
+	}
+	var key [32]byte
+	if d.cache != nil {
+		key = completionKey(req, revision)
+		if cached := d.cache.get(key); cached != nil && (!isSwitchable || switchable.Revision() == revision) {
+			return cached, nil
+		}
+	}
+	completion, err := d.provider.Complete(ctx, req)
+	if err != nil {
+		return nil, fmt.Errorf("scan: %s failed: %w", stage, err)
+	}
+	if completion == nil {
+		return nil, fmt.Errorf("scan: %s returned nothing", stage)
+	}
+	raw := completion.JSON
+	if raw == nil {
+		if err := json.Unmarshal([]byte(completion.Text), &raw); err != nil {
+			return nil, fmt.Errorf("scan: could not parse the %s response: %w", stage, err)
+		}
+	}
+	var cacheable bool
+	if stage == "detection" {
+		_, hasFindings := raw["findings"].([]any)
+		abstained, _ := raw["abstained"].(bool)
+		cacheable = hasFindings || abstained
+	} else {
+		switch raw["verdict"] {
+		case "confirmed", "plausible", "false_positive":
+			cacheable = true
+		}
+	}
+	if cacheable && d.cache != nil && ctx.Err() == nil && (!isSwitchable || switchable.Revision() == revision) {
+		d.cache.store(key, raw)
+	}
+	return raw, nil
+}
+
 // DetectAndVerify runs the full two-stage pipeline over one chunk.
 func (d *Detector) DetectAndVerify(ctx context.Context, chunk model.Chunk) ([]model.Finding, error) {
-	candidates, err := d.Detect(ctx, chunk)
+	return d.detectAndVerify(ctx, chunk, false)
+}
+
+// DetectAndVerifyPatched reviews the current source after a fix. It asks
+// specifically about remaining findings and still requires source evidence.
+func (d *Detector) DetectAndVerifyPatched(ctx context.Context, chunk model.Chunk) ([]model.Finding, error) {
+	return d.detectAndVerify(ctx, chunk, true)
+}
+
+func (d *Detector) detectAndVerify(ctx context.Context, chunk model.Chunk, patched bool) ([]model.Finding, error) {
+	candidates, err := d.detect(ctx, chunk, patched)
+	if errors.Is(err, ErrContextBudget) {
+		minimum := chunk
+		minimum.Content = ""
+		base := llm.CompletionRequest{
+			System: detectionSystem(chunk.Language, patched, d.FewShot) + promptVersionSuffix,
+			User:   d.detectUserPrompt(minimum), Schema: DetectionSchema, NumCtx: d.numCtx(),
+		}
+		if checkContextBudget(base) != nil {
+			return nil, err
+		}
+		if first, second, ok := splitChunk(chunk); ok {
+			left, leftErr := d.detectAndVerify(ctx, first, patched)
+			right, rightErr := d.detectAndVerify(ctx, second, patched)
+			return append(left, right...), errors.Join(leftErr, rightErr)
+		}
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -417,7 +496,10 @@ func parseDetection(raw map[string]any, chunk model.Chunk) ([]model.Finding, err
 		snippet, _ := obj["code_snippet"].(string)
 		message, _ := obj["message"].(string)
 		remediation, _ := obj["remediation"].(string)
-		patch, _ := obj["patch_unified"].(string)
+		unified, _ := obj["patch_unified"].(string)
+		if !validSuggestedDiff(chunk.File, unified) {
+			unified = ""
+		}
 
 		if strings.TrimSpace(message) == "" {
 			continue
@@ -434,7 +516,7 @@ func parseDetection(raw map[string]any, chunk model.Chunk) ([]model.Finding, err
 
 		startLine, endLine = anchorLines(chunk, startLine, endLine, snippet)
 
-		evidence := model.Evidence{}
+		evidence := model.Evidence{PromptVersion: PromptVersion}
 		if ev, ok := obj["evidence"].(map[string]any); ok {
 			evidence.Source, _ = ev["source"].(string)
 			evidence.Sink, _ = ev["sink"].(string)
@@ -460,13 +542,44 @@ func parseDetection(raw map[string]any, chunk model.Chunk) ([]model.Finding, err
 			Message:     message,
 			Evidence:    evidence,
 			Remediation: remediation,
-			Patch:       patch,
+			Patch:       unified,
 			State:       model.StateOpen,
 		}
 		f.ID = model.FindingID(f.File, f.StartLine, f.CWE, f.Rule)
 		out = append(out, f)
 	}
 	return out, nil
+}
+
+// validSuggestedDiff checks wire syntax before retaining a suggestion. Audit
+// scans also check applicability against the complete source file.
+func validSuggestedDiff(file, unified string) bool {
+	if strings.TrimSpace(unified) == "" {
+		return false
+	}
+	diffs, err := patch.Parse(unified)
+	path := model.RelPath(file)
+	if err != nil || len(diffs) != 1 || path == "" ||
+		model.RelPath(diffs[0].OldPath) != path || model.RelPath(diffs[0].NewPath) != path {
+		return false
+	}
+	for _, hunk := range diffs[0].Hunks {
+		var removed, added, context int
+		for _, line := range hunk.Lines {
+			switch line[0] {
+			case '-':
+				removed++
+			case '+':
+				added++
+			case ' ':
+				context++
+			}
+		}
+		if added+removed == 0 || hunk.OldLines != removed+context || hunk.NewLines != added+context {
+			return false
+		}
+	}
+	return true
 }
 
 func intFrom(v any) int {

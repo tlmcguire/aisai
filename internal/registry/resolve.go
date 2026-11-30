@@ -2,6 +2,7 @@ package registry
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"regexp"
 	"sort"
@@ -116,7 +117,7 @@ func ResolveAt(ctx context.Context, h Historian, ecosystem string, roots []Req, 
 		if err != nil {
 			return nil, err
 		}
-		pick, candidates := pickAt(rel, cur.req.Spec, cutoff, match)
+		pick, candidates := pickAt(rel, cur.req.Spec, cutoff, match, ecosystem == Crate)
 		if pick == nil {
 			tree.Notes = append(tree.Notes, fmt.Sprintf("no release of %s published by %s matches %q", cur.req.Name, cutoff.Format("2006-01-02"), cur.req.Spec))
 			continue
@@ -133,10 +134,17 @@ func ResolveAt(ctx context.Context, h Historian, ecosystem string, roots []Req, 
 			Removed:     pick.Removed,
 			Reason:      reasonFor(pick, candidates, cutoff),
 		}
+		if ecosystem == Crate && !pick.Yanked {
+			node.Reason += "; highest currently non-yanked candidate"
+		}
 		tree.Nodes = append(tree.Nodes, node)
 
 		reqs, notes, err := h.Requirements(ctx, cur.req.Name, pick.Version)
 		if err != nil {
+			if pick.Removed && errors.Is(err, ErrNotFound) {
+				tree.Notes = append(tree.Notes, fmt.Sprintf("%s@%s was removed and its dependencies could not be recovered", cur.req.Name, pick.Version))
+				continue
+			}
 			return nil, fmt.Errorf("%s@%s requirements: %w", cur.req.Name, pick.Version, err)
 		}
 		for _, n := range notes {
@@ -153,10 +161,10 @@ func ResolveAt(ctx context.Context, h Historian, ecosystem string, roots []Req, 
 
 // pickAt returns the highest release published by the cutoff that matches the
 // requirement, and how many releases matched. A pre-release is only a
-// candidate when the requirement names one. Yanked releases are candidates:
-// the index gives no yank date, so a release that was installable before the
-// cutoff is kept and reported as yanked.
-func pickAt(rel []Release, spec string, cutoff time.Time, match func(string, string) bool) (*Release, int) {
+// candidate when the requirement names one. Cargo prefers a release that is
+// still selectable. If all matching releases were yanked, preserve the
+// highest historical candidate and report its current status.
+func pickAt(rel []Release, spec string, cutoff time.Time, match func(string, string) bool, preferUnyanked bool) (*Release, int) {
 	allowPre := preReleaseSpec.MatchString(spec)
 	var best *Release
 	var bestV version
@@ -174,6 +182,12 @@ func pickAt(rel []Release, spec string, cutoff time.Time, match func(string, str
 			continue
 		}
 		candidates++
+		if best != nil && preferUnyanked && best.Yanked != r.Yanked {
+			if !r.Yanked {
+				best, bestV = &rel[i], v
+			}
+			continue
+		}
 		if best == nil || compare(v, bestV) > 0 {
 			best = &rel[i]
 			bestV = v
@@ -183,9 +197,9 @@ func pickAt(rel []Release, spec string, cutoff time.Time, match func(string, str
 }
 
 func reasonFor(r *Release, candidates int, cutoff time.Time) string {
-	s := fmt.Sprintf("highest of %d release(s) matching the requirement and published by %s", candidates, cutoff.Format("2006-01-02"))
+	s := fmt.Sprintf("selected from %d release(s) matching the requirement and published by %s", candidates, cutoff.Format("2006-01-02"))
 	if r.Yanked {
-		s += "; yanked since, kept because it was installable at the cutoff"
+		s += "; currently yanked, yank date unavailable"
 	}
 	if r.Removed {
 		s += "; no longer served by the index"

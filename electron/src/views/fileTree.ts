@@ -6,6 +6,7 @@ import { fileSymbol, isScanned } from '../lib/langicons';
 import { severityClass } from '../lib/severity';
 import { maxSeverity } from '../api/types';
 import { useFindingsStore } from '../state/findings';
+import { useGraphStore } from '../state/graph';
 import { selectProblemCountsByFile, useProblemsStore } from '../state/problems';
 import { useWorkspaceStore } from '../state/workspace';
 
@@ -97,7 +98,8 @@ export function createFileTree(controller: AppController, container: HTMLElement
   );
   const expandAll = h('button', { class: 'tiny ghost', type: 'button', title: t('files.expandAllTitle') }, t('files.expand'));
   const collapseAll = h('button', { class: 'tiny ghost', type: 'button', title: t('files.collapseAllTitle') }, t('files.collapse'));
-  const controls = h('div', { class: 'tree-controls' }, filter, onlyFindings, expandAll, collapseAll);
+  const clearPackage = h('button', { class: 'tiny ghost', type: 'button', onclick: () => useGraphStore.getState().select(null) });
+  const controls = h('div', { class: 'tree-controls' }, filter, onlyFindings, expandAll, collapseAll, clearPackage);
   const tree = h('div', { class: 'tree', role: 'tree', 'aria-label': t('files.treeLabel') });
   const body = h('div', { class: 'pane-body tree-scroll' }, tree);
   container.append(controls, body);
@@ -109,8 +111,13 @@ export function createFileTree(controller: AppController, container: HTMLElement
   const selectedPath = (): string | null => useWorkspaceStore.getState().file?.path ?? null;
 
   /** Whether a node, or anything below it, passes the filters. */
-  const matches = (node: FileNode): boolean => {
-    if (node.type === 'dir') return (node.children ?? []).some(matches);
+  const matches = (node: FileNode, pkg: string | null): boolean => {
+    if (pkg && node.package && node.package !== pkg) return false;
+    if (node.type === 'dir') {
+      if (pkg && node.package === pkg && !query && !findingsOnly) return true;
+      return (node.children ?? []).some((child) => matches(child, pkg));
+    }
+    if (pkg && node.package !== pkg) return false;
     if (findingsOnly && !(node.findingCount ?? 0)) return false;
     if (!query) return true;
     return node.path.toLowerCase().includes(query);
@@ -210,16 +217,22 @@ export function createFileTree(controller: AppController, container: HTMLElement
     }
     controls.hidden = false;
 
-    const filtering = Boolean(query) || findingsOnly;
+    const graph = useGraphStore.getState();
+    const pkg = graph.nodes.find((node) => node.id === graph.selectedId);
+    clearPackage.hidden = !pkg;
+    clearPackage.textContent = pkg ? t('files.clearPackage', { package: pkg.name }) : '';
+    const filteringFiles = Boolean(query) || findingsOnly;
+    const filtering = filteringFiles || Boolean(pkg);
     const expanded = new Set(state.expanded);
     const fragment = document.createDocumentFragment();
     let shown = 0;
 
     const problemCounts = selectProblemCountsByFile(useProblemsStore.getState());
     const walk = (node: FileNode, depth: number): void => {
-      if (filtering && !matches(node)) return;
-      // While filtering every matching folder is open, so a hit is never hidden.
-      const isOpen = node.type === 'dir' && (filtering || expanded.has(node.path));
+      if (filtering && !matches(node, pkg?.id ?? null)) return;
+      // Open ancestors of the selected package and folders with search hits.
+      // Within a package the normal expand/collapse controls still work.
+      const isOpen = node.type === 'dir' && (filteringFiles || (!!pkg && !node.package) || expanded.has(node.path));
       fragment.append(row(node, depth, isOpen, problemCounts));
       shown += 1;
       if (isOpen) for (const child of sorted(node.children)) walk(child, depth + 1);
@@ -381,6 +394,9 @@ export function createFileTree(controller: AppController, container: HTMLElement
     if (state.findings !== previous.findings) render();
   });
   const unsubscribeProblems = useProblemsStore.subscribe(() => render());
+  const unsubscribeGraph = useGraphStore.subscribe((state, previous) => {
+    if (state.selectedId !== previous.selectedId) render();
+  });
 
   render();
 
@@ -391,6 +407,7 @@ export function createFileTree(controller: AppController, container: HTMLElement
       unsubscribe();
       unsubscribeFindings();
       unsubscribeProblems();
+      unsubscribeGraph();
     },
   };
 }

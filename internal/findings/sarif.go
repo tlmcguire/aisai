@@ -82,6 +82,8 @@ type sarifRegion struct {
 
 // SARIFOptions configures SARIF generation.
 type SARIFOptions struct {
+	// Advisories adds dependency vulnerabilities and package signals to the export.
+	Advisories []model.Advisory
 	// ToolName and ToolVersion identify the producer.
 	ToolName    string
 	ToolVersion string
@@ -114,6 +116,9 @@ func WriteSARIF(fs []model.Finding, opts SARIFOptions) ([]byte, error) {
 
 	// Deterministic ordering: severity, then file, then line.
 	sorted := append([]model.Finding(nil), fs...)
+	for _, adv := range opts.Advisories {
+		sorted = append(sorted, advisoryFinding(adv))
+	}
 	sort.SliceStable(sorted, func(i, j int) bool {
 		a, b := sorted[i], sorted[j]
 		if a.Severity.Rank() != b.Severity.Rank() {
@@ -179,6 +184,15 @@ func WriteSARIF(fs []model.Finding, opts SARIFOptions) ([]byte, error) {
 		if f.Reachability != "" {
 			res.Properties["reachability"] = f.Reachability
 		}
+		if len(f.Evidence.Flow) > 0 {
+			res.Properties["evidencePath"] = f.Evidence.Flow
+		}
+		if f.Evidence.Note != "" {
+			res.Properties["evidenceNote"] = f.Evidence.Note
+		}
+		if f.Evidence.PromptVersion != "" {
+			res.Properties["promptVersion"] = f.Evidence.PromptVersion
+		}
 		if f.Patch != "" {
 			res.Properties["patch"] = f.Patch
 		}
@@ -214,6 +228,34 @@ func WriteSARIF(fs []model.Finding, opts SARIFOptions) ([]byte, error) {
 }
 
 // sarifLevel maps AISAI severity onto the four SARIF levels.
+// advisoryFinding formats an advisory as an export-only finding. Registry
+// advisories can have no source location, while source signals provide evidence.
+func advisoryFinding(a model.Advisory) model.Finding {
+	rule, tool := "advisory:"+a.ID, "advisory"
+	if a.Kind == "malicious" {
+		rule, tool = "signal:"+a.ID, "package-signal"
+	}
+	f := model.Finding{
+		Rule: rule, Tool: tool, Severity: a.Severity, Package: a.Package, State: model.StateOpen,
+		Message: firstNonEmpty(a.Summary, a.ID),
+	}
+	if len(a.CWE) > 0 {
+		f.CWE = a.CWE[0]
+	}
+	if a.Reach != nil {
+		f.Reachability = a.Reach.Status
+		f.Evidence.Note = a.Reach.Reason
+		f.Evidence.Flow = a.Reach.CallPath
+	}
+	if len(a.Evidence) > 0 {
+		e := a.Evidence[0]
+		f.File, f.StartLine, f.EndLine = e.File, e.Line, e.Line
+		f.Evidence.Note = e.Note
+	}
+	f.ID = model.FindingID(string(a.Package)+"|"+f.File, f.StartLine, f.CWE, f.Rule)
+	return f
+}
+
 func sarifLevel(s model.Severity) string {
 	switch s {
 	case model.SeverityCritical, model.SeverityHigh:

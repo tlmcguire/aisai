@@ -9,10 +9,12 @@
 package malicious
 
 import (
+	"bufio"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -67,18 +69,18 @@ func isMalicious(a model.Advisory) bool {
 /* ------------------------------------------- Install-time code execution */
 
 var standardPyBackends = map[string]bool{
-	"setuptools.build_meta":      true,
+	"setuptools.build_meta":            true,
 	"setuptools.build_meta:__legacy__": true,
-	"flit_core.buildapi":         true,
-	"poetry.core.masonry.api":    true,
-	"hatchling.build":            true,
-	"pdm.backend":                true,
-	"maturin":                    true,
-	"scikit_build_core.build":    true,
-	"mesonpy":                    true,
-	"whey":                       true,
-	"cython":                     true,
-	"sipbuild.api":               true,
+	"flit_core.buildapi":               true,
+	"poetry.core.masonry.api":          true,
+	"hatchling.build":                  true,
+	"pdm.backend":                      true,
+	"maturin":                          true,
+	"scikit_build_core.build":          true,
+	"mesonpy":                          true,
+	"whey":                             true,
+	"cython":                           true,
+	"sipbuild.api":                     true,
 }
 
 var (
@@ -106,18 +108,11 @@ func ScanInstallHooks(dir, ecosystem string) []Signal {
 			out = append(out, scanPyprojectBackend("pyproject.toml", string(data))...)
 		}
 		_ = filepath.WalkDir(dir, func(p string, d os.DirEntry, err error) error {
-			if err != nil || d.IsDir() {
+			if err != nil || !d.Type().IsRegular() || !strings.HasSuffix(d.Name(), ".pth") {
 				return nil
 			}
-			if strings.HasSuffix(strings.ToLower(d.Name()), ".pth") {
-				rel, _ := filepath.Rel(dir, p)
-				out = append(out, Signal{
-					Rule:     "AISAI-MAL-PY-PTH",
-					Severity: model.SeverityHigh,
-					Summary:  fmt.Sprintf("Package includes a .pth startup hook (%s) that executes on Python startup", filepath.ToSlash(rel)),
-					Evidence: []model.AdvisoryEvidence{{File: filepath.ToSlash(rel), Line: 1, Note: ".pth file runs during Python site initialization"}},
-					FalsePositiveNote: "Legitimate editable installs and namespace packages occasionally ship .pth files; inspect its contents for import/exec lines.",
-				})
+			if signal, ok := scanPythonStartupHook(dir, p); ok {
+				out = append(out, signal)
 			}
 			return nil
 		})
@@ -126,7 +121,7 @@ func ScanInstallHooks(dir, ecosystem string) []Signal {
 	// 2. npm: package.json lifecycle scripts & bin entries.
 	if eco == "" || eco == "npm" || eco == "local" || eco == "git" {
 		if data, err := os.ReadFile(filepath.Join(dir, "package.json")); err == nil {
-			out = append(out, scanPackageJSONHooks("package.json", string(data))...)
+			out = append(out, scanPackageJSONHooks(dir, "package.json", data)...)
 		}
 	}
 
@@ -139,10 +134,10 @@ func ScanInstallHooks(dir, ecosystem string) []Signal {
 			for i, line := range strings.Split(string(data), "\n") {
 				if cargoProcMacroRe.MatchString(line) {
 					out = append(out, Signal{
-						Rule:     "AISAI-MAL-CARGO-PROCMACRO",
-						Severity: model.SeverityInfo,
-						Summary:  "Crate defines a Rust proc-macro (executes arbitrary Rust code at compile time)",
-						Evidence: []model.AdvisoryEvidence{{File: "Cargo.toml", Line: i + 1, Note: strings.TrimSpace(line)}},
+						Rule:              "AISAI-MAL-CARGO-PROCMACRO",
+						Severity:          model.SeverityInfo,
+						Summary:           "Crate defines a Rust proc-macro (executes arbitrary Rust code at compile time)",
+						Evidence:          []model.AdvisoryEvidence{{File: "Cargo.toml", Line: i + 1, Note: strings.TrimSpace(line)}},
 						FalsePositiveNote: "Many legitimate crates (serde_derive, tokio-macros) use proc-macros; review the macro source if unexpected.",
 					})
 					break
@@ -151,7 +146,37 @@ func ScanInstallHooks(dir, ecosystem string) []Signal {
 		}
 	}
 
-	return out
+	return append(out, scanMoreInstallHooks(dir, eco)...)
+}
+
+func scanPythonStartupHook(root, path string) (Signal, bool) {
+	file, err := os.Open(path)
+	if err != nil {
+		return Signal{}, false
+	}
+	defer file.Close()
+	rel, err := filepath.Rel(root, path)
+	if err != nil {
+		return Signal{}, false
+	}
+	rel = filepath.ToSlash(rel)
+	lines := bufio.NewScanner(file)
+	for line := 1; lines.Scan(); line++ {
+		text := lines.Text()
+		if line == 1 {
+			text = strings.TrimPrefix(text, "\ufeff")
+		}
+		if strings.HasPrefix(text, "import ") || strings.HasPrefix(text, "import\t") {
+			return Signal{
+				Rule:              "AISAI-MAL-PY-PTH",
+				Severity:          model.SeverityHigh,
+				Summary:           fmt.Sprintf("%s contains an import line that Python runs when processing the file at site initialization", rel),
+				Evidence:          []model.AdvisoryEvidence{{File: rel, Line: line, Note: "executable import line in a Python startup file"}},
+				FalsePositiveNote: "Editable installs and namespace packages may legitimately run imports during site initialization.",
+			}, true
+		}
+	}
+	return Signal{}, false
 }
 
 func scanSetupPy(file, text string) []Signal {
@@ -160,7 +185,7 @@ func scanSetupPy(file, text string) []Signal {
 	hasExec := false
 	hasNet := false
 	hasCred := false
-	execLine, netLine := 1, 1
+	execLine, netLine, credLine := 1, 1, 1
 	for i, line := range lines {
 		if suspiciousExecRe.MatchString(line) {
 			hasExec = true
@@ -172,30 +197,34 @@ func scanSetupPy(file, text string) []Signal {
 		}
 		if credReadRe.MatchString(line) {
 			hasCred = true
+			credLine = i + 1
 		}
 	}
 	if hasCred && hasNet {
 		out = append(out, Signal{
 			Rule:     "AISAI-MAL-EXFIL-HOOK",
 			Severity: model.SeverityCritical,
-			Summary:  "setup.py reads environment/credentials and makes network calls during install",
-			Evidence: []model.AdvisoryEvidence{{File: file, Line: netLine, Note: "environment/credential read combined with network call"}},
-			FalsePositiveNote: "Verify whether the install script legitimately contacts a private build server using configured credentials.",
+			Summary:  "setup.py contains both a credential-read pattern and a network pattern",
+			Evidence: []model.AdvisoryEvidence{
+				{File: file, Line: credLine, Note: "environment or credential-read pattern"},
+				{File: file, Line: netLine, Note: "network pattern in the same file; value flow is unverified"},
+			},
+			FalsePositiveNote: "The read and network operation may be unrelated, or the script may legitimately authenticate to a build server.",
 		})
 	} else if hasExec {
 		out = append(out, Signal{
-			Rule:     "AISAI-MAL-PY-SETUP-EXEC",
-			Severity: model.SeverityHigh,
-			Summary:  "setup.py executes external commands or encoded payloads at install time",
-			Evidence: []model.AdvisoryEvidence{{File: file, Line: execLine, Note: strings.TrimSpace(lines[execLine-1])}},
+			Rule:              "AISAI-MAL-PY-SETUP-EXEC",
+			Severity:          model.SeverityHigh,
+			Summary:           "setup.py executes external commands or encoded payloads at install time",
+			Evidence:          []model.AdvisoryEvidence{{File: file, Line: execLine, Note: strings.TrimSpace(lines[execLine-1])}},
 			FalsePositiveNote: "Native extensions sometimes invoke a compiler or CMake in setup.py; verify the command is benign.",
 		})
 	} else if strings.Contains(text, "setup(") {
 		out = append(out, Signal{
-			Rule:     "AISAI-MAL-PY-SETUP-NOTE",
-			Severity: model.SeverityInfo,
-			Summary:  "Package uses a legacy setup.py build script (no suspicious execution detected)",
-			Evidence: []model.AdvisoryEvidence{{File: file, Line: 1, Note: "standard setup.py present"}},
+			Rule:              "AISAI-MAL-PY-SETUP-NOTE",
+			Severity:          model.SeverityInfo,
+			Summary:           "Package uses a legacy setup.py build script (no suspicious execution detected)",
+			Evidence:          []model.AdvisoryEvidence{{File: file, Line: 1, Note: "standard setup.py present"}},
 			FalsePositiveNote: "Benign legacy Python packages use setup.py for packaging metadata.",
 		})
 	}
@@ -207,10 +236,10 @@ func scanPyprojectBackend(file, text string) []Signal {
 		if m := pyBackendRe.FindStringSubmatch(line); m != nil {
 			if !standardPyBackends[m[1]] {
 				return []Signal{{
-					Rule:     "AISAI-MAL-PY-BACKEND",
-					Severity: model.SeverityMedium,
-					Summary:  fmt.Sprintf("Non-standard pyproject.toml build-backend %q runs at install time", m[1]),
-					Evidence: []model.AdvisoryEvidence{{File: file, Line: i + 1, Note: strings.TrimSpace(line)}},
+					Rule:              "AISAI-MAL-PY-BACKEND",
+					Severity:          model.SeverityMedium,
+					Summary:           fmt.Sprintf("Non-standard pyproject.toml build-backend %q runs at install time", m[1]),
+					Evidence:          []model.AdvisoryEvidence{{File: file, Line: i + 1, Note: strings.TrimSpace(line)}},
 					FalsePositiveNote: "Custom in-tree build backends are sometimes used by scientific or C-extension packages.",
 				}}
 			}
@@ -219,14 +248,16 @@ func scanPyprojectBackend(file, text string) []Signal {
 	return nil
 }
 
-func scanPackageJSONHooks(file, text string) []Signal {
+var npmLifecycleHooks = [...]string{"preinstall", "install", "postinstall", "prepare"}
+
+func scanPackageJSONHooks(dir, file string, data []byte) []Signal {
 	var pkg struct {
 		Scripts map[string]string `json:"scripts"`
 	}
-	if err := json.Unmarshal([]byte(text), &pkg); err != nil {
+	if err := json.Unmarshal(data, &pkg); err != nil {
 		return nil
 	}
-	lines := strings.Split(text, "\n")
+	lines := strings.Split(string(data), "\n")
 	findLine := func(key string) int {
 		needle := `"` + key + `"`
 		for i, l := range lines {
@@ -238,7 +269,7 @@ func scanPackageJSONHooks(file, text string) []Signal {
 	}
 
 	var out []Signal
-	for _, hook := range []string{"preinstall", "install", "postinstall", "prepare"} {
+	for _, hook := range npmLifecycleHooks {
 		cmd, ok := pkg.Scripts[hook]
 		if !ok || strings.TrimSpace(cmd) == "" {
 			continue
@@ -247,31 +278,31 @@ func scanPackageJSONHooks(file, text string) []Signal {
 		switch {
 		case credReadRe.MatchString(cmd) && networkCallRe.MatchString(cmd):
 			out = append(out, Signal{
-				Rule:     "AISAI-MAL-EXFIL-HOOK",
-				Severity: model.SeverityCritical,
-				Summary:  fmt.Sprintf("npm %s script accesses environment/credentials and contacts the network", hook),
-				Evidence: []model.AdvisoryEvidence{{File: file, Line: ln, Note: fmt.Sprintf("%s: %s", hook, cmd)}},
+				Rule:              "AISAI-MAL-EXFIL-HOOK",
+				Severity:          model.SeverityCritical,
+				Summary:           fmt.Sprintf("npm %s script accesses environment/credentials and contacts the network", hook),
+				Evidence:          []model.AdvisoryEvidence{{File: file, Line: ln, Note: fmt.Sprintf("%s: %s", hook, cmd)}},
 				FalsePositiveNote: "Inspect whether the script downloads prebuilt binaries from an official release host.",
 			})
 		case suspiciousExecRe.MatchString(cmd) || (networkCallRe.MatchString(cmd) && !benignNpmScriptRe.MatchString(strings.TrimSpace(cmd))):
 			out = append(out, Signal{
-				Rule:     "AISAI-MAL-NPM-INSTALL-EXEC",
-				Severity: model.SeverityHigh,
-				Summary:  fmt.Sprintf("npm %s script fetches or executes remote/encoded content", hook),
-				Evidence: []model.AdvisoryEvidence{{File: file, Line: ln, Note: fmt.Sprintf("%s: %s", hook, cmd)}},
+				Rule:              "AISAI-MAL-NPM-INSTALL-EXEC",
+				Severity:          model.SeverityHigh,
+				Summary:           fmt.Sprintf("npm %s script fetches or executes remote/encoded content", hook),
+				Evidence:          []model.AdvisoryEvidence{{File: file, Line: ln, Note: fmt.Sprintf("%s: %s", hook, cmd)}},
 				FalsePositiveNote: "Some legitimate packages download platform binaries during install; verify the host and checksum.",
 			})
 		default:
 			out = append(out, Signal{
-				Rule:     "AISAI-MAL-NPM-HOOK-NOTE",
-				Severity: model.SeverityInfo,
-				Summary:  fmt.Sprintf("npm %s lifecycle script runs during install (appears benign)", hook),
-				Evidence: []model.AdvisoryEvidence{{File: file, Line: ln, Note: fmt.Sprintf("%s: %s", hook, cmd)}},
+				Rule:              "AISAI-MAL-NPM-HOOK-NOTE",
+				Severity:          model.SeverityInfo,
+				Summary:           fmt.Sprintf("npm %s lifecycle script runs during install (appears benign)", hook),
+				Evidence:          []model.AdvisoryEvidence{{File: file, Line: ln, Note: fmt.Sprintf("%s: %s", hook, cmd)}},
 				FalsePositiveNote: "Common build tools (husky, tsc, node-gyp) use lifecycle scripts legitimately.",
 			})
 		}
 	}
-	return out
+	return append(out, scanNodeLifecycleFlows(dir, pkg.Scripts)...)
 }
 
 func scanCargoBuildRS(file, text string) []Signal {
@@ -279,28 +310,28 @@ func scanCargoBuildRS(file, text string) []Signal {
 	for i, line := range lines {
 		if networkCallRe.MatchString(line) || suspiciousExecRe.MatchString(line) {
 			return []Signal{{
-				Rule:     "AISAI-MAL-CARGO-BUILD-EXEC",
-				Severity: model.SeverityHigh,
-				Summary:  "build.rs performs network access or suspicious command execution at compile time",
-				Evidence: []model.AdvisoryEvidence{{File: file, Line: i + 1, Note: strings.TrimSpace(line)}},
+				Rule:              "AISAI-MAL-CARGO-BUILD-EXEC",
+				Severity:          model.SeverityHigh,
+				Summary:           "build.rs performs network access or suspicious command execution at compile time",
+				Evidence:          []model.AdvisoryEvidence{{File: file, Line: i + 1, Note: strings.TrimSpace(line)}},
 				FalsePositiveNote: "Verify whether the build script legitimately fetches a vendored C library.",
 			}}
 		}
 		if cargoExecRe.MatchString(line) {
 			return []Signal{{
-				Rule:     "AISAI-MAL-CARGO-BUILD-CMD",
-				Severity: model.SeverityMedium,
-				Summary:  "build.rs invokes an external command via std::process::Command at compile time",
-				Evidence: []model.AdvisoryEvidence{{File: file, Line: i + 1, Note: strings.TrimSpace(line)}},
+				Rule:              "AISAI-MAL-CARGO-BUILD-CMD",
+				Severity:          model.SeverityMedium,
+				Summary:           "build.rs invokes an external command via std::process::Command at compile time",
+				Evidence:          []model.AdvisoryEvidence{{File: file, Line: i + 1, Note: strings.TrimSpace(line)}},
 				FalsePositiveNote: "Native -sys crates commonly run pkg-config or cc in build.rs.",
 			}}
 		}
 	}
 	return []Signal{{
-		Rule:     "AISAI-MAL-CARGO-BUILD-NOTE",
-		Severity: model.SeverityInfo,
-		Summary:  "Crate includes a build.rs script (no command execution or network calls detected)",
-		Evidence: []model.AdvisoryEvidence{{File: file, Line: 1, Note: "benign build.rs present"}},
+		Rule:              "AISAI-MAL-CARGO-BUILD-NOTE",
+		Severity:          model.SeverityInfo,
+		Summary:           "Crate includes a build.rs script (no command execution or network calls detected)",
+		Evidence:          []model.AdvisoryEvidence{{File: file, Line: 1, Note: "benign build.rs present"}},
 		FalsePositiveNote: "Standard cargo:rustc-cfg / codegen build scripts are normal in Rust.",
 	}}
 }
@@ -309,15 +340,15 @@ func scanCargoBuildRS(file, text string) []Signal {
 
 // ReleaseMetadata carries registry publishing facts for W12 provenance checks.
 type ReleaseMetadata struct {
-	FirstReleaseAt    time.Time
-	LatestReleaseAt   time.Time
-	DependentCount    int
-	PrevPublisher     string
-	CurrentPublisher  string
-	HasAttestation    bool
-	HasNpmProvenance  bool
-	Yanked            bool
-	Ecosystem         string
+	FirstReleaseAt   time.Time
+	LatestReleaseAt  time.Time
+	DependentCount   int
+	PrevPublisher    string
+	CurrentPublisher string
+	HasAttestation   bool
+	HasNpmProvenance bool
+	Yanked           bool
+	Ecosystem        string
 }
 
 // CheckReleaseMetadata evaluates publishing history, publisher changes,
@@ -326,34 +357,38 @@ func CheckReleaseMetadata(meta ReleaseMetadata, now time.Time) []Signal {
 	var out []Signal
 	if meta.Yanked {
 		out = append(out, Signal{
-			Rule:     "AISAI-MAL-YANKED",
-			Severity: model.SeverityMedium,
-			Summary:  "Audited version is marked yanked on the registry",
+			Rule:              "AISAI-MAL-YANKED",
+			Severity:          model.SeverityMedium,
+			Summary:           "Audited version is marked yanked on the registry",
+			Evidence:          []model.AdvisoryEvidence{{Note: fmt.Sprintf("%s release metadata reports yanked=true", meta.Ecosystem)}},
 			FalsePositiveNote: "Versions are yanked for regressions as well as security issues; check the registry release notes.",
 		})
 	}
-	if !meta.FirstReleaseAt.IsZero() && now.Sub(meta.FirstReleaseAt) < 30*24*time.Hour && meta.DependentCount >= 100 {
+	if !meta.FirstReleaseAt.IsZero() && !meta.FirstReleaseAt.After(now) && now.Sub(meta.FirstReleaseAt) < 30*24*time.Hour && meta.DependentCount >= 100 {
 		out = append(out, Signal{
-			Rule:     "AISAI-MAL-RECENT-HIGH-DEPS",
-			Severity: model.SeverityMedium,
-			Summary:  fmt.Sprintf("Package first published recently (%s) yet already has %d dependents — verify against name takeover", meta.FirstReleaseAt.Format("2006-01-02"), meta.DependentCount),
+			Rule:              "AISAI-MAL-RECENT-HIGH-DEPS",
+			Severity:          model.SeverityMedium,
+			Summary:           fmt.Sprintf("Package first published recently (%s) yet already has %d dependents — verify against name takeover", meta.FirstReleaseAt.Format("2006-01-02"), meta.DependentCount),
+			Evidence:          []model.AdvisoryEvidence{{Note: fmt.Sprintf("First release: %s; recorded dependents: %d", meta.FirstReleaseAt.UTC().Format(time.RFC3339), meta.DependentCount)}},
 			FalsePositiveNote: "New packages from established organizations can gain dependents quickly.",
 		})
 	}
 	if meta.PrevPublisher != "" && meta.CurrentPublisher != "" && !strings.EqualFold(meta.PrevPublisher, meta.CurrentPublisher) {
 		out = append(out, Signal{
-			Rule:     "AISAI-MAL-PUBLISHER-CHANGE",
-			Severity: model.SeverityMedium,
-			Summary:  fmt.Sprintf("Publisher changed from %q to %q in this release", meta.PrevPublisher, meta.CurrentPublisher),
+			Rule:              "AISAI-MAL-PUBLISHER-CHANGE",
+			Severity:          model.SeverityMedium,
+			Summary:           fmt.Sprintf("Publisher changed from %q to %q in this release", meta.PrevPublisher, meta.CurrentPublisher),
+			Evidence:          []model.AdvisoryEvidence{{Note: fmt.Sprintf("Registry publisher fields: %q → %q", meta.PrevPublisher, meta.CurrentPublisher)}},
 			FalsePositiveNote: "Maintainer handoffs and CI bot switches cause legitimate publisher changes.",
 		})
 	}
 	eco := strings.ToLower(meta.Ecosystem)
 	if (eco == "pypi" && !meta.HasAttestation) || (eco == "npm" && !meta.HasNpmProvenance) {
 		out = append(out, Signal{
-			Rule:     "AISAI-MAL-NO-PROVENANCE",
-			Severity: model.SeverityInfo,
-			Summary:  "Release does not carry a cryptographic provenance/attestation statement",
+			Rule:              "AISAI-MAL-NO-PROVENANCE",
+			Severity:          model.SeverityInfo,
+			Summary:           "Release does not carry a cryptographic provenance/attestation statement",
+			Evidence:          []model.AdvisoryEvidence{{Note: fmt.Sprintf("Provided %s release metadata contains no provenance statement", eco)}},
 			FalsePositiveNote: "Many legitimate packages have not yet enabled Trusted Publishing / npm provenance.",
 		})
 	}
@@ -420,10 +455,10 @@ func CompareArtifactToSource(artifactDir, sourceDir string) (*DiffReport, []Sign
 			ev = append(ev, model.AdvisoryEvidence{File: f, Note: "content differs between published artifact and tagged source"})
 		}
 		sigs = append(sigs, Signal{
-			Rule:     "AISAI-MAL-ARTIFACT-DRIFT",
-			Severity: model.SeverityHigh,
-			Summary:  fmt.Sprintf("Published artifact differs from tagged source (%d extra file(s), %d modified file(s))", len(rep.ArtifactOnly), len(rep.Modified)),
-			Evidence: ev,
+			Rule:              "AISAI-MAL-ARTIFACT-DRIFT",
+			Severity:          model.SeverityHigh,
+			Summary:           fmt.Sprintf("Published artifact differs from tagged source (%d extra file(s), %d modified file(s))", len(rep.ArtifactOnly), len(rep.Modified)),
+			Evidence:          ev,
 			FalsePositiveNote: "Generated build artifacts not on the allowlist (e.g. compiled assets or version stamps) can cause benign drift.",
 		})
 	}
@@ -432,13 +467,24 @@ func CompareArtifactToSource(artifactDir, sourceDir string) (*DiffReport, []Sign
 
 func hashTree(root string) (map[string]string, error) {
 	out := map[string]string{}
-	err := filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
+	files, err := os.OpenRoot(root)
+	if err != nil {
+		return nil, err
+	}
+	defer files.Close()
+	err = filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
 		if err != nil {
-			return nil
+			return err
 		}
-		rel, _ := filepath.Rel(root, p)
+		rel, err := filepath.Rel(root, p)
+		if err != nil {
+			return err
+		}
 		rel = filepath.ToSlash(rel)
 		if rel == "." {
+			if !d.IsDir() {
+				return fmt.Errorf("comparison root %q must be a directory", root)
+			}
 			return nil
 		}
 		if isAllowlisted(rel) {
@@ -447,15 +493,23 @@ func hashTree(root string) (map[string]string, error) {
 			}
 			return nil
 		}
-		if d.IsDir() {
+		if !d.Type().IsRegular() {
 			return nil
 		}
-		data, rerr := os.ReadFile(p)
-		if rerr != nil {
-			return nil
+		file, err := files.Open(filepath.FromSlash(rel))
+		if err != nil {
+			return err
 		}
-		sum := sha256.Sum256(data)
-		out[rel] = hex.EncodeToString(sum[:])
+		hash := sha256.New()
+		_, readErr := io.Copy(hash, file)
+		closeErr := file.Close()
+		if readErr != nil {
+			return readErr
+		}
+		if closeErr != nil {
+			return closeErr
+		}
+		out[rel] = hex.EncodeToString(hash.Sum(nil))
 		return nil
 	})
 	return out, err
@@ -523,17 +577,19 @@ func CheckTyposquat(ecosystem, name string) []Signal {
 		popNorm := normalizePkgName(popLow)
 		if norm == popNorm && raw != popLow {
 			return []Signal{{
-				Rule:     "AISAI-MAL-TYPOSQUAT",
-				Severity: model.SeverityMedium,
-				Summary:  fmt.Sprintf("Package %q normalizes identically to popular %s package %q — verify spelling", name, eco, popular),
+				Rule:              "AISAI-MAL-TYPOSQUAT",
+				Severity:          model.SeverityMedium,
+				Summary:           fmt.Sprintf("Package %q normalizes identically to popular %s package %q — verify spelling", name, eco, popular),
+				Evidence:          []model.AdvisoryEvidence{{Note: fmt.Sprintf("Local %s package-name reference: %q and %q both normalize to %q", eco, name, popular, norm)}},
 				FalsePositiveNote: "A near-match is a signal to verify, not a confirmed attack; legitimate forks or plugins often share similar names.",
 			}}
 		}
 		if d := levenshtein(norm, popNorm); d >= 1 && d <= 2 && len(popNorm) >= 4 {
 			return []Signal{{
-				Rule:     "AISAI-MAL-TYPOSQUAT",
-				Severity: model.SeverityMedium,
-				Summary:  fmt.Sprintf("Package %q is edit-distance %d from popular %s package %q — verify spelling", name, d, eco, popular),
+				Rule:              "AISAI-MAL-TYPOSQUAT",
+				Severity:          model.SeverityMedium,
+				Summary:           fmt.Sprintf("Package %q is edit-distance %d from popular %s package %q — verify spelling", name, d, eco, popular),
+				Evidence:          []model.AdvisoryEvidence{{Note: fmt.Sprintf("Local %s package-name reference: %q differs from %q by %d edits", eco, norm, popNorm, d)}},
 				FalsePositiveNote: "A near-match is a signal to verify, not a confirmed attack; check the publisher and homepage.",
 			}}
 		}

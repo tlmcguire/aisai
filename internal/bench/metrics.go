@@ -40,6 +40,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/tlmcguire/aisai/internal/scan"
 )
@@ -362,6 +363,14 @@ type MetricsDocument struct {
 	// NullBaselines holds the trivial classifiers evaluated over every
 	// sample of the corpus.
 	NullBaselines NullBaselines `json:"null_baselines"`
+	// Cutoff compares results before and after a supplied date.
+	Cutoff []EngineCutoffMetrics `json:"cutoff,omitempty"`
+}
+
+type EngineCutoffMetrics struct {
+	Engine   string               `json:"engine"`
+	Metadata LeakageMetadata      `json:"metadata"`
+	Groups   []CutoffGroupMetrics `json:"groups"`
 }
 
 // ScoredSample pairs a ground-truth label with a continuous score.
@@ -590,8 +599,17 @@ func BuildMetricsDocument(rep *Report, scores map[string][]float64) MetricsDocum
 	doc.InputMode = rep.Schema.Mode
 	doc.Corpus = metricsCorpusStats(rep)
 	doc.Engines = make([]Metrics, 0, len(rep.Engines))
-	for _, eng := range rep.Engines {
-		doc.Engines = append(doc.Engines, ComputeEngineMetricsWithScores(rep, eng, scores[eng.Prefix]))
+	for i, eng := range rep.Engines {
+		metrics := ComputeEngineMetricsWithScores(rep, eng, scores[eng.Prefix])
+		doc.Engines = append(doc.Engines, metrics)
+		if rep.Cutoff != nil {
+			groups, err := rep.Cutoff.Metrics(rep, i)
+			if err == nil {
+				doc.Cutoff = append(doc.Cutoff, EngineCutoffMetrics{
+					Engine: eng.Prefix, Metadata: rep.Cutoff.Metadata(rep.InputSHA256, metrics.Model), Groups: groups,
+				})
+			}
+		}
 	}
 	doc.NullBaselines = metricsNullBaselines(metricsLabeledSamples(rep))
 	return doc
@@ -721,6 +739,18 @@ func (d MetricsDocument) String() string {
 	fmt.Fprintf(&b, "null baselines over the whole corpus: always_vulnerable %s accuracy, always_safe %s accuracy\n",
 		metricsPct(d.NullBaselines.AlwaysVulnerable.Accuracy),
 		metricsPct(d.NullBaselines.AlwaysSafe.Accuracy))
+	for _, run := range d.Cutoff {
+		fmt.Fprintf(&b, "%s cutoff %s (%s): %s\n", run.Engine, run.Metadata.Cutoff.Format(time.DateOnly),
+			run.Metadata.SplitKind, run.Metadata.ProxyNote)
+		if !run.Metadata.ModelCutoff.IsZero() {
+			fmt.Fprintf(&b, "  declared model training cutoff: %s; %d post-cutoff rows at or before that date\n",
+				run.Metadata.ModelCutoff.Format(time.DateOnly), run.Metadata.ContaminatedRows)
+		}
+		for _, group := range run.Groups {
+			fmt.Fprintf(&b, "  %s: %d rows, %d/%d samples completed, accuracy %s\n",
+				group.Group, group.Rows, group.Completed, group.Snippets, metricsPct(group.Accuracy))
+		}
+	}
 	return b.String()
 }
 

@@ -3,6 +3,7 @@ package registry
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -18,6 +19,41 @@ func date(s string) time.Time {
 		panic(err)
 	}
 	return t
+}
+
+type releaseTimeline struct{ releases []Release }
+
+func (r releaseTimeline) Timeline(context.Context, string) ([]Release, error) {
+	return r.releases, nil
+}
+
+func (r releaseTimeline) Requirements(_ context.Context, name, version string) ([]Req, []string, error) {
+	for _, release := range r.releases {
+		if release.Version == version && release.Removed {
+			return nil, nil, fmt.Errorf("%s@%s: %w", name, version, ErrNotFound)
+		}
+	}
+	return nil, nil, nil
+}
+
+func TestHistoryPrefersUnyankedCargoAndKeepsDeletedNPMPackage(t *testing.T) {
+	published := date("2020-01-01")
+	cutoff := date("2021-01-01")
+	cargo := releaseTimeline{[]Release{
+		{Version: "1.1.0", Published: published, Yanked: true},
+		{Version: "1.0.0", Published: published},
+		{Version: "1.2.0", Published: date("2022-01-01")},
+	}}
+	got, err := ResolveAt(context.Background(), cargo, Crate, []Req{{Name: "demo", Spec: "1"}}, cutoff, 0)
+	if err != nil || len(got.Nodes) != 1 || got.Nodes[0].Version != "1.0.0" {
+		t.Fatalf("Cargo tree = %+v, err=%v", got, err)
+	}
+	npm := releaseTimeline{[]Release{{Version: "1.1.0", Published: published, Removed: true}}}
+	got, err = ResolveAt(context.Background(), npm, NPM, []Req{{Name: "demo", Spec: "^1"}}, cutoff, 0)
+	if err != nil || len(got.Nodes) != 1 || !got.Nodes[0].Removed ||
+		!strings.Contains(strings.Join(got.Notes, "\n"), "dependencies could not be recovered") {
+		t.Fatalf("npm tree = %+v, err=%v", got, err)
+	}
 }
 
 func TestRangeMatchingPerEcosystem(t *testing.T) {

@@ -4,7 +4,7 @@
 what that release actually installed, and so advisories are judged against the versions that
 were really in use.
 
-**Status:** 🔄 in progress
+**Status:** ✅ Complete for available registry history and recorded release evidence
 **Depends on:** W1, W14 (for lockfile-derived trees)
 **Blocks:** W17 (re-checking old audits)
 
@@ -30,8 +30,8 @@ were really in use.
       the result per package
 - [x] npm: read the `time` object from the packument (`registry.npmjs.org/<name>`)
 - [x] crates.io: read `created_at` from `/api/v1/crates/<name>/versions`
-- [ ] Handle yanked and deleted versions: a version removed after the cutoff must still resolve
-      for the historical tree, and the report must say it was yanked
+- [x] Preserve dated releases that were later yanked or deleted. Report the current yank or
+      removal status. Use recorded requirements when the registry no longer serves them.
 
 ### Resolution at a cutoff
 - [x] Python: resolve with the cutoff applied to every candidate release (equivalent of
@@ -40,14 +40,14 @@ were really in use.
 - [x] npm: for each range, pick the highest version published before the cutoff (the way
       `npm` resolution behaves for a fresh install at that date). Respect `dependencies` vs
       `peerDependencies` and `optionalDependencies`
-- [ ] crates.io: pick the highest non-yanked version before the cutoff that satisfies the
+- [x] crates.io: pick the highest non-yanked version before the cutoff that satisfies the
       requirement, and record the resolved `Cargo.lock`-equivalent tree
 - [x] Record each resolution decision (requirement, candidates considered, chosen version) so the
       tree is explainable
 
 ### Fallback and honesty
-- [ ] When a registry lacks timestamps, fall back to the current deps.dev tree and mark every
-      node as `current, not historical`
+- [x] Restore the current dependency tree on missing timestamps and label its nodes current
+
 - [x] Show the resolution date and strategy in the graph header (`electron/src/views/graphView.ts`)
 - [x] Mark each node with its resolution source: `lockfile`, `historical`, `current` (`GraphNode.resolution` + tooltip)
 
@@ -65,12 +65,20 @@ were really in use.
 
 ## Acceptance criteria
 
-- [ ] Auditing `flask==2.0.0` with the cutoff at its release date shows the historical `click`
-      version and marks the node `historical`
-- [ ] With the registry unreachable, the app falls back to `current, not historical` and says so
+- [x] The Flask 2.0.0 fixture selects Click 7.1.2 at the release cutoff and labels the graph historical
+
+- [x] A registry failure restores the current graph and reports it in the audit snapshot
 - [x] Every historical node can be traced to its resolution decision
 
 ## Notes
+
+- Cargo prefers the highest matching release currently listed as non-yanked. If every candidate was yanked, the highest dated candidate is shown with the current yank status and the unknown yank date. A dated npm release that was removed remains in the graph even if its dependencies cannot be recovered. `TestHistoryPrefersUnyankedCargoAndKeepsDeletedNPMPackage` covers both. A release the registry removed from all history still needs an archived source or a lockfile.
+- Each open audit keeps a bounded record of the registry dates and requirements it observed.
+  A confirmed absence can use that evidence even when the registry removes the entire package
+  listing. An outage still restores the current dependency tree. An audit cannot reconstruct
+  a release whose publication date was never observed and is absent from the registry.
+  `TestHistoricalKeepsDatedDeletedReleaseAndItsObservedRequirements` covers a delisted release
+  and its transitive edge.
 
 - 2026-11-23: D15 (input) and D16 (Python strategy) recorded; the `HistoricalCutoff`/
   `HistoricalStrategy` fields are in place in `model.Audit`. of what a fresh install did at the time. Build
@@ -84,8 +92,8 @@ were really in use.
   synthetic release dates, not the real index. Deviations and gaps, not yet decided:
   - crates.io: a version yanked since the cutoff is still chosen and marked yanked, because the API
     gives no yank date. The task says "non-yanked", so the rule and the box need a decision (D17).
-  - Deleted versions: npm keeps a dated entry for an unpublished version, so it still resolves; PyPI
-    and crates.io drop a deleted version from their listings, so it cannot resolve. This box stays open.
+  - Deleted versions absent from the registry require earlier release evidence. The audit now
+    retains evidence observed during historical resolution for the lifetime of that audit.
   - The PyPI timestamps are not cached per package yet.
   - Not wired into the audit or the graph: no `Audit` resolves a historical tree, and the
     fallback to `current, not historical` is not marked on nodes. The acceptance boxes depend on this.
