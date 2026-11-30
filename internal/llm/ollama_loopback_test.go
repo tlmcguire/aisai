@@ -31,6 +31,16 @@ func TestLoopbackOllamaOnlyAcceptsLocalOrigins(t *testing.T) {
 	}
 }
 
+func TestDefaultOllamaUsesLoopbackTransport(t *testing.T) {
+	for _, url := range []string{"", "http://localhost:11434"} {
+		p := NewOllama(Options{URL: url})
+		transport, ok := p.client.Transport.(*http.Transport)
+		if !ok || transport.Proxy != nil || p.client.CheckRedirect == nil || p.urls[0] != "http://127.0.0.1:11434" {
+			t.Fatalf("URL %q did not use the direct loopback client", url)
+		}
+	}
+}
+
 func TestLoopbackOllamaNeverFollowsRedirectsOrUsesEnvironmentProxies(t *testing.T) {
 	t.Setenv("HTTP_PROXY", "http://example.invalid:8000")
 	t.Setenv("HTTPS_PROXY", "http://example.invalid:8000")

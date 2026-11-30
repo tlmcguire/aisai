@@ -198,6 +198,11 @@ Body:
 status `pending`. The audit then progresses asynchronously — subscribe to `audit.progress` on
 the WebSocket.
 
+For a local folder send `{"path": "/absolute/project/path"}`. The graph uses
+local manifests and lockfiles by default. Set `"resolveOnline": true` to allow
+dependency metadata requests to package registries and resolvers. The offline
+profile rejects this option.
+
 ### `GET /api/audits`
 
 ```json

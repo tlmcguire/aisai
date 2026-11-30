@@ -287,6 +287,49 @@ func TestRangeResolution(t *testing.T) {
 	}
 }
 
+func TestLocalAuditRegistryResolutionRequiresConsent(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, dir, "app.py", "import requests\n")
+	writeFile(t, dir, "requirements.txt", "requests>=2\n")
+	m := NewManager(Deps{
+		Config: &config.Config{Workspace: t.TempDir()},
+		Registries: registry.NewSet(&fakeRegistry{
+			id: registry.PyPI, versions: map[string][]string{"requests": {"2.32.0"}},
+		}),
+	})
+	ctx := context.Background()
+	for _, tc := range []struct {
+		create         func(context.Context, string) (*model.Audit, error)
+		wantVersion    string
+		wantResolution string
+	}{
+		{m.CreateLocal, ">=2", "manifest"},
+		{m.CreateLocalWithRegistryResolution, "2.32.0", "range"},
+	} {
+		a, err := tc.create(ctx, dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := m.Run(ctx, a.ID); err != nil {
+			t.Fatal(err)
+		}
+		graph, err := m.Graph(ctx, a.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		found := false
+		for _, pkg := range graph.Nodes {
+			if pkg.Name != "requests" {
+				continue
+			}
+			found = pkg.Version == tc.wantVersion && pkg.Resolution == tc.wantResolution
+		}
+		if !found {
+			t.Fatalf("want requests at %s (%s), got %+v", tc.wantVersion, tc.wantResolution, graph.Nodes)
+		}
+	}
+}
+
 func TestSkippedNodesFromLocalGraph(t *testing.T) {
 	root := model.Package{PURL: "pkg:generic/app", Name: "app", Ecosystem: "local", Direct: true}
 	declared := []localDep{

@@ -133,6 +133,8 @@ type Audit struct {
 	// sourceDir is the folder a local audit was copied from. It never leaves
 	// the backend.
 	sourceDir string
+	// resolveOnline opts a project audit into registry lookups for its dependency graph.
+	resolveOnline bool
 
 	mu       sync.RWMutex
 	status   model.AuditStatus
@@ -281,7 +283,7 @@ func (m *Manager) CreateFor(ctx context.Context, ecosystem, pkg, version string)
 			return nil, fmt.Errorf("%w: %s", ErrBadSource, err)
 		}
 	}
-	return m.create(pkg, version, ecosystem, "")
+	return m.create(pkg, version, ecosystem, "", false)
 }
 
 // registry returns the index of an ecosystem, falling back to the PyPI client
@@ -302,12 +304,24 @@ func (m *Manager) registry(ecosystem string) (registry.Registry, error) {
 // The folder is validated here so that a bad choice is reported to the caller
 // at once instead of as a failed audit. The files are copied when the audit
 // runs: the audit works on the copy and never touches the original.
-func (m *Manager) CreateLocal(ctx context.Context, dir string) (*model.Audit, error) {
+func (m *Manager) CreateLocal(_ context.Context, dir string) (*model.Audit, error) {
+	return m.createLocal(dir, false)
+}
+
+// CreateLocalWithRegistryResolution allows dependency metadata requests while auditing a folder.
+func (m *Manager) CreateLocalWithRegistryResolution(_ context.Context, dir string) (*model.Audit, error) {
+	if m.offline() {
+		return nil, ErrOffline
+	}
+	return m.createLocal(dir, true)
+}
+
+func (m *Manager) createLocal(dir string, resolveOnline bool) (*model.Audit, error) {
 	abs, err := localsrc.Validate(dir)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %s", ErrBadSource, err)
 	}
-	return m.create(localsrc.Name(abs), "", sourceLocal, abs)
+	return m.create(localsrc.Name(abs), "", sourceLocal, abs, resolveOnline)
 }
 
 // CreateRepo allocates an audit of a git repository and its workspace, but
@@ -316,7 +330,7 @@ func (m *Manager) CreateRepo(ctx context.Context, repo gitsrc.Repo) (*model.Audi
 	if m.offline() {
 		return nil, ErrOffline
 	}
-	snap, err := m.create(repo.Name, repo.Ref, sourceGit, "")
+	snap, err := m.create(repo.Name, repo.Ref, sourceGit, "", true)
 	if err != nil {
 		return nil, err
 	}
@@ -334,7 +348,7 @@ func (m *Manager) CreateRepo(ctx context.Context, repo gitsrc.Repo) (*model.Audi
 var ErrBadSource = errors.New("cannot inspect that folder")
 
 // create allocates an audit and its workspace.
-func (m *Manager) create(pkg, version, source, sourceDir string) (*model.Audit, error) {
+func (m *Manager) create(pkg, version, source, sourceDir string, resolveOnline bool) (*model.Audit, error) {
 	id, err := newAuditID()
 	if err != nil {
 		return nil, err
@@ -356,10 +370,11 @@ func (m *Manager) create(pkg, version, source, sourceDir string) (*model.Audit, 
 		source:    source,
 		ecosystem: eco,
 
-		sourceDir: sourceDir,
-		status:    model.AuditPending,
-		created:   time.Now().UTC(),
-		updated:   time.Now().UTC(),
+		sourceDir:     sourceDir,
+		resolveOnline: resolveOnline,
+		status:        model.AuditPending,
+		created:       time.Now().UTC(),
+		updated:       time.Now().UTC(),
 	}
 	m.mu.Lock()
 	m.audits[id] = a
@@ -561,7 +576,7 @@ func (m *Manager) runGit(ctx context.Context, a *Audit) error {
 	}
 	purl := model.PURL("pkg:generic/" + strings.ToLower(dirName))
 	rootPkg := model.Package{PURL: purl, Name: repo.Name, Version: version, Ecosystem: "git", Direct: true}
-	pkgs, edges, skipped, resolutionSource := m.buildProjectGraph(ctx, scratch, rootPkg)
+	pkgs, edges, skipped, resolutionSource := m.buildProjectGraph(ctx, scratch, rootPkg, a.resolveOnline)
 
 	a.mu.Lock()
 	a.packages = pkgs
@@ -579,7 +594,8 @@ func (m *Manager) runGit(ctx context.Context, a *Audit) error {
 
 // buildProjectGraph enumerates dependencies for a local folder or cloned
 // repository from its lockfiles and manifests.
-func (m *Manager) buildProjectGraph(ctx context.Context, dir string, rootPkg model.Package) ([]model.Package, []model.GraphEdge, []model.SkippedNode, string) {
+func (m *Manager) buildProjectGraph(ctx context.Context, dir string, rootPkg model.Package, resolveOnline bool) ([]model.Package, []model.GraphEdge, []model.SkippedNode, string) {
+	resolveOnline = resolveOnline && !m.offline()
 	pkgs := []model.Package{rootPkg}
 	var edges []model.GraphEdge
 	var manifestPkgs []model.Package
@@ -603,7 +619,7 @@ func (m *Manager) buildProjectGraph(ctx context.Context, dir string, rootPkg mod
 		case hasRealLockfile(locked):
 			resolutionSource = "lockfile"
 			componentPkgs, componentEdges, _ := lockedGraph(rootPkg, locked, "", manifest)
-			if hasPipfileLock(locked) {
+			if resolveOnline && hasPipfileLock(locked) {
 				componentEdges = append(componentEdges, m.enrichPipfileEdges(enrichCtx, componentPkgs)...)
 			}
 			pkgs = append(pkgs, componentPkgs[1:]...)
@@ -613,7 +629,7 @@ func (m *Manager) buildProjectGraph(ctx context.Context, dir string, rootPkg mod
 				resolutionSource = "go-mod"
 			}
 			componentPkgs, componentEdges := goModGraph(rootPkg, locked)
-			if component == dir && !m.offline() {
+			if resolveOnline && component == dir {
 				if graph, ok := goModTree(ctx, dir, goModulePath(dir), rootPkg.PURL); ok {
 					componentEdges = replaceSynthesizedRootEdges(componentEdges, graph)
 				}
@@ -643,7 +659,9 @@ func (m *Manager) buildProjectGraph(ctx context.Context, dir string, rootPkg mod
 	for i, pkg := range manifestPkgs {
 		original[i] = pkg.PURL
 	}
-	skipped = m.resolveRanges(ctx, skipped, manifestPkgs)
+	if resolveOnline {
+		skipped = m.resolveRanges(ctx, skipped, manifestPkgs)
+	}
 	resolved := make(map[model.PURL]model.PURL, len(original))
 	for i, id := range original {
 		if id != manifestPkgs[i].PURL {
@@ -687,13 +705,11 @@ func (m *Manager) buildProjectGraph(ctx context.Context, dir string, rootPkg mod
 // lockfile (Cargo.lock, package-lock.json, poetry.lock, uv.lock, yarn, pnpm)
 // is the whole resolved tree with exact versions, and the audit records its
 // source as the lockfile. A go.mod without a go.sum gets its module tree
-// from the manifest and, when the go toolchain can run, from the module
-// proxy, recorded as "go-mod". With neither, the graph is only what the
+// from the manifest, recorded as "go-mod". With neither, the graph is what the
 // manifests declare, one level deep and unresolved, recorded as "manifest".
 //
-// Sources come from the folder itself. Online mode can query package
-// indexes and the Go module proxy to refine the dependency graph. Offline
-// mode keeps the dependencies declared by local manifests and lockfiles.
+// Sources come from the folder itself. Explicit registry resolution can query
+// package indexes and the Go module proxy to refine the graph.
 func (m *Manager) runLocal(ctx context.Context, a *Audit) error {
 	a.setStatus(model.AuditAcquiring, "acquiring", 0.1, "Copying the project")
 
@@ -735,7 +751,7 @@ func (m *Manager) runLocal(ctx context.Context, a *Audit) error {
 		Ecosystem: "local",
 		Direct:    true,
 	}
-	pkgs, edges, skipped, resolutionSource := m.buildProjectGraph(ctx, a.sourceDir, rootPkg)
+	pkgs, edges, skipped, resolutionSource := m.buildProjectGraph(ctx, a.sourceDir, rootPkg, a.resolveOnline)
 
 	a.mu.Lock()
 	a.packages = pkgs // resolveRanges mutates this slice, so it sees the same backing array
