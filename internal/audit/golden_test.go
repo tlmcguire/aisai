@@ -364,6 +364,7 @@ func TestLegacyBanditParity(t *testing.T) {
 	if len(legacyHigh) == 0 || len(legacyMediumAndHigh) <= len(legacyHigh) {
 		t.Fatalf("fixtures need distinct legacy HIGH and MEDIUM findings, got %d high and %d combined", len(legacyHigh), len(legacyMediumAndHigh))
 	}
+	t.Logf("Bandit named %d HIGH locations and %d MEDIUM-or-HIGH locations", len(legacyHigh), len(legacyMediumAndHigh))
 
 	covered := make(map[parityLocation]bool)
 	for _, finding := range goldenScan(t, goldenFixtures(t)) {

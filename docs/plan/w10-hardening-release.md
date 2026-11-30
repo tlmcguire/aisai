@@ -47,11 +47,13 @@ requires signing, notarization, and checks on the resulting artifacts.
 - [x] `safeExtract` fuzz target
 - [x] SARIF and unified-diff parser fuzz targets
 - [x] Golden SARIF snapshots for 3–5 known packages
-- [ ] **Parity gate:** the rewrite reproduces the legacy app's findings, including the
+- [x] **Parity gate:** the rewrite reproduces the legacy app's findings, including the
       MEDIUM-severity findings omitted by its HIGH-only Bandit filter (F§1.4).
       `AISAI_VERIFY_LEGACY_PARITY=1 go test ./internal/audit -run '^TestLegacyBanditParity$' -count=1`
       compares source locations for the vendored Python fixtures. It requires Bandit on `PATH`.
-      The comparator was exercised with a controlled report, and an actual Bandit run remains open.
+      On 2026-11-30 Bandit 1.7.5 on Python 3.12 passed against the five Python fixtures using
+      both severity thresholds. CI pins Python 3.12 because the legacy scanner errors on
+      Python 3.14 AST nodes.
       The [manual verification workflow](../../.github/workflows/verify-open-work.yml) installs
       Bandit 1.7.5 and runs both legacy severity thresholds.
 - [x] Playwright E2E: audit → scan → open finding → apply patch → re-scan
