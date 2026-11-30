@@ -15,7 +15,8 @@ Tracking for the AISAI desktop app and Go backend.
 
 ## Workstream status
 
-On 2026-11-30, **19 workstream items and 3 dashboard checks remain open**. The native
+On 2026-11-30, **18 workstream items and 3 dashboard checks remain open**. W11's survey
+measured structured symbol and module coverage in 200 public advisories. The native
 macOS Tauri build passed the AST layout and keyboard walkthrough and the full
 diagnostic, edit, save and recheck workflow. On 2026-11-29, fresh
 SARIF and CycloneDX exports validated against local copies of the published
@@ -38,7 +39,7 @@ Completed audits now reopen with their dependency graph, advisory history and fi
 | W8 | MCP | [w8-mcp.md](w8-mcp.md) | ✅ done | 39/39 | — |
 | W9 | Benchmark | [w9-benchmark.md](w9-benchmark.md) | ✅ core done | 41/45 | — |
 | W10 | Hardening & release | [w10-hardening-release.md](w10-hardening-release.md) | 🔄 in progress | 53/59 | — |
-| W11 | Call-graph reachability | [w11-reachability.md](w11-reachability.md) | 🔄 in progress | 24/25 | W7, W14 |
+| W11 | Call-graph reachability | [w11-reachability.md](w11-reachability.md) | ✅ done | 25/25 | W7, W14 |
 | W12 | Malicious-package signals | [w12-malicious-signals.md](w12-malicious-signals.md) | ✅ done | 26/26 | W1, W7 |
 | W13 | Historical dependency resolution | [w13-historical-resolution.md](w13-historical-resolution.md) | ✅ done | 21/21 | W1, W14 |
 | W14 | Transitive coverage & lockfiles | [w14-transitive-lockfiles.md](w14-transitive-lockfiles.md) | ✅ done | 23/23 | W1 |
@@ -69,7 +70,8 @@ The three largest gaps, in one place:
 - **Reachability coverage remains limited by source availability** (W11). Go uses its AST and
   the script analysis uses Tree-sitter for Python, JavaScript, and TypeScript. Registry and local
   audits use the root source copy. Dynamic dispatch, ambiguous versions, and partial inputs can
-  leave advisory results unknown. The remaining survey will measure how often sources name symbols.
+  leave advisory results unknown. The survey found structured symbol and module names in 6 of
+  200 sampled advisories, all from the Go vulnerability database.
 - **Registry acquisition requires network access** (W10). Local project advisory checks can
   run against an on-disk OSV snapshot without HTTP requests.
 

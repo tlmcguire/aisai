@@ -4,7 +4,7 @@
 project, and if so, from where. Most advisories name a function or module that the project never
 touches; reachability turns a flat CVE list into a triage list.
 
-**Status:** 🔄 in progress. The 200-advisory symbol coverage survey is open.
+**Status:** ✅ complete. The 200-advisory symbol coverage survey was recorded on 2026-11-30.
 **Depends on:** W7 (advisory data), W14 (complete dependency tree)
 **Blocks:** W7 "Filter: only reachable vulnerable dependencies"
 
@@ -28,7 +28,7 @@ Reachability needs a rule for "vulnerable symbol". Options, in order of effort:
    imported package is "reachable", so it tells the user little.
 2. **Symbol-level:** the project references a function, class or module named in the advisory.
    Needs advisory data that names symbols (OSV `affected[].ecosystem_specific` for some
-   ecosystems, GHSA sometimes, Go's vulnerability database always).
+   ecosystems, including some records from Go's vulnerability database).
 3. **Call-graph-level:** an entry point of the project reaches that symbol through its calls.
    Needs a per-language call graph of the dependency's source, which is the expensive part.
 
@@ -38,10 +38,28 @@ Reachability needs a rule for "vulnerable symbol". Options, in order of effort:
 ## Tasks
 
 ### Vulnerable-symbol data
-- [ ] Survey which advisory sources (OSV, GHSA, Go vuln DB) name affected functions or modules,
+- [x] Survey which advisory sources (OSV, GHSA, Go vuln DB) name affected functions or modules,
       per ecosystem, and record the coverage percentage on a sample of 200 real advisories.
       The [manual verification workflow](../../.github/workflows/verify-open-work.yml) runs the
       survey against published OSV archives and saves the sample IDs, counts, and archive digests.
+      The [2026-11-30 survey](w11-advisory-symbol-coverage-2026-11-30.json) records those inputs
+      and results for a deterministic sample of 50 unique advisories per ecosystem.
+
+| Ecosystem | Advisories sampled | With structured symbols or modules |
+|---|---:|---:|
+| Go | 50 | 6 (12%) |
+| npm | 50 | 0 (0%) |
+| PyPI | 50 | 0 (0%) |
+| crates.io | 50 | 0 (0%) |
+
+All six matching advisories had both modules and symbols and came from the Go vulnerability
+database (6 of its 24 sampled records). The 130 sampled GHSA records and 46 records from
+other sources had no structured names in the fields inspected. These percentages describe
+the sample and exclude names found only in advisory prose.
+
+[OSV data sources and archive format](https://google.github.io/osv.dev/data/)
+
+### Advisory integration
 - [x] Add `Symbols []string` to `model.Advisory`, filled from whichever source provides them
 - [x] Store the source of each symbol list (so the UI can say "from OSV" or "from GHSA")
 

@@ -38,7 +38,7 @@ jobs:
           mkdir -p "$archive_dir"
           for ecosystem in Go npm PyPI crates.io; do
             curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
-              --retry 2 --max-time 120 --max-filesize 134217728 \
+              --retry 2 --max-time 180 --max-filesize 402653184 \
               "https://storage.googleapis.com/osv-vulnerabilities/$ecosystem/all.zip" \
               --output "$archive_dir/$ecosystem.zip"
           done
