@@ -27,7 +27,7 @@ Starting list, to confirm with the user:
        Built (registry client, audit wiring, OSV and PURL mapping, tests). Left open until the
        live run below is done.
 2. [ ] Maven: Maven Central source acquisition, Gradle lockfiles, parent POMs and BOMs
-       are implemented. Live registry verification and profile activation remain open.
+       are implemented. Live registry verification and runtime-selected profiles remain open.
 3. [x] RubyGems: `Gemfile.lock` and checksummed `.gem` acquisition.
 4. [x] Packagist (PHP): `composer.lock` and verified release acquisition.
 5. [x] NuGet: `packages.lock.json` and checksummed `.nupkg` acquisition.
@@ -166,7 +166,12 @@ Starting list, to confirm with the user:
   and checkout boundary. An imported BOM is resolved by exact coordinates inside the checkout.
   Explicit dependency management takes precedence. When multiple BOMs supply a version, the
   first import wins. `TestLocalMavenGraphImportsBOMsInOrder` covers these rules, nested imports
-  and a cycle. Remote POMs and profile activation remain open.
+  and a cycle. Explicitly enabled online resolution can also fetch pinned Maven Central
+  descriptors. For the dependency graph, AISAI merges `activeByDefault` profiles when the
+  POM has no runtime activation conditions. Later default profiles can override earlier ones,
+  and defaults in a parent POM are evaluated independently of its children. Profiles selected
+  through Maven invocation or settings, and environment-dependent activation, remain open.
+  [Maven build profiles](https://maven.apache.org/guides/introduction/introduction-to-profiles.html)
   [Maven dependency management](https://maven.apache.org/guides/introduction/introduction-to-dependency-mechanism.html)
   RubyGems and Maven
   use their own OSV ecosystems and support offline snapshots. The RubyGems client accepted valid

@@ -197,3 +197,46 @@ func TestMavenOnlineResolutionFetchesVerifiedParentsAndBOMs(t *testing.T) {
 		t.Fatalf("got %d requests, packages %+v, skipped %+v", requests, packages, skipped)
 	}
 }
+
+func TestLocalMavenProfilesMergeDeterministicDefaults(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, dir, "parent/pom.xml", `<project>
+    <groupId>example</groupId><artifactId>parent</artifactId><version>1</version>
+    <profiles><profile><activation><activeByDefault>true</activeByDefault></activation>
+      <dependencyManagement><dependencies>
+        <dependency><groupId>example</groupId><artifactId>library</artifactId><version>${library.version}</version></dependency>
+      </dependencies></dependencyManagement>
+      <properties><library.version>1</library.version></properties>
+    </profile></profiles>
+  </project>`)
+	app := filepath.Join(dir, "app")
+	const child = `<project>
+    <parent><groupId>example</groupId><artifactId>parent</artifactId><version>1</version>
+      <relativePath>../parent/pom.xml</relativePath></parent>
+    <artifactId>app</artifactId>
+    <dependencies><dependency><groupId>example</groupId><artifactId>library</artifactId></dependency></dependencies>
+    <profiles>
+      <profile><activation><activeByDefault>true</activeByDefault></activation>
+        <properties><library.version>2</library.version></properties>
+      </profile>
+      <profile><activation><activeByDefault>true</activeByDefault></activation>
+        <properties><library.version>3</library.version></properties>
+        <dependencies><dependency><groupId>example</groupId><artifactId>extra</artifactId><version>4</version></dependency></dependencies>
+      </profile>
+      <profile><id>manual</id><dependencies>
+        <dependency><groupId>example</groupId><artifactId>manual</artifactId><version>5</version></dependency>
+      </dependencies></profile>
+      CONDITION
+    </profiles>
+  </project>`
+	read := projectMavenDeclarations(context.Background(), []string{filepath.Join(dir, "parent"), app}, nil)
+	got := read(app, strings.Replace(child, "CONDITION", "", 1))
+	if len(got) != 2 || got[0].Name != "example:library" || got[0].Version != "3" || got[1].Name != "example:extra" {
+		t.Fatalf("default profile declarations = %+v", got)
+	}
+	condition := `<profile><activation><file><exists>${user.home}/profile-marker</exists></file></activation></profile>`
+	got = read(app, strings.Replace(child, "CONDITION", condition, 1))
+	if len(got) != 1 || got[0].Name != "example:library" || got[0].Version != "1" {
+		t.Fatalf("conditionally activated model declarations = %+v", got)
+	}
+}

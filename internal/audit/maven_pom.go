@@ -32,6 +32,11 @@ type mavenPOM struct {
 		mavenCoordinates
 		RelativePath *string `xml:"relativePath"`
 	} `xml:"parent"`
+	mavenDependencyModel
+	Profiles []mavenProfile `xml:"profiles>profile"`
+}
+
+type mavenDependencyModel struct {
 	Properties struct {
 		Values []struct {
 			XMLName xml.Name
@@ -42,12 +47,40 @@ type mavenPOM struct {
 	Direct  []mavenDependency `xml:"dependencies>dependency"`
 }
 
+type mavenProfile struct {
+	Activation struct {
+		Default    string                       `xml:"activeByDefault"`
+		Conditions []struct{ XMLName xml.Name } `xml:",any"`
+	} `xml:"activation"`
+	mavenDependencyModel
+}
+
 func decodeMavenPOM(text string) *mavenPOM {
 	var pom mavenPOM
 	if xml.Unmarshal([]byte(text), &pom) != nil {
 		return nil
 	}
+	pom.applyDefaultProfiles()
 	return &pom
+}
+
+// applyDefaultProfiles models the default build when the POM's activation
+// rules are deterministic. An unevaluated condition could suppress every
+// default in this POM, so keep the base declarations in that case.
+func (p *mavenPOM) applyDefaultProfiles() {
+	for _, profile := range p.Profiles {
+		if len(profile.Activation.Conditions) > 0 {
+			return
+		}
+	}
+	for _, profile := range p.Profiles {
+		if !strings.EqualFold(strings.TrimSpace(profile.Activation.Default), "true") {
+			continue
+		}
+		p.Properties.Values = append(p.Properties.Values, profile.Properties.Values...)
+		p.Managed = append(p.Managed, profile.Managed...)
+		p.Direct = append(p.Direct, profile.Direct...)
+	}
 }
 
 type mavenPOMSource interface {
@@ -304,6 +337,8 @@ func mavenManagement(lineage []*mavenPOM, bom func(mavenCoordinates) []*mavenPOM
 	}
 	seenImports := map[mavenDependencyKey]bool{}
 	for _, pom := range lineage {
+		var order []mavenDependencyKey
+		versions := map[mavenDependencyKey]string{}
 		for _, dep := range pom.Managed {
 			if expand(dep.Scope) != "import" {
 				continue
@@ -312,9 +347,15 @@ func mavenManagement(lineage []*mavenPOM, bom func(mavenCoordinates) []*mavenPOM
 			if key.kind != "pom" || key.coordinates.GroupID == "" || seenImports[key] {
 				continue
 			}
+			if _, exists := versions[key]; !exists {
+				order = append(order, key)
+			}
+			versions[key] = expand(dep.Version)
+		}
+		for _, key := range order {
 			seenImports[key] = true
 			ref := key.coordinates
-			ref.Version = expand(dep.Version)
+			ref.Version = versions[key]
 			if ref.Version == "" || visiting[ref] || *budget == 0 {
 				continue
 			}
