@@ -57,7 +57,10 @@ async fn prepare(
 #[tauri::command]
 pub async fn aisai_update_check(app: AppHandle) {
     if !crate::sidecar::allows_external_network(&app) {
-        status(&app, json!({"state": "idle"}));
+        status(
+            &app,
+            json!({"state": "idle", "message": "Update checks are unavailable while the backend is offline or disconnected."}),
+        );
         return;
     }
     let updater = app.state::<Updater>();
@@ -103,20 +106,4 @@ pub async fn aisai_update_install(app: AppHandle) {
             json!({"state": "error", "message": "Could not install the desktop update."}),
         );
     }
-}
-
-pub fn start(app: AppHandle) {
-    if option_env!("AISAI_TAURI_UPDATE_PUBLIC_KEY")
-        .filter(|key| !key.is_empty())
-        .is_none()
-    {
-        return;
-    }
-    tauri::async_runtime::spawn(async move {
-        tokio::time::sleep(Duration::from_secs(15)).await;
-        loop {
-            aisai_update_check(app.clone()).await;
-            tokio::time::sleep(Duration::from_secs(6 * 60 * 60)).await;
-        }
-    });
 }

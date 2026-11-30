@@ -115,6 +115,7 @@ interface PersistedUi {
   completionEnabled: boolean;
   showGraphStats: boolean;
   acceptMarksFixed: boolean;
+  automaticUpdateChecks: boolean;
   theme: ThemeChoice;
   accent: AccentId;
 }
@@ -194,6 +195,8 @@ export interface UiState {
   /** Accepting a proposed fix marks its finding as fixed. */
   acceptMarksFixed: boolean;
   setAcceptMarksFixed: (enabled: boolean) => void;
+  automaticUpdateChecks: boolean;
+  setAutomaticUpdateChecks: (enabled: boolean) => void;
   setTerminalOpen: (open: boolean) => void;
   setTerminalHeight: (height: number) => void;
   /** The id of the preset last applied, or '' once the layout was changed by hand. */
@@ -248,6 +251,8 @@ export const useUiStore = create<UiState>((set) => ({
   setShowGraphStats: (showGraphStats) => set({ showGraphStats }),
   acceptMarksFixed: persisted.acceptMarksFixed ?? true,
   setAcceptMarksFixed: (acceptMarksFixed) => set({ acceptMarksFixed }),
+  automaticUpdateChecks: persisted.automaticUpdateChecks === true,
+  setAutomaticUpdateChecks: (automaticUpdateChecks) => set({ automaticUpdateChecks }),
   terminalHeight: persisted.terminalHeight ?? DEFAULT_LAYOUT.terminalHeight,
   setTerminalOpen: (terminalOpen) => set({ terminalOpen }),
   setTerminalHeight: (height) => set({ terminalHeight: Math.max(120, Math.min(720, height)) }),
@@ -322,6 +327,7 @@ useUiStore.subscribe((state) => {
     completionEnabled: state.completionEnabled,
     showGraphStats: state.showGraphStats,
     acceptMarksFixed: state.acceptMarksFixed,
+    automaticUpdateChecks: state.automaticUpdateChecks,
     theme: state.theme,
     accent: state.accent,
   };

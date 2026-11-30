@@ -110,7 +110,8 @@ reason is given inline.
 - [ ] No network egress without an explicit, visible opt-in. Local advisory checks can use an
       offline OSV snapshot. Typing a package name, choosing a suggestion or parsing a pasted
       link stays local. **Search registry**, **Load versions** and **Pull** start registry
-      requests. Startup update and provider discovery still need an opt-in review.
+      requests. Automatic update checks are off by default and can be enabled in Settings →
+      About. Opening local folders and probing model providers still need an opt-in review.
 - [x] LLM prompts treat retrieved code as data, never instructions
 - [x] Tool calls are allowlisted and audit-workspace-scoped
 - [x] No secrets in logs, events, or error strings

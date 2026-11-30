@@ -412,6 +412,7 @@ async function startBackend(): Promise<void> {
       state: 'ready',
       mode: 'live',
       message: `Connected to the AISAI backend over ${sidecar.listening.transport}.`,
+      offline: sidecar.listening.offline,
     });
   } catch (err) {
     sidecar = null;
@@ -759,7 +760,6 @@ app.whenReady().then(() => {
 const RELEASES_URL = 'https://github.com/tlmcguire/aisai/releases/latest';
 
 /** How often a running app looks for a new version. */
-const UPDATE_INTERVAL_MS = 6 * 60 * 60 * 1000;
 
 let updateStatus: UpdateStatus = { state: 'idle' };
 
@@ -956,12 +956,14 @@ function configureAutoUpdate(): void {
         autoUpdater.autoDownload = false;
         autoUpdater.autoInstallOnAppQuit = false;
       }
-      void checkForUpdate();
     });
-  setInterval(() => void checkForUpdate(), UPDATE_INTERVAL_MS).unref();
 }
 
 async function checkForUpdate(): Promise<void> {
+  if (status.offline) {
+    publishUpdate({ state: 'idle', message: 'Update checks are disabled in offline mode.' });
+    return;
+  }
   if (!app.isPackaged) {
     publishUpdate({ state: 'idle', message: 'Updates are only checked in an installed build.' });
     return;
