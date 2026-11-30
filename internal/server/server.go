@@ -574,7 +574,8 @@ func (s *Server) handleCreateAudit(w http.ResponseWriter, r *http.Request) {
 		Ecosystem string `json:"ecosystem"`
 		// Path is a project folder on this computer. When it is set the
 		// audit inspects that folder instead of a published package.
-		Path string `json:"path"`
+		Path          string `json:"path"`
+		ResolveOnline bool   `json:"resolveOnline"`
 		// URL is a pasted link: a page of a package index, a package URL or a
 		// repository to clone.
 		URL string `json:"url"`
@@ -588,6 +589,8 @@ func (s *Server) handleCreateAudit(w http.ResponseWriter, r *http.Request) {
 		err error
 	)
 	switch {
+	case strings.TrimSpace(req.Path) != "" && req.ResolveOnline:
+		a, err = s.manager.CreateLocalWithRegistryResolution(r.Context(), req.Path)
 	case strings.TrimSpace(req.Path) != "":
 		a, err = s.manager.CreateLocal(r.Context(), req.Path)
 	case strings.TrimSpace(req.URL) != "":

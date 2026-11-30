@@ -29,7 +29,7 @@ func NewLoopbackOllama(opts Options) (*LoopbackOllama, error) {
 		urls[i] = normalized
 	}
 	opts.URL = strings.Join(urls, ",")
-	p := NewOllama(opts)
+	p := newOllama(opts)
 	dialer := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}
 	p.client = &http.Client{
 		Timeout: p.opts.Timeout, Transport: loopbackOllamaTransport(dialer.DialContext),

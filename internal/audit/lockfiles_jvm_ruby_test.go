@@ -64,7 +64,7 @@ empty=testRuntimeClasspath
   </dependencies>
 </project>`)
 	root := model.Package{PURL: "pkg:generic/project", Name: "project"}
-	packages, edges, skipped, resolution := NewManager(Deps{}).buildProjectGraph(context.Background(), project, root)
+	packages, edges, skipped, resolution := NewManager(Deps{}).buildProjectGraph(context.Background(), project, root, false)
 	if resolution != "lockfile" || len(packages) != 9 || len(skipped) != 1 || skipped[0].Name != "org.example:dynamic" {
 		t.Fatalf("inventory %s has packages %+v and skipped %+v", resolution, packages, skipped)
 	}

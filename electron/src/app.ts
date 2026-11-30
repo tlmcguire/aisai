@@ -238,7 +238,8 @@ export class AppController {
   /** Start a new audit for a project folder the user chose. */
   async startFolderAudit(folder: string): Promise<void> {
     const name = folder.split(/[\\/]/).filter(Boolean).pop() ?? folder;
-    await this.beginAudit(name, { path: folder });
+    const resolveOnline = useUiStore.getState().resolveLocalDependenciesOnline && !window.aisai.getStatus().offline;
+    await this.beginAudit(name, resolveOnline ? { path: folder, resolveOnline } : { path: folder });
   }
 
   /** Open the native folder dialog and audit the folder the user picks. */
@@ -252,7 +253,7 @@ export class AppController {
   }
 
   /** Create an audit from a request body and follow it. */
-  private async beginAudit(label: string, body: Record<string, string>): Promise<void> {
+  private async beginAudit(label: string, body: Record<string, string | boolean>): Promise<void> {
     const auditStore = useAuditStore.getState();
     auditStore.setError(null);
     auditStore.clearDownloads();

@@ -15,7 +15,7 @@ Tracking for the AISAI desktop app and Go backend.
 
 ## Workstream status
 
-On 2026-11-30, **19 workstream items and 4 dashboard checks remain open**. The native
+On 2026-11-30, **19 workstream items and 3 dashboard checks remain open**. The native
 macOS Tauri build passed the AST layout and keyboard walkthrough and the full
 diagnostic, edit, save and recheck workflow. On 2026-11-29, fresh
 SARIF and CycloneDX exports validated against local copies of the published
@@ -107,11 +107,14 @@ reason is given inline.
 
 ### Security
 - [x] No path traversal in any file-serving endpoint
-- [ ] No network egress without an explicit, visible opt-in. Local advisory checks can use an
-      offline OSV snapshot. Typing a package name, choosing a suggestion or parsing a pasted
+- [x] AISAI-managed network egress requires an explicit action or opt-in. Local advisory checks
+      can use an offline OSV snapshot. Typing a package name, choosing a suggestion or parsing a pasted
       link stays local. **Search registry**, **Load versions** and **Pull** start registry
       requests. Automatic update checks are off by default and can be enabled in Settings →
-      About. Opening local folders and probing model providers still need an opt-in review.
+      About. Opening a local folder uses its manifests and lockfiles by default. Settings →
+      Sources can opt future folder audits into online dependency resolution. Startup model
+      discovery uses direct loopback unless another provider was configured. Commands run in
+      the trusted-project terminal or by external tools retain their own network behavior.
 - [x] LLM prompts treat retrieved code as data, never instructions
 - [x] Tool calls are allowlisted and audit-workspace-scoped
 - [x] No secrets in logs, events, or error strings

@@ -53,8 +53,16 @@ type OllamaProvider struct {
 // NewOllama returns a provider for the given options.
 //
 // Options.URL may hold a comma-separated list of candidate base URLs; they are
-// tried in order until one answers.
+// tried in order until one answers. Loopback-only HTTP origins never use
+// environment proxies, DNS or redirects.
 func NewOllama(opts Options) *OllamaProvider {
+	if local, err := NewLoopbackOllama(opts); err == nil {
+		return local.OllamaProvider
+	}
+	return newOllama(opts)
+}
+
+func newOllama(opts Options) *OllamaProvider {
 	opts.Timeout = opts.timeout()
 	opts.NumCtx = opts.numCtx()
 	urls := splitURLs(opts.URL)

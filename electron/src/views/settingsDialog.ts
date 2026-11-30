@@ -1221,6 +1221,15 @@ export function createSettingsDialog(
       dialog.close();
       void controller.chooseFolder();
     });
+    const onlineResolution = h('input', {
+      type: 'checkbox',
+      checked: useUiStore.getState().resolveLocalDependenciesOnline,
+      disabled: window.aisai.getStatus().offline === true,
+      'aria-describedby': 'pref-online-resolution-hint',
+    });
+    onlineResolution.addEventListener('change', () => {
+      useUiStore.getState().setResolveLocalDependenciesOnline(onlineResolution.checked);
+    });
 
     const row = (audit: Audit): HTMLElement => {
       const deleted = audit.sourcesDeleted;
@@ -1282,6 +1291,10 @@ export function createSettingsDialog(
         text: tn('settings.auditsOnDisk', audits.length, { size: formatBytes(total) }),
       }),
       h('div', { class: 'pref-actions' }, openFolder),
+      h('div', { class: 'pref-check' },
+        h('label', {}, onlineResolution, ' ', t('settings.resolveLocalDependenciesOnline')),
+        h('p', { id: 'pref-online-resolution-hint', class: 'pref-hint', text: t('settings.resolveLocalDependenciesOnlineHint') }),
+      ),
       renderNVDSetting(),
       audits.length
         ? h(

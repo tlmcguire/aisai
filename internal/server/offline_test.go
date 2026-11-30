@@ -149,6 +149,11 @@ func TestOfflineProfileKeepsStaticAuditsAndSnapshotAdvisoriesLocal(t *testing.T)
 	}
 
 	body, _ := json.Marshal(map[string]string{"path": project})
+	onlineBody, _ := json.Marshal(map[string]any{"path": project, "resolveOnline": true})
+	blocked, _ := do(t, h, http.MethodPost, "/api/audits", string(onlineBody))
+	if blocked.Code != http.StatusForbidden {
+		t.Fatalf("online local resolution = %d %s", blocked.Code, blocked.Body.String())
+	}
 	response, payload := do(t, h, http.MethodPost, "/api/audits", string(body))
 	if response.Code != http.StatusAccepted {
 		t.Fatalf("open local project: got %d %s", response.Code, response.Body.String())

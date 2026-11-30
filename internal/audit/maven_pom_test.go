@@ -31,7 +31,7 @@ func TestLocalMavenGraphUsesParentPropertiesAndManagement(t *testing.T) {
 </project>`)
 	manager := NewManager(Deps{Config: &config.Config{Offline: true}})
 	project := model.Package{PURL: "pkg:generic/maven-project", Name: "maven-project"}
-	packages, _, skipped, resolution := manager.buildProjectGraph(context.Background(), root, project)
+	packages, _, skipped, resolution := manager.buildProjectGraph(context.Background(), root, project, false)
 	if resolution != "manifest" || len(skipped) != 0 {
 		t.Fatalf("resolution = %s, skipped = %+v", resolution, skipped)
 	}
@@ -122,7 +122,7 @@ func TestLocalMavenGraphImportsBOMsInOrder(t *testing.T) {
 
 	manager := NewManager(Deps{Config: &config.Config{Offline: true}})
 	project := model.Package{PURL: "pkg:generic/maven-project", Name: "maven-project"}
-	packages, _, skipped, _ := manager.buildProjectGraph(context.Background(), root, project)
+	packages, _, skipped, _ := manager.buildProjectGraph(context.Background(), root, project, false)
 	if len(packages) != 4 || len(skipped) != 0 {
 		t.Fatalf("inventory = %+v, skipped = %+v", packages, skipped)
 	}

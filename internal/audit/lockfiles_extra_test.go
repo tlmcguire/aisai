@@ -20,7 +20,7 @@ func TestComposerAndNuGetLocksEnumerateNestedDependencies(t *testing.T) {
 	}}}`)
 	root := model.Package{PURL: "pkg:generic/project", Name: "project"}
 	m := NewManager(Deps{})
-	pkgs, edges, _, source := m.buildProjectGraph(context.Background(), dir, root)
+	pkgs, edges, _, source := m.buildProjectGraph(context.Background(), dir, root, false)
 	if len(pkgs) != 5 || source != "lockfile" {
 		t.Fatalf("unexpected resolution %q: %+v", source, pkgs)
 	}
