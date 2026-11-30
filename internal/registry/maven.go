@@ -21,6 +21,8 @@ import (
 // DefaultMavenURL is the public Maven Central repository.
 const DefaultMavenURL = "https://repo.maven.apache.org/maven2"
 
+const maxMavenPOMBytes = 2 << 20
+
 // MavenOptions configures the Maven Central registry client.
 type MavenOptions struct {
 	BaseURL   string
@@ -131,7 +133,7 @@ func (r *mavenRegistry) Download(ctx context.Context, name, version, destDir str
 	}
 	filename := artifact + "-" + version + "-sources.jar"
 	remote := r.base + "/" + path + "/" + version + "/" + filename
-	digest, expected, err := r.sourceChecksum(ctx, remote)
+	digest, expected, err := r.publishedChecksum(ctx, remote)
 	if err != nil {
 		return "", "", fmt.Errorf("maven: checksum for %s@%s source JAR: %w", name, version, err)
 	}
@@ -148,7 +150,40 @@ func (r *mavenRegistry) Download(ctx context.Context, name, version, destDir str
 	return target, version, nil
 }
 
-func (r *mavenRegistry) sourceChecksum(ctx context.Context, remote string) (hash.Hash, []byte, error) {
+// POM reads a pinned, checksummed project descriptor from the configured registry.
+func (r *mavenRegistry) POM(ctx context.Context, name, version string) (string, error) {
+	path, artifact, err := mavenCoordinate(name)
+	if err != nil {
+		return "", err
+	}
+	if !mavenRelease(version) {
+		return "", fmt.Errorf("maven: invalid POM release %q", version)
+	}
+	remote := r.base + "/" + path + "/" + version + "/" + artifact + "-" + version + ".pom"
+	digest, expected, err := r.publishedChecksum(ctx, remote)
+	if err != nil {
+		return "", err
+	}
+	var data []byte
+	err = r.http.get(ctx, remote, func(resp *http.Response) error {
+		var readErr error
+		data, readErr = io.ReadAll(io.LimitReader(resp.Body, maxMavenPOMBytes+1))
+		return readErr
+	})
+	if err != nil {
+		return "", err
+	}
+	if len(data) > maxMavenPOMBytes {
+		return "", fmt.Errorf("maven: POM exceeds %d bytes", maxMavenPOMBytes)
+	}
+	_, _ = digest.Write(data)
+	if !bytes.Equal(digest.Sum(nil), expected) {
+		return "", fmt.Errorf("maven: %s@%s POM failed its checksum check: %w", name, version, ErrChecksum)
+	}
+	return string(data), nil
+}
+
+func (r *mavenRegistry) publishedChecksum(ctx context.Context, remote string) (hash.Hash, []byte, error) {
 	// Central has SHA-256 sidecars for some artifacts and SHA-1 sidecars for
 	// legacy ones. SHA-1 is only used for integrity against the HTTPS registry.
 	for _, algorithm := range []struct {
@@ -179,5 +214,5 @@ func (r *mavenRegistry) sourceChecksum(ctx context.Context, remote string) (hash
 		}
 		return h, expected, err
 	}
-	return nil, nil, fmt.Errorf("no published source JAR checksum: %w", ErrNotFound)
+	return nil, nil, fmt.Errorf("no published checksum: %w", ErrNotFound)
 }

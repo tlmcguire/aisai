@@ -607,7 +607,12 @@ func (m *Manager) buildProjectGraph(ctx context.Context, dir string, rootPkg mod
 	enrichCtx, cancelEnrichment := context.WithTimeout(ctx, pipfileEnrichTimeout)
 	defer cancelEnrichment()
 	components := projectDirs(ctx, dir)
-	readMaven := localMavenParents(components)
+	var mavenSource mavenPOMSource
+	if resolveOnline {
+		reg, _ := m.deps.Registries.Get(registry.Maven)
+		mavenSource, _ = reg.(mavenPOMSource)
+	}
+	readMaven := projectMavenDeclarations(enrichCtx, components, mavenSource)
 	for _, component := range components {
 		if ctx.Err() != nil {
 			break

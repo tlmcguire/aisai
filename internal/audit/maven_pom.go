@@ -1,6 +1,7 @@
 package audit
 
 import (
+	"context"
 	"encoding/xml"
 	"path/filepath"
 	"regexp"
@@ -49,11 +50,17 @@ func decodeMavenPOM(text string) *mavenPOM {
 	return &pom
 }
 
-// localMavenParents reads models within the discovered project directories.
-func localMavenParents(dirs []string) func(string, string) []localDep {
+type mavenPOMSource interface {
+	POM(ctx context.Context, name, version string) (string, error)
+}
+
+// projectMavenDeclarations reads local models first, then uses the configured
+// registry for unresolved pinned parents and imports when permitted.
+func projectMavenDeclarations(ctx context.Context, dirs []string, registry mavenPOMSource) func(string, string) []localDep {
 	reader := &localMavenReader{
 		dirs: dirs, allowed: make(map[string]bool, len(dirs)),
 		cache: map[string]*mavenPOM{}, remaining: 16 << 20,
+		ctx: ctx, registry: registry, remoteCache: map[mavenCoordinates]*mavenPOM{}, remainingRemote: 32,
 	}
 	for _, dir := range dirs {
 		reader.allowed[filepath.Clean(dir)] = true
@@ -69,11 +76,15 @@ func localMavenParents(dirs []string) func(string, string) []localDep {
 }
 
 type localMavenReader struct {
-	dirs      []string
-	allowed   map[string]bool
-	cache     map[string]*mavenPOM
-	bomPaths  map[mavenCoordinates]string
-	remaining int
+	dirs            []string
+	allowed         map[string]bool
+	cache           map[string]*mavenPOM
+	bomPaths        map[mavenCoordinates]string
+	remaining       int
+	ctx             context.Context
+	registry        mavenPOMSource
+	remoteCache     map[mavenCoordinates]*mavenPOM
+	remainingRemote int
 }
 
 func (r *localMavenReader) read(path string) *mavenPOM {
@@ -92,37 +103,66 @@ func (r *localMavenReader) read(path string) *mavenPOM {
 }
 
 func (r *localMavenReader) lineage(path string, pom *mavenPOM) []*mavenPOM {
-	seen := map[string]bool{path: true}
+	seen := map[mavenCoordinates]bool{pom.coordinates(): true}
 	lineage := []*mavenPOM{pom}
 	for len(lineage) < 12 {
 		ref := pom.Parent
 		want := ref.mavenCoordinates.trimmed()
-		if want.GroupID == "" || want.ArtifactID == "" || want.Version == "" {
+		if want.GroupID == "" || want.ArtifactID == "" || want.Version == "" || seen[want] {
 			break
 		}
 		rel := "../pom.xml"
 		if ref.RelativePath != nil {
 			rel = strings.TrimSpace(*ref.RelativePath)
 		}
-		if rel == "" || filepath.IsAbs(rel) || filepath.VolumeName(rel) != "" {
+		path, pom = r.localParent(path, rel, want)
+		if pom == nil {
+			pom = r.remote(want)
+		}
+		if pom == nil {
 			break
 		}
-		path = filepath.Join(filepath.Dir(path), filepath.FromSlash(rel))
-		if r.allowed[path] {
-			path = filepath.Join(path, "pom.xml")
-		}
-		if seen[path] || !r.allowed[filepath.Dir(path)] {
-			break
-		}
-		parent := r.read(path)
-		if parent == nil || parent.coordinates() != want {
-			break
-		}
-		seen[path] = true
-		lineage = append(lineage, parent)
-		pom = parent
+		seen[want] = true
+		lineage = append(lineage, pom)
 	}
 	return lineage
+}
+
+func (r *localMavenReader) localParent(path, rel string, want mavenCoordinates) (string, *mavenPOM) {
+	if path == "" || rel == "" || filepath.IsAbs(rel) || filepath.VolumeName(rel) != "" {
+		return "", nil
+	}
+	path = filepath.Join(filepath.Dir(path), filepath.FromSlash(rel))
+	if r.allowed[path] {
+		path = filepath.Join(path, "pom.xml")
+	}
+	if r.allowed[filepath.Dir(path)] {
+		if pom := r.read(path); pom != nil && pom.coordinates() == want {
+			return path, pom
+		}
+	}
+	return "", nil
+}
+
+func (r *localMavenReader) remote(want mavenCoordinates) *mavenPOM {
+	if pom, found := r.remoteCache[want]; found {
+		return pom
+	}
+	if r.registry == nil || r.remainingRemote == 0 || r.ctx.Err() != nil {
+		return nil
+	}
+	r.remainingRemote--
+	r.remoteCache[want] = nil
+	text, err := r.registry.POM(r.ctx, want.GroupID+":"+want.ArtifactID, want.Version)
+	if err != nil {
+		return nil
+	}
+	pom := decodeMavenPOM(text)
+	if pom == nil || pom.coordinates() != want {
+		return nil
+	}
+	r.remoteCache[want] = pom
+	return pom
 }
 
 func (r *localMavenReader) bom(want mavenCoordinates) []*mavenPOM {
@@ -141,11 +181,16 @@ func (r *localMavenReader) bom(want mavenCoordinates) []*mavenPOM {
 			}
 		}
 	}
-	path := r.bomPaths[want]
-	if path == "" {
-		return nil
+	if path, found := r.bomPaths[want]; found {
+		if path == "" {
+			return nil
+		}
+		return r.lineage(path, r.read(path))
 	}
-	return r.lineage(path, r.read(path))
+	if pom := r.remote(want); pom != nil {
+		return r.lineage("", pom)
+	}
+	return nil
 }
 
 func (c mavenCoordinates) trimmed() mavenCoordinates {
