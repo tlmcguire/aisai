@@ -1388,6 +1388,12 @@ export function createSettingsDialog(
 
   const renderAbout = (): HTMLElement => {
     const backend = window.aisai.getStatus();
+    const autoCheck = h('input', {
+      type: 'checkbox',
+      checked: useUiStore.getState().automaticUpdateChecks,
+      'aria-describedby': 'pref-auto-update-hint',
+    });
+    autoCheck.addEventListener('change', () => useUiStore.getState().setAutomaticUpdateChecks(autoCheck.checked));
     const busy = updateState.state === 'checking' || updateState.state === 'downloading';
     const ready = updateState.state === 'ready';
     const manual = updateState.state === 'manual';
@@ -1410,11 +1416,9 @@ export function createSettingsDialog(
       else void window.aisai.checkForUpdates();
     });
     const note =
-      updateState.state === 'idle'
-        ? t('settings.updateUpToDate')
-        : updateState.state === 'available'
+      updateState.message || (updateState.state === 'available'
           ? t('settings.updateVersionAvailable', { version: updateState.version ?? '' })
-          : updateState.message || (updateState.version ? t('settings.updateVersion', { version: updateState.version }) : '');
+          : (updateState.version ? t('settings.updateVersion', { version: updateState.version }) : ''));
     return h(
       'section',
       { class: 'pref-section' },
@@ -1430,6 +1434,10 @@ export function createSettingsDialog(
       ),
       h('div', { class: 'pref-actions' }, button),
       h('p', { class: 'pref-hint', text: note }),
+      h('div', { class: 'pref-check' },
+        h('label', {}, autoCheck, ' ', t('settings.automaticUpdates')),
+        h('p', { id: 'pref-auto-update-hint', class: 'pref-hint', text: t('settings.automaticUpdatesHint') }),
+      ),
     );
   };
 

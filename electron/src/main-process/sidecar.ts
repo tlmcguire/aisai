@@ -15,6 +15,7 @@ import { utilityProcess, type UtilityProcess } from 'electron';
 export interface ListeningInfo {
   transport: string;
   address: string;
+  offline: boolean;
 }
 
 export interface SidecarOptions {
@@ -37,9 +38,9 @@ function parseListening(line: string): ListeningInfo | null {
   const trimmed = line.trim();
   if (!trimmed.startsWith('{')) return null;
   try {
-    const parsed = JSON.parse(trimmed) as { type?: string; transport?: string; address?: string };
+    const parsed = JSON.parse(trimmed) as { type?: string; transport?: string; address?: string; offline?: boolean };
     if (parsed.type !== 'listening' || typeof parsed.address !== 'string') return null;
-    return { transport: parsed.transport ?? 'unix', address: parsed.address };
+    return { transport: parsed.transport ?? 'unix', address: parsed.address, offline: parsed.offline === true };
   } catch {
     return null;
   }

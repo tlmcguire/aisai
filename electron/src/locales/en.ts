@@ -963,6 +963,8 @@ export const en = {
   'settings.updateDownloading': 'Downloading {percent}%',
   'settings.updateRestart': 'Restart to update',
   'settings.updateUpToDate': 'Up to date, as far as the last check knows.',
+  'settings.automaticUpdates': 'Automatically check for updates',
+  'settings.automaticUpdatesHint': 'Contact the release feed after startup and every six hours.',
   'settings.updateVersion': 'Version {version}',
   'settings.updateVersionAvailable': 'Version {version} is available.',
   'settings.useThisServer': 'Use this server',

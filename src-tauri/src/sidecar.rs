@@ -26,6 +26,7 @@ pub struct Status {
     mode: &'static str,
     message: &'static str,
     version: Option<String>,
+    offline: bool,
 }
 
 impl Status {
@@ -34,6 +35,7 @@ impl Status {
         mode: "mock",
         message: "Starting the AISAI backend",
         version: None,
+        offline: false,
     };
 
     fn mock(message: &'static str) -> Self {
@@ -42,6 +44,7 @@ impl Status {
             mode: "mock",
             message,
             version: None,
+            offline: false,
         }
     }
 
@@ -55,6 +58,7 @@ impl Status {
                 "AISAI backend connected"
             },
             version: Some(version),
+            offline,
         }
     }
 }
@@ -213,9 +217,6 @@ pub fn start(app: AppHandle) {
         publish(&app, Status::ready(version, offline));
         #[cfg(debug_assertions)]
         eprintln!("AISAI development sidecar ready");
-        if !offline {
-            crate::updater::start(app.clone());
-        }
         let _ = reader.join();
         *sidecar.backend.lock().unwrap() = None;
         publish(&app, Status::mock("The AISAI backend stopped"));
