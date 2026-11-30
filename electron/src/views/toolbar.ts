@@ -18,7 +18,7 @@ import { isMac } from '../lib/shortcuts';
 import { useAuditStore } from '../state/audit';
 import { selectProblemCounts, useProblemsStore } from '../state/problems';
 import { useUiStore } from '../state/ui';
-import { createPackagePicker } from './packagePicker';
+import { auditSourceLabel, createPackagePicker } from './packagePicker';
 import { providerLabel } from './settingsDialog';
 
 /** Toggle a button into its busy state (spinner + disabled). */
@@ -248,12 +248,7 @@ export function createToolbar(controller: AppController, container: HTMLElement)
   const showProject = (audit: ReturnType<typeof useAuditStore.getState>['current']): void => {
     projectChip.hidden = !audit;
     if (!audit) return;
-    const from =
-      audit.source === 'local'
-        ? t('toolbar.sourceFolder')
-        : audit.source === 'git' || audit.source === 'repo'
-          ? t('toolbar.sourceRepository')
-          : ({ npm: 'npm', cargo: 'crates.io', golang: 'Go', pypi: 'PyPI' } as Record<string, string>)[audit.ecosystem ?? ''] ?? 'PyPI';
+    const from = auditSourceLabel(audit);
     // Deleted sources leave nothing to inspect: say so and point to the way back.
     projectChip.classList.toggle('is-deleted', Boolean(audit.sourcesDeleted));
     projectLabel.textContent = audit.sourcesDeleted ? t('toolbar.sourcesDeleted') : t('toolbar.inspecting');

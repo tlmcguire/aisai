@@ -18,6 +18,7 @@ import { renderAccessibility, renderEditorAppearance } from './accessibilitySett
 import { renderKeyboardSettings } from './keyboardSettings';
 import { renderLanguageSetting } from './languageSetting';
 import { createMCPActivityPanel, type MCPToolActivity } from './mcpActivity';
+import { auditSourceLabel } from './packagePicker';
 import { h } from '../lib/dom';
 import { isMac } from '../lib/shortcuts';
 import { ACCENTS, DEFAULT_LAYOUT, LAYOUT_PRESETS, PANE_IDS, paneName, useUiStore, type SettingsSection } from '../state/ui';
@@ -1274,7 +1275,7 @@ export function createSettingsDialog(
           h('span', { class: 'source-name', text: audit.package }),
           audit.version ? h('span', { class: 'source-version', text: audit.version }) : null,
         ),
-        h('td', {}, h('span', { class: `badge ${audit.source === 'local' ? 'neutral' : 'ok'}`, text: audit.source === 'local' ? t('settings.sourceFolder') : ({ npm: 'npm', cargo: 'crates.io' } as Record<string, string>)[audit.ecosystem ?? audit.source ?? ''] ?? 'PyPI' })),
+        h('td', {}, h('span', { class: `badge ${audit.source === 'local' ? 'neutral' : 'ok'}`, text: auditSourceLabel(audit) })),
         h('td', { class: 'num', text: deleted ? '—' : formatBytes(audit.sandboxBytes || 0) }),
         h('td', { class: 'num', text: String(audit.findingCount ?? 0) }),
         h('td', { class: 'muted', text: relativeTime(audit.updatedAt || audit.createdAt) }),

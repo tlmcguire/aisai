@@ -507,10 +507,8 @@ func (m *Manager) run(ctx context.Context, a *Audit) error {
 		a.resolutionSource = "registry"
 	case deps.SourceComposerMetadata:
 		a.resolutionSource = res.Source
-	case "go-mod":
+	case "go-mod", deps.SourceGemRegistry, deps.SourceNuGetRegistry:
 		a.resolutionSource = res.Source
-	case deps.SourceGemRegistry, deps.SourceNuGetRegistry:
-		a.resolutionSource = deps.SourceGemRegistry
 	case "root-only":
 		a.resolutionSource = "root"
 	}
