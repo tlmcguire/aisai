@@ -16,13 +16,16 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version: "1.26"
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
       - name: Verify against the legacy Bandit filters
         env:
           AISAI_VERIFY_LEGACY_PARITY: "1"
         run: |
           venv="$RUNNER_TEMP/aisai-bandit"
           python3 -m venv "$venv"
-          "$venv/bin/pip" install 'bandit==1.7.5' 'pbr==5.11.1'
+          "$venv/bin/pip" install 'bandit==1.7.5' 'pbr==5.11.1' 'setuptools<81'
           "$venv/bin/bandit" --version
           PATH="$venv/bin:$PATH" go test ./internal/audit -run '^TestLegacyBanditParity$' -count=1 -v
 

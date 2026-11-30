@@ -15,8 +15,9 @@ Tracking for the AISAI desktop app and Go backend.
 
 ## Workstream status
 
-On 2026-11-30, **18 workstream items and 3 dashboard checks remain open**. W11's survey
-measured structured symbol and module coverage in 200 public advisories. The native
+On 2026-11-30, **17 workstream items and 3 dashboard checks remain open**. The Bandit
+parity gate passed on both severity thresholds, and W11's survey measured structured symbol
+and module coverage in 200 public advisories. The native
 macOS Tauri build passed the AST layout and keyboard walkthrough and the full
 diagnostic, edit, save and recheck workflow. On 2026-11-29, fresh
 SARIF and CycloneDX exports validated against local copies of the published
@@ -38,7 +39,7 @@ Completed audits now reopen with their dependency graph, advisory history and fi
 | W7 | Advisory layer | [w7-advisory.md](w7-advisory.md) | ✅ done | 29/29 | — |
 | W8 | MCP | [w8-mcp.md](w8-mcp.md) | ✅ done | 39/39 | — |
 | W9 | Benchmark | [w9-benchmark.md](w9-benchmark.md) | ✅ core done | 41/45 | — |
-| W10 | Hardening & release | [w10-hardening-release.md](w10-hardening-release.md) | 🔄 in progress | 53/59 | — |
+| W10 | Hardening & release | [w10-hardening-release.md](w10-hardening-release.md) | 🔄 in progress | 54/59 | — |
 | W11 | Call-graph reachability | [w11-reachability.md](w11-reachability.md) | ✅ done | 25/25 | W7, W14 |
 | W12 | Malicious-package signals | [w12-malicious-signals.md](w12-malicious-signals.md) | ✅ done | 26/26 | W1, W7 |
 | W13 | Historical dependency resolution | [w13-historical-resolution.md](w13-historical-resolution.md) | ✅ done | 21/21 | W1, W14 |
