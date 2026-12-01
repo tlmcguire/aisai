@@ -2,12 +2,33 @@ package external
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 )
+
+func TestRealVulnPaperReleaseAcceptsLegacyManifestWithoutLanguage(t *testing.T) {
+	manifest := &RealVulnManifest{
+		Version: "1.0.0", GroundTruthContentHash: "sha256:a57347fbdf2a",
+		Repos: make(map[string]RealVulnManifestRepo),
+	}
+	for i := range 26 {
+		manifest.Repos[fmt.Sprintf("repo-%d", i)] = RealVulnManifestRepo{}
+	}
+	if err := applyRealVulnPaperMetadata(manifest); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := realVulnRepositoryIDs(manifest, "python", nil); err != nil || len(got) != 26 {
+		t.Fatalf("paper cohort repositories = %v, error %v", got, err)
+	}
+	manifest.GroundTruthContentHash = "sha256:different"
+	if err := applyRealVulnPaperMetadata(manifest); err == nil {
+		t.Fatal("accepted labels from a different snapshot")
+	}
+}
 
 func TestRealVulnCohortRequiresExactManifestCommits(t *testing.T) {
 	const first = "0123456789abcdef0123456789abcdef01234567"
