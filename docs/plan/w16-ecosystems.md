@@ -3,9 +3,10 @@
 **Goal:** accept packages and projects from registries beyond PyPI, npm and crates.io, with the
 same pipeline: index, safe acquisition, dependency tree, advisories and static rules.
 
-**Status:** 🔄 In progress. Go and Maven Central audit tests use replayed registry responses.
-RubyGems, Packagist and NuGet support local lockfiles and registry acquisition. Public endpoint
-audit runs and effective Maven POM resolution remain open.
+**Status:** 🔄 In progress. Five additional ecosystems passed live desktop audits.
+RubyGems, Packagist and NuGet support local lockfiles and registry acquisition. Maven checkout
+audits combine project dependencies, parent POMs, BOMs and checked-in profile selections.
+Hex and Pub remain conditional on demand.
 **Depends on:** W1, W14, W15
 **Blocks:** —
 
@@ -26,9 +27,9 @@ Starting list, to confirm with the user:
        Highest fit, because the app is written in Go and W11 call-graph work starts there.
        Live desktop verification downloaded `golang.org/x/text@v0.3.7`, verified its
        `go.mod`, and showed the pinned `golang.org/x/tools` dependency and live OSV advisories.
-2. [ ] Maven: Maven Central source acquisition, Gradle lockfiles, parent POMs and BOMs
+2. [x] Maven: Maven Central source acquisition, Gradle lockfiles, parent POMs and BOMs
        are implemented and the live registry verification passed. Profiles selected by
-       `.mvn/maven.config` are included. Environment-dependent activation remains open.
+       `.mvn/maven.config` are included. The audit documents the limits of runtime profile activation.
 3. [x] RubyGems: `Gemfile.lock` and checksummed `.gem` acquisition.
 4. [x] Packagist (PHP): `composer.lock` and verified release acquisition.
 5. [x] NuGet: `packages.lock.json` and checksummed `.nupkg` acquisition.
