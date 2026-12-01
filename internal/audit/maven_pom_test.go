@@ -67,7 +67,7 @@ func TestLocalMavenParentMustMatchAndStayInCheckout(t *testing.T) {
 	writeFile(t, base, "pom.xml", parent)
 	writeFile(t, root, "pom.xml", parent)
 	dir := filepath.Join(root, "app")
-	read := projectMavenDeclarations(context.Background(), []string{root, dir}, nil)
+	read := projectMavenDeclarations(context.Background(), root, []string{root, dir}, nil)
 	for _, test := range []struct{ name, version, relative, want string }{
 		{"default path", "1", "", "2.0"},
 		{"mismatched coordinates", "3", "", ""},
@@ -229,7 +229,7 @@ func TestLocalMavenProfilesMergeDeterministicDefaults(t *testing.T) {
       CONDITION
     </profiles>
   </project>`
-	read := projectMavenDeclarations(context.Background(), []string{filepath.Join(dir, "parent"), app}, nil)
+	read := projectMavenDeclarations(context.Background(), dir, []string{filepath.Join(dir, "parent"), app}, nil)
 	got := read(app, strings.Replace(child, "CONDITION", "", 1))
 	if len(got) != 2 || got[0].Name != "example:library" || got[0].Version != "3" || got[1].Name != "example:extra" {
 		t.Fatalf("default profile declarations = %+v", got)
@@ -238,5 +238,33 @@ func TestLocalMavenProfilesMergeDeterministicDefaults(t *testing.T) {
 	got = read(app, strings.Replace(child, "CONDITION", condition, 1))
 	if len(got) != 1 || got[0].Name != "example:library" || got[0].Version != "1" {
 		t.Fatalf("conditionally activated model declarations = %+v", got)
+	}
+}
+
+func TestLocalMavenGraphUsesProjectProfileFlags(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, root, ".mvn/maven.config", "# project profiles\n--activate-profiles\n?release,manual\n-P=-manual\n-Dnote=do not treat -Pignored as a flag\n")
+	writeFile(t, root, "pom.xml", `<project>
+  <groupId>example</groupId><artifactId>app</artifactId><version>1</version>
+  <profiles>
+    <profile><id>default</id><activation><activeByDefault>true</activeByDefault></activation>
+      <dependencies><dependency><groupId>example</groupId><artifactId>default</artifactId><version>1</version></dependency></dependencies>
+    </profile>
+    <profile><id>release</id><activation><jdk>17</jdk></activation>
+      <dependencies><dependency><groupId>example</groupId><artifactId>release</artifactId><version>2</version></dependency></dependencies>
+    </profile>
+    <profile><id>manual</id>
+      <dependencies><dependency><groupId>example</groupId><artifactId>manual</artifactId><version>3</version></dependency></dependencies>
+    </profile>
+    <profile><id>ignored</id>
+      <dependencies><dependency><groupId>example</groupId><artifactId>ignored</artifactId><version>4</version></dependency></dependencies>
+    </profile>
+  </profiles>
+</project>`)
+	m := NewManager(Deps{Config: &config.Config{Workspace: t.TempDir(), Offline: true}})
+	project := model.Package{PURL: "pkg:generic/app", Name: "app"}
+	packages, _, skipped, _ := m.buildProjectGraph(context.Background(), root, project, false)
+	if len(packages) != 2 || packages[1].PURL != "pkg:maven/example/release@2" || len(skipped) != 0 {
+		t.Fatalf("profile-resolved inventory = %+v, skipped = %+v", packages, skipped)
 	}
 }

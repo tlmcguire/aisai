@@ -3,6 +3,7 @@ package audit
 import (
 	"context"
 	"encoding/xml"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -48,6 +49,7 @@ type mavenDependencyModel struct {
 }
 
 type mavenProfile struct {
+	ID         string `xml:"id"`
 	Activation struct {
 		Default    string                       `xml:"activeByDefault"`
 		Conditions []struct{ XMLName xml.Name } `xml:",any"`
@@ -55,26 +57,29 @@ type mavenProfile struct {
 	mavenDependencyModel
 }
 
-func decodeMavenPOM(text string) *mavenPOM {
+func decodeMavenPOM(text string, profiles map[string]bool) *mavenPOM {
 	var pom mavenPOM
 	if xml.Unmarshal([]byte(text), &pom) != nil {
 		return nil
 	}
-	pom.applyDefaultProfiles()
+	pom.applyProfiles(profiles)
 	return &pom
 }
 
-// applyDefaultProfiles models the default build when the POM's activation
-// rules are deterministic. An unevaluated condition could suppress every
-// default in this POM, so keep the base declarations in that case.
-func (p *mavenPOM) applyDefaultProfiles() {
+// applyProfiles uses explicit project profile flags and infers defaults only
+// when another profile in this POM cannot override them.
+func (p *mavenPOM) applyProfiles(configured map[string]bool) {
+	useDefaults := true
 	for _, profile := range p.Profiles {
-		if len(profile.Activation.Conditions) > 0 {
-			return
+		active, explicit := configured[strings.TrimSpace(profile.ID)]
+		if active || !explicit && len(profile.Activation.Conditions) > 0 {
+			useDefaults = false
+			break
 		}
 	}
 	for _, profile := range p.Profiles {
-		if !strings.EqualFold(strings.TrimSpace(profile.Activation.Default), "true") {
+		active, explicit := configured[strings.TrimSpace(profile.ID)]
+		if !active && (explicit || !useDefaults || !strings.EqualFold(strings.TrimSpace(profile.Activation.Default), "true")) {
 			continue
 		}
 		p.Properties.Values = append(p.Properties.Values, profile.Properties.Values...)
@@ -83,23 +88,72 @@ func (p *mavenPOM) applyDefaultProfiles() {
 	}
 }
 
+// mavenProjectProfiles reads only the checkout's Maven options file. Maven
+// 3.9 stores one argument per line, but older files may place -P and its
+// value on the same line.
+func mavenProjectProfiles(root string) map[string]bool {
+	dir := filepath.Join(root, ".mvn")
+	if info, err := os.Lstat(dir); err != nil || !info.IsDir() {
+		return nil
+	}
+	content, ok := readProjectFile(filepath.Join(dir, "maven.config"), 64<<10)
+	if !ok {
+		return nil
+	}
+	profiles := map[string]bool{}
+	expectValue := false
+	for _, raw := range strings.Split(content, "\n") {
+		line := strings.TrimSpace(raw)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		switch {
+		case expectValue:
+			expectValue = false
+		case line == "-P" || line == "--activate-profiles":
+			expectValue = true
+			continue
+		case strings.HasPrefix(line, "-P"):
+			line = strings.TrimPrefix(strings.TrimSpace(line[2:]), "=")
+		case strings.HasPrefix(line, "--activate-profiles="):
+			line = strings.TrimPrefix(line, "--activate-profiles=")
+		case strings.HasPrefix(line, "--activate-profiles "):
+			line = strings.TrimSpace(strings.TrimPrefix(line, "--activate-profiles"))
+		default:
+			continue
+		}
+		for _, rawID := range strings.Split(strings.Trim(strings.TrimSpace(line), "\"'"), ",") {
+			id := strings.TrimSpace(rawID)
+			active := !strings.HasPrefix(id, "-") && !strings.HasPrefix(id, "!")
+			id = strings.TrimLeft(id, "-!?")
+			if !coordinatePart.MatchString(id) {
+				continue
+			}
+			prior, exists := profiles[id]
+			profiles[id] = active && (!exists || prior)
+		}
+	}
+	return profiles
+}
+
 type mavenPOMSource interface {
 	POM(ctx context.Context, name, version string) (string, error)
 }
 
 // projectMavenDeclarations reads local models first, then uses the configured
 // registry for unresolved pinned parents and imports when permitted.
-func projectMavenDeclarations(ctx context.Context, dirs []string, registry mavenPOMSource) func(string, string) []localDep {
+func projectMavenDeclarations(ctx context.Context, root string, dirs []string, registry mavenPOMSource) func(string, string) []localDep {
 	reader := &localMavenReader{
 		dirs: dirs, allowed: make(map[string]bool, len(dirs)),
 		cache: map[string]*mavenPOM{}, remaining: 16 << 20,
 		ctx: ctx, registry: registry, remoteCache: map[mavenCoordinates]*mavenPOM{}, remainingRemote: 32,
+		profiles: mavenProjectProfiles(root),
 	}
 	for _, dir := range dirs {
 		reader.allowed[filepath.Clean(dir)] = true
 	}
 	return func(dir, text string) []localDep {
-		pom := decodeMavenPOM(text)
+		pom := decodeMavenPOM(text, reader.profiles)
 		if pom == nil {
 			return nil
 		}
@@ -118,6 +172,7 @@ type localMavenReader struct {
 	registry        mavenPOMSource
 	remoteCache     map[mavenCoordinates]*mavenPOM
 	remainingRemote int
+	profiles        map[string]bool
 }
 
 func (r *localMavenReader) read(path string) *mavenPOM {
@@ -128,7 +183,7 @@ func (r *localMavenReader) read(path string) *mavenPOM {
 	if r.remaining > 0 {
 		if text, ok := readProjectFile(path, int64(min(r.remaining, maxManifestBytes))); ok {
 			r.remaining -= len(text)
-			pom = decodeMavenPOM(text)
+			pom = decodeMavenPOM(text, r.profiles)
 		}
 	}
 	r.cache[path] = pom
@@ -190,7 +245,7 @@ func (r *localMavenReader) remote(want mavenCoordinates) *mavenPOM {
 	if err != nil {
 		return nil
 	}
-	pom := decodeMavenPOM(text)
+	pom := decodeMavenPOM(text, r.profiles)
 	if pom == nil || pom.coordinates() != want {
 		return nil
 	}

@@ -621,7 +621,7 @@ func (m *Manager) buildProjectGraph(ctx context.Context, dir string, rootPkg mod
 		reg, _ := m.deps.Registries.Get(registry.Maven)
 		mavenSource, _ = reg.(mavenPOMSource)
 	}
-	readMaven := projectMavenDeclarations(enrichCtx, components, mavenSource)
+	readMaven := projectMavenDeclarations(enrichCtx, dir, components, mavenSource)
 	for _, component := range components {
 		if ctx.Err() != nil {
 			break
