@@ -24,8 +24,71 @@ compilation and generates signed updater artifacts alongside the installers.
 
 The candidate build embeds the HTTPS update feed URL. The feed operator
 controls rollout promotion. CI checks updater signature files and verifies
-the native macOS and Windows signatures before uploading. A signed run with
-release credentials and a deployed staged feed are still pending.
+the native macOS and Windows signatures before uploading. The feed job then
+assembles a candidate `latest.json` from the macOS archives, Linux AppImages,
+and Windows MSI and NSIS installers. Linux DEB and RPM are also available as
+installers. A signed run and a staged upgrade are still pending.
+
+### Run a signed candidate
+
+Run these commands from a trusted checkout containing the **Tauri desktop**
+workflow. The workflow must also exist on GitHub's default branch before it
+can receive manual dispatches. Use an existing updater key if one is already
+embedded in a candidate you want to upgrade. Keep the private key and its
+password in your release secret store. Create a new key with the interactive
+`cargo tauri signer generate --write-keys` command for a fresh feed.
+
+```sh
+repo=tlmcguire/aisai
+ref=main                     # Set to the reviewed branch or tag.
+updater_key=/path/to/updater.key
+mac_certificate=/path/to/developer-id.p12
+windows_certificate=/path/to/windows-signing.pfx
+feed_url=https://updates.example.org/aisai/staging/latest.json
+asset_base=https://updates.example.org/aisai/staging/0.8.0/
+```
+
+```sh
+gh auth status
+gh variable set AISAI_TAURI_UPDATE_PUBLIC_KEY -R "$repo" --body "$(cat "$updater_key.pub")"
+gh secret set TAURI_SIGNING_PRIVATE_KEY -R "$repo" < "$updater_key"
+gh secret set TAURI_SIGNING_PRIVATE_KEY_PASSWORD -R "$repo"   # If the key has a password.
+gh variable set AISAI_UPDATE_FEED_URL -R "$repo" --body "$feed_url"
+gh variable set AISAI_UPDATE_ASSET_BASE_URL -R "$repo" --body "$asset_base"
+
+openssl base64 -A -in "$mac_certificate" | gh secret set APPLE_CERTIFICATE -R "$repo"
+gh secret set APPLE_CERTIFICATE_PASSWORD -R "$repo"
+gh secret set APPLE_ID -R "$repo"
+gh secret set APPLE_PASSWORD -R "$repo"                     # Apple app-specific password.
+gh variable set APPLE_SIGNING_IDENTITY -R "$repo"           # Developer ID Application identity.
+gh variable set APPLE_TEAM_ID -R "$repo"
+
+openssl base64 -A -in "$windows_certificate" | gh secret set AISAI_WINDOWS_CERTIFICATE -R "$repo"
+gh secret set AISAI_WINDOWS_CERTIFICATE_PASSWORD -R "$repo"
+
+gh workflow run tauri.yml -R "$repo" --ref "$ref" -F signed=true
+```
+
+Take the numeric run ID from the URL printed by GitHub. The following steps
+require Node 24 and a checkout of the same revision as the run.
+
+```sh
+run_id=123456789
+gh run watch "$run_id" -R "$repo" --exit-status
+download=$(mktemp -d)
+site=$(mktemp -d)
+gh run download "$run_id" -R "$repo" --pattern 'tauri-*' --dir "$download"
+node scripts/assemble-tauri-update-feed.mjs "$download" "$asset_base" "$site/latest.json" "$site"
+cmp "$site/latest.json" "$download/tauri-update-feed/latest.json"
+```
+
+Upload the platform subdirectories in `$site` to the versioned `$asset_base`
+on your HTTPS host. Put `$site/latest.json` at `$feed_url` after the payloads
+are reachable. Use a separate staging feed and a versioned asset directory per
+candidate. Install an earlier signed Tauri build configured with that feed,
+then choose **Settings → About → Check for updates** and install the new
+version. Verify the installed version after restart. Share the run URL and
+platform results so W10 can record the evidence.
 
 ### Electron cutover
 
