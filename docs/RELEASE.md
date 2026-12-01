@@ -27,6 +27,23 @@ controls rollout promotion. CI checks updater signature files and verifies
 the native macOS and Windows signatures before uploading. A signed run with
 release credentials and a deployed staged feed are still pending.
 
+### Electron cutover
+
+Remove the Electron runtime and its packaging pipeline after Tauri reaches
+desktop release parity. Record the evidence for these checks in W10.
+
+| Area | Acceptance evidence |
+|---|---|
+| Native distribution | Install and launch Tauri on macOS (arm64 and x64), Linux (amd64 and arm64), and Windows (amd64). Confirm the packaged sidecar, platform signing, and clean shutdown. |
+| Desktop workflows | Open a local folder, pull a package, scan and open findings, apply a patch and re-scan, then save a PDF. Verify native folder dialogs, menu shortcuts, and notifications used in those flows. |
+| Existing installs | Open Electron-era audits and settings from Tauri. Verify the documented re-entry flow for OS-stored model and advisory keys. |
+| Updates and offline mode | Download, verify, and install a signed update from the staged feed. Confirm an offline install can audit local code and use the local model. |
+
+At cutover, switch the release workflow to Tauri and move the shared renderer
+and icons out of `electron/` in the same change as removing the Electron host,
+dependencies, build targets, and workflows. Keep the renderer and sidecar checks
+in CI under the Tauri entry point.
+
 ---
 
 ## 1. The pieces of a release

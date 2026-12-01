@@ -138,7 +138,7 @@ jobs:
               throw "Unexpected authenticode signature on $($installer.Name)."
             }
           }
-      - name: Test the packaged window and bundled sidecar
+      - name: Test the packaged window and bundled sidecar offline
         if: runner.os == 'Linux'
         run: |
           cargo install tauri-driver --locked

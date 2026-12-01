@@ -72,6 +72,8 @@ requires signing, notarization, and checks on the resulting artifacts.
       secrets.
 - [x] SBOM published for the app itself
 - [x] Version string stamped at build time
+- [ ] Switch release publishing to Tauri and remove the Electron host, dependencies, and packaging
+      after the [desktop parity checks](../RELEASE.md#electron-cutover) pass.
 
 ### Documentation
 - [x] Root `README.md` rewritten for the new architecture

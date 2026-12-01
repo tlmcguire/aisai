@@ -6,7 +6,7 @@ Decision log for the AISAI rewrite. Update this file whenever a decision is made
 
 | # | Decision | Choice | Rationale | Date |
 |---|----------|--------|-----------|------|
-| D1 | Frontend framework | **Electron** (non-negotiable) | User decision | 2026-11-21 |
+| D1 | Desktop host | **Tauri**, with Electron removed after desktop parity | User decision | 2026-11-30 |
 | D2 | Legacy Python app | Moved to `legacy/` (kept, not deleted) | User decision; preserves the benchmark notebooks' imports and the findings references | 2026-11-21 |
 | D3 | Backend language | **Go**, no Python at runtime | Removes langchain, removes the per-file subprocess, single static binary | 2026-11-21 |
 | D4 | Chat scope | **The audited package's source only** | Fits AISAI's mission; index is per-audit and discarded with it | 2026-11-21 |
