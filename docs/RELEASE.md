@@ -5,6 +5,28 @@ machine or from the repository settings, and what is *not* done yet. Every
 statement here was checked against the code in this repository; the parts
 that could not be checked locally are marked as such.
 
+## Signed Tauri candidates
+
+The **Tauri desktop** workflow accepts a manual **signed** run. It builds
+native candidates and uploads them as CI artifacts for review. The current
+release workflow publishes the Electron build.
+
+Run `make package-signed` on a target host with the Tauri CLI and the normal
+packaging dependencies. The app version in `src-tauri/tauri.conf.json` also
+stamps the Go sidecar. The signed target checks the required settings before
+compilation and generates signed updater artifacts alongside the installers.
+
+| Scope | Settings |
+|---|---|
+| All platforms | `AISAI_TAURI_UPDATE_PUBLIC_KEY` and `AISAI_UPDATE_FEED_URL` are public repository variables. Supply `TAURI_SIGNING_PRIVATE_KEY` and, if the key uses one, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` as secrets. |
+| macOS | Supply `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`, `APPLE_ID`, and the app-specific `APPLE_PASSWORD` as secrets. Set `APPLE_SIGNING_IDENTITY` to the Developer ID Application identity and `APPLE_TEAM_ID` to the signing team. |
+| Windows | CI imports a base64 PFX from `AISAI_WINDOWS_CERTIFICATE` using `AISAI_WINDOWS_CERTIFICATE_PASSWORD`. A local build uses `AISAI_WINDOWS_CERT_THUMBPRINT` for a certificate already installed in the current user's personal store. |
+
+The candidate build embeds the HTTPS update feed URL. The feed operator
+controls rollout promotion. CI checks updater signature files and verifies
+the native macOS and Windows signatures before uploading. A signed run with
+release credentials and a deployed staged feed are still pending.
+
 ---
 
 ## 1. The pieces of a release

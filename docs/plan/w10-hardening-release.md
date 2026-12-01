@@ -64,9 +64,9 @@ requires signing, notarization, and checks on the resulting artifacts.
 ### Release
 - [x] Cross-platform builds: macOS (arm64 + x64), Linux (amd64 + arm64), Windows (amd64)
 - [x] cgo build matrix handled for tree-sitter
-- [ ] Code signing (macOS notarization, Windows) — configured, **not performed**: there is no
-      signing identity on this machine. The release build fails loudly when a credential is
-      missing rather than skipping it.
+- [ ] Code signing (macOS notarization, Windows) — the Tauri desktop workflow offers a signed
+      candidate mode and checks the required credentials and native signatures. No real
+      signing identity is available on this machine.
 - [ ] Auto-updater with staged rollouts — the updater is wired and the feed is env-driven, but
       the feed URL, the signing identity and the rollout schedule all come from the release
       secrets.
