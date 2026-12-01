@@ -27,8 +27,8 @@ Starting list, to confirm with the user:
        Live desktop verification downloaded `golang.org/x/text@v0.3.7`, verified its
        `go.mod`, and showed the pinned `golang.org/x/tools` dependency and live OSV advisories.
 2. [ ] Maven: Maven Central source acquisition, Gradle lockfiles, parent POMs and BOMs
-       are implemented and the live registry verification passed. Runtime-selected profiles
-       remain open.
+       are implemented and the live registry verification passed. Profiles selected by
+       `.mvn/maven.config` are included. Environment-dependent activation remains open.
 3. [x] RubyGems: `Gemfile.lock` and checksummed `.gem` acquisition.
 4. [x] Packagist (PHP): `composer.lock` and verified release acquisition.
 5. [x] NuGet: `packages.lock.json` and checksummed `.nupkg` acquisition.
@@ -195,8 +195,9 @@ and a root-only dependency result.
   and a cycle. Explicitly enabled online resolution can also fetch pinned Maven Central
   descriptors. For the dependency graph, AISAI merges `activeByDefault` profiles when the
   POM has no runtime activation conditions. Later default profiles can override earlier ones,
-  and defaults in a parent POM are evaluated independently of its children. Profiles selected
-  through Maven invocation or settings, and environment-dependent activation, remain open.
+  and defaults in a parent POM are evaluated independently of its children. Explicit profile
+  activation and deactivation in the checkout's `.mvn/maven.config` are also respected.
+  The audit does not read user Maven settings or infer JVM, OS, property, or file conditions.
   [Maven build profiles](https://maven.apache.org/guides/introduction/introduction-to-profiles.html)
   [Maven dependency management](https://maven.apache.org/guides/introduction/introduction-to-dependency-mechanism.html)
   RubyGems and Maven
