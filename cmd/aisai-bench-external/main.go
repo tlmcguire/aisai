@@ -63,6 +63,7 @@ func run(args []string) error {
 		modelName   = fs.String("model", "", "name of the LLM model (default: the configured scan model)")
 		language    = fs.String("language", "python", "language of the RealVuln repositories to run")
 		cohortPath  = fs.String("cohort", "", "RealVuln JSON object mapping repository IDs to pinned commit SHAs")
+		release     = fs.String("realvuln-release", "", "RealVuln release: paper-v1.0 (default: the pinned current corpus)")
 		cfgPath     = fs.String("config", "", "path of the config file")
 		cutoff      = fs.String("cutoff", "", "cutoff date of the corpus, as YYYY-MM-DD (recorded in the report)")
 		modelCutoff = fs.String("model-cutoff", "", "training cutoff of the evaluated model, as YYYY-MM-DD (recorded in the report)")
@@ -88,6 +89,12 @@ that a number can always be tied to the bytes it was read from.
 	}
 	if *limit < 0 {
 		return fmt.Errorf("--limit cannot be negative")
+	}
+	if *release != "" && !strings.EqualFold(*corpus, external.RealVulnBenchmarkName) {
+		return fmt.Errorf("--realvuln-release requires --corpus realvuln")
+	}
+	if *release != "" && *release != external.RealVulnPaperRelease {
+		return fmt.Errorf("unknown RealVuln release %q", *release)
 	}
 	var cohort map[string]string
 	if *cohortPath != "" {
@@ -136,11 +143,13 @@ that a number can always be tied to the bytes it was read from.
 
 	switch strings.ToLower(*corpus) {
 	case external.RealVulnBenchmarkName:
-		corpus, digest, err := fetchRealVuln(ctx, *cacheDir, *language, *offline, cohort)
+		corpus, digest, err := fetchRealVuln(ctx, *cacheDir, *language, *release, *offline, cohort)
 		if err != nil {
 			return err
 		}
 		report.CorpusSHA256 = digest
+		report.CorpusVersion = corpus.Version
+		report.GroundTruthContentHash = corpus.GroundTruthContentHash
 		report.RealVulnRepositories = make(map[string]string, len(corpus.Repos))
 		for _, repo := range corpus.Repos {
 			report.RealVulnRepositories[repo.RepoID] = repo.CommitSHA
@@ -181,8 +190,8 @@ that a number can always be tied to the bytes it was read from.
 
 // fetchRealVuln fetches the RealVuln corpus and returns it with the digest
 // of the benchmark archive it was read from.
-func fetchRealVuln(ctx context.Context, cacheDir, language string, offline bool, cohort map[string]string) (*external.RealVulnCorpus, string, error) {
-	corpus, err := external.FetchRealVuln(ctx, cacheDir, language, offline, cohort)
+func fetchRealVuln(ctx context.Context, cacheDir, language, release string, offline bool, cohort map[string]string) (*external.RealVulnCorpus, string, error) {
+	corpus, err := external.FetchRealVuln(ctx, cacheDir, language, release, offline, cohort)
 	if err != nil {
 		return nil, "", err
 	}
@@ -338,6 +347,9 @@ type Report struct {
 	Corpus string `json:"corpus"`
 	// CorpusSHA256 is the digest of the artefact the corpus was read from.
 	CorpusSHA256 string `json:"corpus_sha256"`
+	// CorpusVersion and GroundTruthContentHash record the RealVuln manifest provenance.
+	CorpusVersion          string `json:"corpus_version,omitempty"`
+	GroundTruthContentHash string `json:"ground_truth_content_hash,omitempty"`
 	// GeneratedAt is the moment of the run.
 	GeneratedAt string `json:"generated_at"`
 	// FileLimit records a partial run when --limit was set.

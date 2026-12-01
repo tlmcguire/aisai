@@ -299,6 +299,21 @@ time into the cache directory:
 `--offline` reads only what the cache already holds and fails with a clear
 error when something is missing.
 
+For comparison with the [RealVuln paper](https://arxiv.org/html/2604.13764v1),
+select the benchmark publisher's [v1.0 tag](https://github.com/kolega-ai/Real-Vuln-Benchmark/releases/tag/v1.0).
+This selects the 26-repository manifest and its label digest. The default still
+uses the pinned newer corpus.
+
+```bash
+go run ./cmd/aisai-bench-external --corpus realvuln --realvuln-release paper-v1.0 \
+  --engine static --out bench/results/realvuln-paper-aisai.json
+```
+
+The report includes the release version, label digest, repository commits,
+and any file limit. Omit `--limit` for a complete comparison. A custom
+`--cohort` file can restrict a run to a JSON object of repository IDs and
+their exact manifest commits.
+
 ### The matching semantics
 
 A detection matches a ground-truth entry when **all three** hold:
@@ -462,6 +477,8 @@ usage: aisai-bench-external [flags]
   --engine string        engine to run: static | llm | both
   --model string         name of the LLM model
   --language string      language of the RealVuln repositories to run (default "python")
+  --realvuln-release     select paper-v1.0 instead of the default corpus
+  --cohort string        RealVuln JSON file mapping repository IDs to pinned commit SHAs
   --cutoff string        cutoff date of the corpus, as YYYY-MM-DD
   --model-cutoff string  training cutoff of the evaluated model, as YYYY-MM-DD
   --config string        path of the config file

@@ -43,6 +43,11 @@ const RealVulnBenchmarkURL = "https://codeload.github.com/kolega-ai/Real-Vuln-Be
 // cache directory.
 const RealVulnBenchmarkArchive = "realvuln-benchmark.tar.gz"
 
+// RealVulnPaperRelease selects the dataset described by the v1.0 paper.
+const RealVulnPaperRelease = "paper-v1.0"
+
+const realVulnPaperURL = "https://codeload.github.com/kolega-ai/Real-Vuln-Benchmark/tar.gz/d98e9fc91273702c9547663b6906d1fc494d4fcc"
+
 // RealVulnBenchmarkName is the corpus name used in the reports.
 const RealVulnBenchmarkName = "realvuln"
 
@@ -576,16 +581,21 @@ type RealVulnCorpus struct {
 // selects the ones the AISAI engines can read. A non-nil cohort restricts
 // the run to repository IDs and exact commits from the manifest. In offline
 // mode nothing is downloaded and only what the cache already holds is used.
-func FetchRealVuln(ctx context.Context, cacheDir string, language string, offline bool, cohort map[string]string) (*RealVulnCorpus, error) {
+func FetchRealVuln(ctx context.Context, cacheDir, language, release string, offline bool, cohort map[string]string) (*RealVulnCorpus, error) {
+	benchmark := Artefact{Name: RealVulnBenchmarkArchive, URL: RealVulnBenchmarkURL}
+	switch release {
+	case "":
+	case RealVulnPaperRelease:
+		benchmark = Artefact{Name: "realvuln-paper-v1.0.tar.gz", URL: realVulnPaperURL}
+	default:
+		return nil, fmt.Errorf("external: unknown RealVuln release %q", release)
+	}
 	if cacheDir == "" {
 		cacheDir = DefaultCacheDir
 	}
 	rvCache := filepath.Join(cacheDir, RealVulnBenchmarkName)
 
-	archive, err := Fetch(ctx, rvCache, Artefact{
-		Name: RealVulnBenchmarkArchive,
-		URL:  RealVulnBenchmarkURL,
-	}, offline)
+	archive, err := Fetch(ctx, rvCache, benchmark, offline)
 	if err != nil {
 		return nil, err
 	}
@@ -608,6 +618,11 @@ func FetchRealVuln(ctx context.Context, cacheDir string, language string, offlin
 	manifest, err := readManifest(filepath.Join(root, "benchmark-manifest.json"))
 	if err != nil {
 		return nil, err
+	}
+	if release == RealVulnPaperRelease {
+		if err := applyRealVulnPaperMetadata(manifest); err != nil {
+			return nil, err
+		}
 	}
 
 	corpus := &RealVulnCorpus{
@@ -641,6 +656,19 @@ func FetchRealVuln(ctx context.Context, cacheDir string, language string, offlin
 		})
 	}
 	return corpus, nil
+}
+
+// The paper manifest predates per-repository language fields. Use the
+// published Python-only cohort after checking its version and label digest.
+func applyRealVulnPaperMetadata(manifest *RealVulnManifest) error {
+	if manifest.Version != "1.0.0" || manifest.GroundTruthContentHash != "sha256:a57347fbdf2a" || len(manifest.Repos) != 26 {
+		return fmt.Errorf("external: RealVuln manifest does not match the 26-repository v1.0 paper release")
+	}
+	for id, repo := range manifest.Repos {
+		repo.Language = "python"
+		manifest.Repos[id] = repo
+	}
+	return nil
 }
 
 func realVulnRepositoryIDs(manifest *RealVulnManifest, language string, cohort map[string]string) ([]string, error) {
