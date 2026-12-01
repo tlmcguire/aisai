@@ -18,6 +18,8 @@ const env = {
   ...process.env,
   AISAI_CONFIG: config,
   AISAI_WORKSPACE: workspace,
+  AISAI_OFFLINE: '1',
+  AISAI_OFFLINE_OLLAMA: '0',
   DISABLE_LLM: '1',
   XDG_CONFIG_HOME: join(root, 'config'),
   XDG_DATA_HOME: join(root, 'data'),
@@ -74,25 +76,50 @@ try {
   }, 60_000);
   session = created.sessionId;
   assert.ok(session, 'WebDriver returned a session ID');
-  const run = (script, command = 'sync') =>
-    request(`/session/${session}/execute/${command}`, 'POST', { script, args: [] });
+  const run = (script, command = 'sync', args = []) =>
+    request(`/session/${session}/execute/${command}`, 'POST', { script, args });
+  const call = (method, path, body) => run(`
+    const [method, path, body, done] = arguments;
+    window.aisai.http(method, path, body).then(done, (error) => done({ error: String(error) }));
+  `, 'async', [method, path, body ?? null]);
   const status = await waitFor('the desktop toolbar and live sidecar', () => run(`
     const status = window.aisai?.getStatus();
     return status?.state === 'ready' && document.querySelector('[data-tour="open-folder"]')
       ? status : null;
   `), 30_000);
   assert.equal(status.mode, 'live');
+  assert.equal(status.offline, true);
   assert.ok(status.version, 'the sidecar announced its version');
 
-  const health = await run(`
-    const done = arguments[arguments.length - 1];
-    window.aisai.http('GET', '/api/health').then(done, (error) => done({ error: String(error) }));
-  `, 'async');
+  const health = await call('GET', '/api/health');
   assert.equal(health.status, 200);
   assert.equal(health.body?.ok, true);
   assert.equal(health.body.version, status.version);
   assert.equal(health.body.workspace, workspace, 'sidecar used the isolated test workspace');
-  console.log(`Tauri renderer reached its packaged Go sidecar (${status.version}).`);
+  assert.equal(health.body.offline, true);
+
+  const registry = await call('GET', '/api/packages/search?q=flask');
+  assert.equal(registry.status, 403);
+  assert.equal(registry.body?.error?.code, 'offline');
+
+  const unapproved = await call('POST', '/api/audits', { path: root });
+  assert.equal(unapproved.status, 403);
+  assert.equal(unapproved.body?.error?.code, 'forbidden');
+
+  const update = await run(`
+    const done = arguments[arguments.length - 1];
+    let unsubscribe;
+    unsubscribe = window.aisai.onUpdateStatus((status) => {
+      if (status.state === 'idle' && status.message?.includes('offline')) {
+        unsubscribe?.();
+        done(status);
+      }
+    });
+    window.aisai.checkForUpdates().catch((error) => done({ error: String(error) }));
+  `, 'async');
+  assert.equal(update.state, 'idle');
+  assert.match(update.message, /offline/);
+  console.log(`Packaged Tauri sidecar (${status.version}) enforced offline mode and folder approval.`);
 } finally {
   try {
     if (session) await request(`/session/${session}`, 'DELETE');
