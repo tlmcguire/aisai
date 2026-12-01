@@ -18,8 +18,11 @@ async fn prepare(
     app: &AppHandle,
     key: &str,
 ) -> Result<Option<(Update, Vec<u8>)>, tauri_plugin_updater::Error> {
-    let feed = std::env::var("AISAI_UPDATE_FEED_URL")
-        .unwrap_or_else(|_| format!("{RELEASES}/download/latest.json"));
+    let feed = std::env::var("AISAI_UPDATE_FEED_URL").unwrap_or_else(|_| {
+        option_env!("AISAI_UPDATE_FEED_URL")
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("{RELEASES}/download/latest.json"))
+    });
     let updater = app
         .updater_builder()
         .pubkey(key)

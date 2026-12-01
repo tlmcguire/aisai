@@ -199,13 +199,22 @@ test-electron: ## Run the Electron unit tests.
 	cd electron && $(NPM) test
 
 .PHONY: package
+TAURI_BUNDLE_CONFIG ?= src-tauri/tauri.bundle.json
 package: ## Bundle the Tauri desktop app and Go sidecar for the host platform.
 	@triple=$$($(RUSTC) -vV | awk '/^host: / {print $$2}'); \
 	suffix=""; case "$$triple" in *-windows-*) suffix=".exe";; esac; \
 	test -n "$$triple" && mkdir -p src-tauri/binaries && \
 	CGO_ENABLED=1 $(GO) build $(GOFLAGS) -ldflags '$(LDFLAGS)' \
 		-o "src-tauri/binaries/aisai-server-$$triple$$suffix" ./cmd/aisai-server && \
-	$(CARGO) tauri build --config src-tauri/tauri.bundle.json
+	$(CARGO) tauri build --config "$(TAURI_BUNDLE_CONFIG)"
+
+.PHONY: package-signed
+package-signed: ## Build Tauri release candidates and updater signatures for the host platform.
+	@set -eu; \
+	directory=$$(mktemp -d); config="$$directory/release.json"; \
+	trap 'rm -f "$$config"; rmdir "$$directory"' EXIT; \
+	version=$$($(NODE) scripts/configure-tauri-release.mjs "$$config"); \
+	$(MAKE) package TAURI_BUNDLE_CONFIG="$$config" VERSION="$$version"
 
 .PHONY: package-electron
 package-electron: build build-electron ## Package the legacy Electron app.
