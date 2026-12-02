@@ -1,0 +1,23 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "main",
+  "description": "Allow the AISAI renderer to subscribe to native events.",
+  "windows": [
+    "main"
+  ],
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "core:window:allow-start-dragging",
+    "allow-aisai-status-get",
+    "allow-aisai-http",
+    "allow-aisai-folder-choose",
+    "allow-aisai-secret-has",
+    "allow-aisai-secret-forget",
+    "allow-aisai-open-external",
+    "allow-aisai-set-menu",
+    "allow-aisai-print-report",
+    "allow-aisai-update-check",
+    "allow-aisai-update-install"
+  ]
+}

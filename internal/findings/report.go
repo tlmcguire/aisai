@@ -42,6 +42,8 @@ type reportAdvisory struct {
 	Via        string
 	Transitive bool
 	Fixed      string
+	Reach      *model.AdvisoryReach
+	Evidence   []model.AdvisoryEvidence
 }
 
 type reportView struct {
@@ -54,6 +56,7 @@ type reportView struct {
 	Findings   []model.Finding
 	// Vulns is the dependencies' known vulnerabilities, worst first.
 	Vulns         []reportAdvisory
+	Signals       []reportAdvisory
 	ShowVulns     bool
 	TransitiveCnt int
 }
@@ -119,7 +122,7 @@ func WriteHTMLReport(list []model.Finding, opts ReportOptions) ([]byte, error) {
 		for _, a := range advs {
 			ra := reportAdvisory{
 				Severity: string(a.Severity), ID: a.ID, Package: packageText(string(a.Package)),
-				Summary: a.Summary, Transitive: len(a.Via) > 1,
+				Summary: a.Summary, Transitive: len(a.Via) > 1, Reach: a.Reach, Evidence: a.Evidence,
 			}
 			if strings.HasPrefix(a.URL, "https://") || strings.HasPrefix(a.URL, "http://") {
 				ra.URL = a.URL
@@ -129,6 +132,10 @@ func WriteHTMLReport(list []model.Finding, opts ReportOptions) ([]byte, error) {
 			}
 			if len(a.FixedIn) > 0 {
 				ra.Fixed = strings.Join(a.FixedIn, ", ")
+			}
+			if a.Kind == "malicious" {
+				view.Signals = append(view.Signals, ra)
+				continue
 			}
 			if ra.Transitive {
 				view.TransitiveCnt++
@@ -231,17 +238,30 @@ footer{margin-top:1.5rem}
 {{if .ShowVulns}}
 <h2>Vulnerable dependencies</h2>
 {{if .Vulns}}
-<p class="note">{{len .Vulns}} known {{if eq (len .Vulns) 1}}vulnerability{{else}}vulnerabilities{{end}} in {{.AdvisoriesChecked}} checked packages{{if .TransitiveCnt}}; {{.TransitiveCnt}} of them in packages pulled in indirectly, with the chain that brings each in{{end}}. Source: OSV (osv.dev).</p>
+<p class="note">{{len .Vulns}} known {{if eq (len .Vulns) 1}}vulnerability{{else}}vulnerabilities{{end}} in {{.AdvisoriesChecked}} checked packages{{if .TransitiveCnt}}; {{.TransitiveCnt}} of them in packages pulled in indirectly, with the chain that brings each in{{end}}.</p>
 {{range .Vulns}}
 <article class="finding s-{{.Severity}}">
 <h3><span class="badge s-{{.Severity}}">{{.Severity}}</span>{{if .URL}}<a href="{{.URL}}" style="color:inherit">{{.ID}}</a>{{else}}{{.ID}}{{end}} <span style="color:var(--muted);font-weight:400">{{.Package}}</span></h3>
 {{if .Summary}}<div>{{.Summary}}</div>{{end}}
 {{if .Via}}<p class="note"><strong>{{if .Transitive}}Pulled in by.{{else}}Direct dependency.{{end}}</strong> {{.Via}}</p>{{end}}
 {{if .Fixed}}<p class="note"><strong>Fixed in.</strong> {{.Fixed}}</p>{{end}}
+{{if .Reach}}<p class="note"><strong>Reachability</strong> {{.Reach.Status}}{{if .Reach.Reason}} · {{.Reach.Reason}}{{end}}</p>
+{{if .Reach.CallPath}}<ol>{{range .Reach.CallPath}}<li>{{.}}</li>{{end}}</ol>{{end}}{{end}}
 </article>
 {{end}}
 {{else}}
 <p class="note">No known vulnerabilities in {{.AdvisoriesChecked}} checked packages. This covers the advisories in OSV, not unknown flaws.</p>
+{{end}}
+{{end}}
+
+{{if .Signals}}
+<h2>Malicious-package signals</h2>
+{{range .Signals}}
+<article class="finding s-{{.Severity}}">
+<h3><span class="badge s-{{.Severity}}">{{.Severity}}</span>{{.ID}} <span style="color:var(--muted);font-weight:400">{{.Package}}</span></h3>
+{{if .Summary}}<div>{{.Summary}}</div>{{end}}
+{{range .Evidence}}<p class="note">{{if .File}}{{.File}}{{if .Line}}:{{.Line}}{{end}} · {{end}}{{.Note}}</p>{{end}}
+</article>
 {{end}}
 {{end}}
 

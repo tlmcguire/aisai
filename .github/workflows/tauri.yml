@@ -1,0 +1,183 @@
+name: Tauri desktop
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/tauri.yml"
+      - "src-tauri/**"
+      - "electron/**"
+      - "cmd/aisai-server/**"
+      - "internal/**"
+      - "scripts/smoke-tauri.mjs"
+      - "scripts/smoke-tauri-dev.mjs"
+      - "scripts/configure-tauri-release.mjs"
+      - "scripts/assemble-tauri-update-feed.mjs"
+      - "Makefile"
+      - "go.mod"
+      - "go.sum"
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      signed:
+        description: Build signed Tauri release candidates for review
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  desktop:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, macos-15-intel, ubuntu-24.04, ubuntu-24.04-arm, windows-latest]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: "1.26"
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: electron/package-lock.json
+      - name: Install Linux WebView and packaging dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libdbus-1-dev patchelf webkit2gtk-driver xvfb xauth
+      - name: Install the Windows C toolchain
+        if: runner.os == 'Windows'
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          install: mingw-w64-ucrt-x86_64-gcc
+          path-type: inherit
+      - name: Add the Windows C compiler to PATH
+        if: runner.os == 'Windows'
+        shell: msys2 {0}
+        run: cygpath -w /ucrt64/bin >> "$GITHUB_PATH"
+      - run: npm ci --prefix electron
+      - run: rustup update stable
+      - run: cargo install tauri-cli --version "^2" --locked
+      - run: make test-tauri
+      - name: Verify the development launcher
+        if: matrix.os == 'ubuntu-24.04'
+        timeout-minutes: 15
+        run: xvfb-run --auto-servernum node scripts/smoke-tauri-dev.mjs
+      - if: inputs.signed != true
+        run: make package
+      - name: Import the Windows release certificate
+        if: inputs.signed && runner.os == 'Windows'
+        shell: pwsh
+        env:
+          AISAI_WINDOWS_CERTIFICATE: ${{ secrets.AISAI_WINDOWS_CERTIFICATE }}
+          AISAI_WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.AISAI_WINDOWS_CERTIFICATE_PASSWORD }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (!$env:AISAI_WINDOWS_CERTIFICATE -or !$env:AISAI_WINDOWS_CERTIFICATE_PASSWORD) {
+            throw 'The Windows release certificate and password are required.'
+          }
+          $path = Join-Path $env:RUNNER_TEMP 'aisai-signing.pfx'
+          try {
+            [IO.File]::WriteAllBytes($path, [Convert]::FromBase64String($env:AISAI_WINDOWS_CERTIFICATE))
+            $password = ConvertTo-SecureString $env:AISAI_WINDOWS_CERTIFICATE_PASSWORD -AsPlainText -Force
+            $certs = @(Import-PfxCertificate -FilePath $path -CertStoreLocation Cert:\CurrentUser\My -Password $password | Where-Object HasPrivateKey)
+            if ($certs.Count -ne 1) { throw 'Expected exactly one Windows certificate with a private key.' }
+            "AISAI_WINDOWS_CERT_THUMBPRINT=$($certs[0].Thumbprint)" >> $env:GITHUB_ENV
+          } finally {
+            Remove-Item -LiteralPath $path -ErrorAction SilentlyContinue
+          }
+      - name: Bundle signed candidates
+        if: inputs.signed
+        env:
+          AISAI_TAURI_UPDATE_PUBLIC_KEY: ${{ vars.AISAI_TAURI_UPDATE_PUBLIC_KEY }}
+          AISAI_UPDATE_FEED_URL: ${{ vars.AISAI_UPDATE_FEED_URL }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          APPLE_CERTIFICATE: ${{ runner.os == 'macOS' && secrets.APPLE_CERTIFICATE || '' }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ runner.os == 'macOS' && secrets.APPLE_CERTIFICATE_PASSWORD || '' }}
+          APPLE_SIGNING_IDENTITY: ${{ runner.os == 'macOS' && vars.APPLE_SIGNING_IDENTITY || '' }}
+          APPLE_ID: ${{ runner.os == 'macOS' && secrets.APPLE_ID || '' }}
+          APPLE_PASSWORD: ${{ runner.os == 'macOS' && secrets.APPLE_PASSWORD || '' }}
+          APPLE_TEAM_ID: ${{ runner.os == 'macOS' && vars.APPLE_TEAM_ID || '' }}
+        run: make package-signed
+      - name: Verify signed candidates
+        if: inputs.signed
+        run: |
+          set -euo pipefail
+          bundle=src-tauri/target/release/bundle
+          signatures=$(find "$bundle" -type f -name '*.sig' -print)
+          test -n "$signatures"
+          while IFS= read -r sig; do
+            test -s "$sig"
+            test -s "${sig%.sig}"
+          done <<< "$signatures"
+          if [ "${RUNNER_OS}" = macOS ]; then
+            set -- "$bundle"/macos/*.app
+            test -d "$1"
+            codesign --verify --deep --strict "$1"
+            xcrun stapler validate "$1"
+            spctl --assess --type execute "$1"
+          fi
+      - name: Verify Windows installer certificates
+        if: inputs.signed && runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $installers = @(Get-ChildItem src-tauri/target/release/bundle -Recurse -File |
+            Where-Object { $_.Extension -eq '.msi' -or ($_.Extension -eq '.exe' -and $_.Directory.Name -eq 'nsis') })
+          if ($installers.Count -eq 0) { throw 'No Windows installers were produced.' }
+          foreach ($installer in $installers) {
+            $signature = Get-AuthenticodeSignature $installer.FullName
+            if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Thumbprint -ne $env:AISAI_WINDOWS_CERT_THUMBPRINT) {
+              throw "Unexpected authenticode signature on $($installer.Name)."
+            }
+          }
+      - name: Test the packaged window and bundled sidecar offline
+        if: runner.os == 'Linux'
+        run: |
+          cargo install tauri-driver --locked
+          xvfb-run --auto-servernum node scripts/smoke-tauri.mjs
+      - name: Upload desktop bundles
+        uses: actions/upload-artifact@v7
+        with:
+          name: tauri-${{ runner.os }}-${{ runner.arch }}
+          path: |
+            src-tauri/target/release/bundle/**/*.dmg
+            src-tauri/target/release/bundle/**/*.deb
+            src-tauri/target/release/bundle/**/*.rpm
+            src-tauri/target/release/bundle/**/*.AppImage
+            src-tauri/target/release/bundle/**/*.app.tar.gz
+            src-tauri/target/release/bundle/**/*.sig
+            src-tauri/target/release/bundle/**/*.msi
+            src-tauri/target/release/bundle/**/nsis/*.exe
+          if-no-files-found: error
+
+  update-feed:
+    if: inputs.signed
+    needs: desktop
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: tauri-*
+          path: update-artifacts
+      - name: Assemble the candidate updater manifest
+        env:
+          AISAI_UPDATE_ASSET_BASE_URL: ${{ vars.AISAI_UPDATE_ASSET_BASE_URL }}
+        run: node scripts/assemble-tauri-update-feed.mjs update-artifacts "$AISAI_UPDATE_ASSET_BASE_URL" latest.json
+      - uses: actions/upload-artifact@v7
+        with:
+          name: tauri-update-feed
+          path: latest.json
+          if-no-files-found: error

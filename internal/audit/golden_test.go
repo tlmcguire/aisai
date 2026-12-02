@@ -1,13 +1,16 @@
 package audit
 
 import (
+	"context"
 	"encoding/json"
 	"flag"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/tlmcguire/aisai/internal/ast"
 	"github.com/tlmcguire/aisai/internal/bench"
@@ -341,6 +344,76 @@ func TestSeverityPolicyCountsLowFindings(t *testing.T) {
 		t.Errorf("the snapshot holds no finding below HIGH; the policy test cannot see the difference between %q and a HIGH-only filter",
 			model.SeverityLow)
 	}
+}
+
+type parityLocation struct {
+	file string
+	line int
+}
+
+// TestLegacyBanditParity compares against the Bandit filter in
+// legacy/interactiveGraph.py and checks that the rewrite also covers medium
+// findings on the same fixtures. The catalogs use different rule IDs, so
+// compare source locations and require a finding of medium severity or above.
+func TestLegacyBanditParity(t *testing.T) {
+	if os.Getenv("AISAI_VERIFY_LEGACY_PARITY") != "1" {
+		t.Skip("set AISAI_VERIFY_LEGACY_PARITY=1 to run with Bandit on PATH")
+	}
+	legacyHigh := legacyBanditLocations(t, "-lll")
+	legacyMediumAndHigh := legacyBanditLocations(t, "-ll")
+	if len(legacyHigh) == 0 || len(legacyMediumAndHigh) <= len(legacyHigh) {
+		t.Fatalf("fixtures need distinct legacy HIGH and MEDIUM findings, got %d high and %d combined", len(legacyHigh), len(legacyMediumAndHigh))
+	}
+	t.Logf("Bandit named %d HIGH locations and %d MEDIUM-or-HIGH locations", len(legacyHigh), len(legacyMediumAndHigh))
+
+	covered := make(map[parityLocation]bool)
+	for _, finding := range goldenScan(t, goldenFixtures(t)) {
+		if finding.Severity.AtLeast(model.SeverityMedium) {
+			covered[parityLocation{file: finding.File, line: finding.StartLine}] = true
+		}
+	}
+	for _, locations := range []map[parityLocation]string{legacyHigh, legacyMediumAndHigh} {
+		for loc, severity := range locations {
+			if !covered[loc] {
+				t.Errorf("AISAI missed Bandit %s finding at %s:%d", severity, loc.file, loc.line)
+			}
+		}
+	}
+}
+
+func legacyBanditLocations(t *testing.T, threshold string) map[parityLocation]string {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "bandit", "-r", "-q", "-f", "json", threshold, goldenFixtureDir)
+	output, err := cmd.Output()
+	if err != nil && (ctx.Err() != nil || cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != 1) {
+		t.Fatalf("run legacy Bandit command: %v", err)
+	}
+	var report struct {
+		Results []struct {
+			File     string `json:"filename"`
+			Line     int    `json:"line_number"`
+			Severity string `json:"issue_severity"`
+		} `json:"results"`
+		Errors []json.RawMessage `json:"errors"`
+	}
+	if err := json.Unmarshal(output, &report); err != nil {
+		t.Fatalf("decode legacy Bandit report: %v", err)
+	}
+	if len(report.Errors) != 0 {
+		t.Fatalf("legacy Bandit could not scan all fixtures: %s", report.Errors)
+	}
+	locations := make(map[parityLocation]string, len(report.Results))
+	for _, issue := range report.Results {
+		file, err := filepath.Rel(goldenDir, issue.File)
+		if err != nil || !filepath.IsLocal(file) || issue.Line < 1 ||
+			(issue.Severity != "HIGH" && (issue.Severity != "MEDIUM" || threshold != "-ll")) {
+			t.Fatalf("unexpected legacy Bandit finding: %+v", issue)
+		}
+		locations[parityLocation{file: filepath.ToSlash(file), line: issue.Line}] = issue.Severity
+	}
+	return locations
 }
 
 // TestGoldenIsIndependentOfFileOrder checks that the snapshot does not depend

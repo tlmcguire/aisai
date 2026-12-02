@@ -6,7 +6,7 @@ Decision log for the AISAI rewrite. Update this file whenever a decision is made
 
 | # | Decision | Choice | Rationale | Date |
 |---|----------|--------|-----------|------|
-| D1 | Frontend framework | **Electron** (non-negotiable) | User decision | 2026-11-21 |
+| D1 | Desktop host | **Tauri**, with Electron removed after desktop parity | User decision | 2026-11-30 |
 | D2 | Legacy Python app | Moved to `legacy/` (kept, not deleted) | User decision; preserves the benchmark notebooks' imports and the findings references | 2026-11-21 |
 | D3 | Backend language | **Go**, no Python at runtime | Removes langchain, removes the per-file subprocess, single static binary | 2026-11-21 |
 | D4 | Chat scope | **The audited package's source only** | Fits AISAI's mission; index is per-audit and discarded with it | 2026-11-21 |
@@ -19,6 +19,13 @@ Decision log for the AISAI rewrite. Update this file whenever a decision is made
 | D11 | SAST | **Go-native rules**, Bandit/Semgrep optional externals | Deterministic, instant, zero-dependency; keeps the richer tools available | 2026-11-21 |
 | D12 | Findings store | **SQLite** | Fixes the results-wiped-on-every-scan and filename-collision bugs by construction | 2026-11-21 |
 | D13 | Detection | **Two-stage: detect → verify** | Verification drops unverifiable findings; targets the >50% FP rate in the literature | 2026-11-21 |
+| D14 | W11 reachability levels | **Import-level + symbol-level for PyPI/npm/crates.io now; call-graph level for Go first**, then Python, then JS/TS | `govulncheck` proves the call-graph approach; a false `unreachable` is a bug worse than a missed finding, so `unreachable` is only reported when the analysis is complete | 2026-11-23 |
+| D15 | W13 historical input | **Both an explicit cutoff date and the root package's own release time**; the audit records which was used | A release-time default makes "audit as it was" one click; an explicit date covers arbitrary dates | 2026-11-23 |
+| D16 | W13 Python resolution strategy | **Port the cutoff resolution into Go** (apply the cutoff to every candidate release, record each decision); do not shell out to `uv` | Per-decision records are a requirement; a port keeps the tool optional-free and offline-friendly; `uv` stays a possible future optimization | 2026-11-23 |
+| D17 | W16 Go static rule families | **Pattern rules first, taint for exec/net sinks** | Go is compiled, so import-graph rules matter less; taint covers data flow into `exec`/`net` sinks | 2026-11-23 |
+| D18 | Go modules: static rules | **Pattern rules (polyglot engine, Go entries) and taint (`taint_langs.go`), the same as the other languages.** No install-time hooks to model: the `go` command runs no module code while it fetches a module, and AISAI never runs `go build`. | Go is already a parsed language in AISAI, so no new engine is needed; `internal/sast/golang_test.go` confirms a Go rule fires on a module file | 2026-11-24 |
+| D19 | Go modules: checksum source | **Archive hash checked against `sum.golang.org` (`/lookup`) before extraction; the signed tree note is not yet verified.** Archives are refused with `registry.ErrChecksum`, which ends the audit instead of skipping the package. | The h1 hash matches the go tool (cross-checked in `internal/registry/golang_test.go`). Checking the note's signature against the published key is a follow-up; until then trust in the hash rests on HTTPS to sum.golang.org | 2026-11-24 |
+| D20 | Go modules: historical resolution | **Minimal version selection over the go.mod files of the reached modules, not the date-based rule used for npm, crates and PyPI.** The cutoff does not change the graph; it names any selected version published after it, which a build at that date could not have fetched. Every go.mod is checked against the sum database. | A Go build never picks by date, so a date rule would invent versions the go command would never select. `TestGoHistoricalTreeUsesMinimalVersionSelection` and `TestGoHistoricalTreeNamesWhatCannotHaveBeenFetched` cover it | 2026-11-24 |
 
 ## Open questions
 

@@ -26,9 +26,10 @@ const openAIHealthTimeout = 5 * time.Second
 // The API key is only ever sent as a bearer token; it is stripped from every
 // error string before the error leaves this package.
 type OpenAIProvider struct {
-	opts   Options
-	base   string
-	client *http.Client
+	opts    Options
+	base    string
+	client  *http.Client
+	circuit endpointCircuit
 }
 
 // NewOpenAICompat returns a provider for an OpenAI-compatible endpoint.
@@ -97,24 +98,26 @@ func (p *OpenAIProvider) do(ctx context.Context, method, path string, payload an
 			req.Header.Set(k, v)
 		}
 
-		resp, err := p.client.Do(req)
-		if err != nil {
-			lastErr = fmt.Errorf("openai: %s %s: %w", method, path, err)
-			if !sleepCtx(ctx, backoffDelay(attempt)) {
-				return nil, ctx.Err()
-			}
-			continue
+		generation, probe, allowed := p.circuit.begin(time.Now())
+		if !allowed {
+			return nil, errors.Join(lastErr, ErrCircuitOpen)
 		}
-		if resp.StatusCode >= 500 {
+		resp, err := p.client.Do(req)
+		failed := err != nil || retryableStatus(resp.StatusCode)
+		p.circuit.finish(generation, probe, time.Now(), failed, ctx.Err() != nil)
+		switch {
+		case err != nil:
+			lastErr = fmt.Errorf("openai: %s %s: %w", method, path, err)
+		case failed:
 			msg, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
 			resp.Body.Close()
 			lastErr = fmt.Errorf("openai: %s %s: %s: %s", method, path, resp.Status, p.safe(string(msg)))
-			if !sleepCtx(ctx, backoffDelay(attempt)) {
-				return nil, ctx.Err()
-			}
-			continue
+		default:
+			return resp, nil
 		}
-		return resp, nil
+		if attempt < openAIMaxAttempts && !sleepCtx(ctx, backoffDelay(attempt)) {
+			return nil, ctx.Err()
+		}
 	}
 	if lastErr == nil {
 		lastErr = errors.New("openai: request failed")

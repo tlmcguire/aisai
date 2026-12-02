@@ -34,8 +34,10 @@ func extractTarball(tarballPath, dst string) error {
 
 	lower := strings.ToLower(tarballPath)
 	switch {
-	case strings.HasSuffix(lower, ".zip"), strings.HasSuffix(lower, ".whl"):
+	case strings.HasSuffix(lower, ".zip"), strings.HasSuffix(lower, ".whl"), strings.HasSuffix(lower, ".jar"), strings.HasSuffix(lower, ".nupkg"):
 		return safeUnzip(f, dst)
+	case strings.HasSuffix(lower, ".gem"):
+		return extractGem(f, dst)
 	case strings.HasSuffix(lower, ".tar.gz"), strings.HasSuffix(lower, ".tgz"):
 		gz, err := gzip.NewReader(f)
 		if err != nil {
@@ -150,7 +152,12 @@ func safeUnzip(f *os.File, dst string) error {
 func isInterestingTextFile(name string) bool {
 	lower := strings.ToLower(name)
 	switch filepath.Ext(lower) {
-	case ".toml", ".cfg", ".ini", ".txt", ".json", ".yaml", ".yml", ".md", ".rst":
+	case ".toml", ".cfg", ".ini", ".txt", ".json", ".yaml", ".yml", ".md", ".rst", ".gemspec", ".ps1", ".nuspec", ".props", ".targets":
+		return true
+	}
+	// Go module manifests have no extension worth matching on.
+	switch filepath.Base(lower) {
+	case "go.mod", "go.sum", "pom.xml":
 		return true
 	}
 	return ast.IsSourceFile(lower)
@@ -178,7 +185,7 @@ func parseTree(dir, root, auditID string) ([]*ast.File, error) {
 			}
 			return nil
 		}
-		if !ast.IsSourceFile(info.Name()) {
+		if !info.Mode().IsRegular() || !ast.IsSourceFile(info.Name()) {
 			return nil
 		}
 		if info.Size() > maxParseFileBytes {

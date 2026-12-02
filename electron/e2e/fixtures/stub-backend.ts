@@ -81,7 +81,15 @@ function readFixtureFiles(): Map<string, FixtureFile> {
       const content = fs.readFileSync(abs, 'utf8');
       files.set(rel, {
         path: rel,
-        language: rel.endsWith('.py') ? 'python' : rel.endsWith('.md') ? 'markdown' : 'text',
+        language: rel.endsWith('.py')
+          ? 'python'
+          : rel.endsWith('.ts')
+            ? 'typescript'
+            : rel.endsWith('.go')
+              ? 'go'
+              : rel.endsWith('.md')
+                ? 'markdown'
+                : 'text',
         lines: content.split('\n'),
       });
     }

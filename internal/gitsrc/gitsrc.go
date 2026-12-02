@@ -130,6 +130,8 @@ type Options struct {
 	MaxBytes int64
 	// Timeout overrides CloneTimeout.
 	Timeout time.Duration
+	// RequireTag refuses a branch checkout even if its name matches Ref.
+	RequireTag bool
 }
 
 // ErrNoGit is returned when git is not installed.
@@ -138,6 +140,15 @@ var ErrNoGit = errors.New("git is not installed, so repositories cannot be clone
 // Clone checks out the repository's default branch (or Ref) into dest, which
 // must not exist yet.
 func Clone(ctx context.Context, repo Repo, dest string, opts Options) error {
+	if opts.RequireTag && !validRef(repo.Ref) {
+		return errors.New("a valid source tag is required")
+	}
+	if _, err := os.Lstat(dest); !errors.Is(err, os.ErrNotExist) {
+		if err == nil {
+			return errors.New("the clone destination already exists")
+		}
+		return err
+	}
 	gitPath, err := exec.LookPath("git")
 	if err != nil {
 		return ErrNoGit
@@ -171,15 +182,7 @@ func Clone(ctx context.Context, repo Repo, dest string, opts Options) error {
 	cmd := exec.CommandContext(ctx, gitPath, args...)
 	// Nothing from the user's own configuration (credential helpers, URL
 	// rewrites, hooks) may influence a clone of someone else's code.
-	cmd.Env = []string{
-		"PATH=" + os.Getenv("PATH"),
-		"HOME=" + os.TempDir(),
-		"GIT_TERMINAL_PROMPT=0",
-		"GIT_CONFIG_NOSYSTEM=1",
-		"GIT_CONFIG_GLOBAL=" + os.DevNull,
-		"GIT_ASKPASS=true",
-		"GIT_LFS_SKIP_SMUDGE=1",
-	}
+	cmd.Env = gitEnv()
 	var stderr limitedBuffer
 	cmd.Stderr = &stderr
 	if err := cmd.Start(); err != nil {
@@ -216,7 +219,32 @@ func Clone(ctx context.Context, repo Repo, dest string, opts Options) error {
 		}
 		return fmt.Errorf("git could not clone %s: %s", repo.Display(), stderr.summary())
 	}
+	if dirSize(dest) > opts.MaxBytes {
+		_ = os.RemoveAll(dest)
+		return fmt.Errorf("clone of %s exceeded the %d byte limit", repo.Display(), opts.MaxBytes)
+	}
+	if opts.RequireTag {
+		head, err := os.ReadFile(filepath.Join(dest, ".git", "HEAD"))
+		if err != nil || !detachedCommit.MatchString(strings.TrimSpace(string(head))) {
+			_ = os.RemoveAll(dest)
+			return fmt.Errorf("%s ref %q did not resolve to a tag checkout", repo.Display(), repo.Ref)
+		}
+	}
 	return nil
+}
+
+var detachedCommit = regexp.MustCompile(`^(?:[0-9a-f]{40}|[0-9a-f]{64})$`)
+
+func gitEnv() []string {
+	return []string{
+		"PATH=" + os.Getenv("PATH"),
+		"HOME=" + os.TempDir(),
+		"GIT_TERMINAL_PROMPT=0",
+		"GIT_CONFIG_NOSYSTEM=1",
+		"GIT_CONFIG_GLOBAL=" + os.DevNull,
+		"GIT_ASKPASS=true",
+		"GIT_LFS_SKIP_SMUDGE=1",
+	}
 }
 
 func dirSize(root string) int64 {

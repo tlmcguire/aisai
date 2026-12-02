@@ -11,7 +11,7 @@
  */
 
 import type { AppController } from '../app';
-import { SEVERITIES, type GraphEdge, type GraphNode, type Severity } from '../api/types';
+import { SEVERITIES, type AffectedRange, type GraphEdge, type GraphNode, type Severity } from '../api/types';
 import { h } from '../lib/dom';
 import { joinMessages, t, tn } from '../lib/i18n';
 import { icon } from '../lib/icons';
@@ -27,9 +27,18 @@ import {
   type VisNodeData,
 } from '../lib/vis';
 import { useAuditStore } from '../state/audit';
-import { packageLabel, sortAdvisories, useAdvisoryStore } from '../state/advisories';
+import { graphStats } from '../lib/graphStats';
+import { filterAdvisories, isMaliciousAdvisory, packageLabel, splitAdvisoriesByCutoff, useAdvisoryStore } from '../state/advisories';
 import { useUiStore } from '../state/ui';
 import { dependentsOf, findPath, matchPackage, useGraphStore } from '../state/graph';
+
+function affectedRangeLabel(range: AffectedRange): string {
+  if (range.exact) return range.exact;
+  return [
+    range.introduced && range.introduced !== '0' ? `≥ ${range.introduced}` : '',
+    range.fixed ? `< ${range.fixed}` : range.lastAffected ? `≤ ${range.lastAffected}` : range.limit ? `< ${range.limit}` : '',
+  ].filter(Boolean).join(', ') || t('graph.advisoryAllVersions');
+}
 
 /** The theme colours, read from the page so the graph follows light and dark. */
 function themeColors(): { fg: string; muted: string; bg: string; raised: string; border: string; borderStrong: string; accent: string } {
@@ -66,12 +75,27 @@ function nodeColor(node: GraphNode): VisColorSet {
 function nodeTooltip(node: GraphNode): HTMLElement {
   const role = node.root ? t('graph.role.studied') : node.direct ? t('graph.role.direct') : t('graph.role.transitive');
   const counts = joinMessages([tn('graph.finding', node.findingCount), tn('graph.advisory', node.vulnCount)], ' · ');
+  const reportedImport = node.sourceImport?.status;
+  const importStatus = reportedImport === 'imported' || reportedImport === 'not-imported' ? reportedImport : 'unknown';
   return h(
     'div',
     { class: 'graph-tip' },
     h('strong', { text: node.name }),
     h('span', { class: 'graph-tip-version', text: node.version }),
     h('div', { class: 'graph-tip-meta', text: role }),
+    node.resolution ? h('div', { class: 'graph-tip-meta', text: t('graph.resolutionBadge', { source: node.resolution }) }) : null,
+    node.resolutionReason ? h('div', { class: 'graph-tip-meta', text: node.resolutionReason }) : null,
+    node.sourceImport ? h('div', {
+      class: 'graph-tip-meta',
+      text: t('graph.sourceImport', { status: t(`graph.sourceImport.${importStatus}`) }),
+    }) : null,
+    node.sourceImport?.reason ? h('div', { class: 'graph-tip-meta', text: node.sourceImport.reason }) : null,
+    node.summary ? h('div', { class: 'graph-tip-meta', text: node.summary }) : null,
+    node.license ? h('div', { class: 'graph-tip-meta', text: t('graph.projectLicense', { license: node.license }) }) : null,
+    node.homepage ? h('div', { class: 'graph-tip-meta', text: node.homepage }) : null,
+    node.scorecard ? h('div', { class: 'graph-tip-meta', text: t('graph.projectScorecard', {
+      score: node.scorecard.overallScore.toFixed(1), date: node.scorecard.date.slice(0, 10),
+    }) }) : null,
     h('div', { class: 'graph-tip-meta', text: counts }),
     node.transitiveVulns
       ? h('div', { class: 'graph-tip-meta graph-tip-warn', text: tn('graph.vulnerablePackages', node.transitiveVulns) })
@@ -297,7 +321,7 @@ export interface GraphView {
   dispose: () => void;
 }
 
-export function createGraphView(_controller: AppController, container: HTMLElement): GraphView {
+export function createGraphView(controller: AppController, container: HTMLElement): GraphView {
   const canvas = h('div', { class: 'graph-canvas' });
   const status = h('div', { class: 'empty-state' }, t('graph.loading'));
 
@@ -346,11 +370,13 @@ export function createGraphView(_controller: AppController, container: HTMLEleme
   const exportPngButton = h('button', { class: 'tiny', type: 'button', title: t('graph.exportPng') }, 'PNG');
   const exportSvgButton = h('button', { class: 'tiny', type: 'button', title: t('graph.exportSvg') }, 'SVG');
 
-  // The expanded window shows the same graph with room to breathe.
+  // The expanded window shows the same graph with room to breathe. The button
+  // floats over the top-right corner of the graph itself, so it is found where
+  // the eye already is, and it stays transparent until it is pointed at.
   const expandButton = h(
     'button',
     {
-      class: 'tiny icon-button',
+      class: 'graph-expand',
       type: 'button',
       title: t('graph.expandTitle'),
       'aria-label': t('graph.expand'),
@@ -359,7 +385,70 @@ export function createGraphView(_controller: AppController, container: HTMLEleme
     icon('expand'),
   );
 
+  /* ---- historical cutoff (W13): the tree as it stood on a date ---- */
+  const cutoffInput = h('input', { type: 'date', class: 'cutoff-input', 'aria-label': t('graph.cutoffLabel') });
+  const cutoffApply = h('button', { class: 'tiny', type: 'button', title: t('graph.cutoffApplyTitle') }, t('graph.cutoffApply'));
+  const cutoffCurrent = h('button', { class: 'tiny ghost', type: 'button', title: t('graph.cutoffCurrentTitle') }, t('graph.cutoffCurrent'));
+  const cutoffStatus = h('div', { class: 'cutoff-status muted', 'aria-live': 'polite', text: '' });
+  const cutoffBox = h(
+    'div',
+    { class: 'cutoff-box' },
+    h(
+      'div',
+      { class: 'row' },
+      h('span', { class: 'row-label', text: t('graph.cutoffRowLabel') }),
+      cutoffInput,
+      cutoffApply,
+      cutoffCurrent,
+    ),
+    cutoffStatus,
+  );
+  let cutoffBusy = false;
+  const renderCutoff = (): void => {
+    const audit = useAuditStore.getState().current;
+    const local = !audit || audit.source === 'local' || audit.source === 'git';
+    cutoffInput.disabled = local || cutoffBusy;
+    cutoffApply.disabled = local || cutoffBusy;
+    cutoffCurrent.disabled = local || cutoffBusy || !audit?.historicalCutoff;
+    cutoffApply.textContent = cutoffBusy ? t('graph.cutoffBusy') : t('graph.cutoffApply');
+    if (audit?.historicalCutoff) {
+      const date = audit.historicalCutoff.slice(0, 10);
+      cutoffInput.value = date;
+      cutoffStatus.textContent = t('graph.cutoffShowing', { date });
+    } else if (audit?.historicalNote) {
+      cutoffStatus.textContent = t('graph.cutoffFallback', { reason: audit.historicalNote.replace(/^current, not historical: /, '') });
+    } else {
+      cutoffStatus.textContent = local && audit ? t('graph.cutoffUnavailable') : '';
+    }
+  };
+  const runCutoff = (work: () => Promise<void>): void => {
+    cutoffBusy = true;
+    renderCutoff();
+    work()
+      .catch((err: unknown) => {
+        cutoffStatus.textContent = err instanceof Error ? err.message : String(err);
+      })
+      .finally(() => {
+        cutoffBusy = false;
+        renderCutoff();
+      });
+  };
+  cutoffApply.addEventListener('click', () => {
+    const date = cutoffInput.value;
+    if (!date) {
+      cutoffStatus.textContent = t('graph.cutoffNeedDate');
+      return;
+    }
+    runCutoff(() => controller.setHistoricalCutoff(date));
+  });
+  cutoffCurrent.addEventListener('click', () => {
+    runCutoff(() => controller.clearHistoricalCutoff());
+  });
+  const unsubscribeCutoff = useAuditStore.subscribe(() => renderCutoff());
+  renderCutoff();
+
   const cycleBadge = h('span', { class: 'badge neutral', text: '' });
+  const resolutionBadge = h('span', { class: 'badge neutral', hidden: true, text: '' });
 
   const controls = h(
     'div',
@@ -368,6 +457,7 @@ export function createGraphView(_controller: AppController, container: HTMLEleme
     // The findings rail has its own severity row; the label tells the two apart.
     h('div', { class: 'row' }, h('span', { class: 'row-label', text: t('graph.filterLabel') }), ...severityChips),
     whyBox,
+    cutoffBox,
     pathResult,
     h(
       'div',
@@ -375,8 +465,6 @@ export function createGraphView(_controller: AppController, container: HTMLEleme
       h('span', { class: 'legend-item', text: t('graph.export') }),
       exportPngButton,
       exportSvgButton,
-      h('span', { class: 'grow' }),
-      expandButton,
     ),
   );
 
@@ -388,6 +476,7 @@ export function createGraphView(_controller: AppController, container: HTMLEleme
     ),
     h('span', { class: 'legend-item' }, h('span', { class: 'legend-swatch is-clean' }), t('graph.legendNothingFound')),
     h('span', { class: 'legend-item muted', text: t('graph.legendSize') }),
+    resolutionBadge,
     cycleBadge,
   );
 
@@ -432,7 +521,7 @@ export function createGraphView(_controller: AppController, container: HTMLEleme
     const adv = useAdvisoryStore.getState();
     const audit = useAuditStore.getState().current;
     const nodes = useGraphStore.getState().nodes;
-    const local = audit?.source === 'local';
+    const local = audit?.source === 'local' || audit?.source === 'git';
     vulnBox.hidden = !audit || audit.sourcesDeleted === true || nodes.length === 0;
     if (vulnBox.hidden) return;
     const unpinned = nodes.filter((n) => !n.root).length;
@@ -441,7 +530,7 @@ export function createGraphView(_controller: AppController, container: HTMLEleme
     vulnCount.className = `badge vuln-count ${adv.list.length ? 'bad' : 'neutral'}`;
 
     const check = (label: string): HTMLElement =>
-      h('button', { class: 'tiny primary', type: 'button', onclick: () => void _controller.checkDependencies() }, label);
+      h('button', { class: 'tiny primary', type: 'button', onclick: () => void controller.checkDependencies() }, label);
 
     if (adv.status === 'checking') {
       vulnBody.replaceChildren(h('p', { class: 'vuln-note', role: 'status' }, h('span', { class: 'spinner', 'aria-hidden': 'true' }), ' ', t('graph.checkingDependencies')));
@@ -465,15 +554,66 @@ export function createGraphView(_controller: AppController, container: HTMLEleme
       return;
     }
     if (!vulnTouched) vulnBox.open = true;
+    const cutoffIso = audit?.historicalCutoff;
+    const afterCutoffCount = cutoffIso ? splitAdvisoriesByCutoff(adv.list, cutoffIso).afterCutoff.length : 0;
+    const visible = filterAdvisories(adv.list, {
+      showWithdrawn: adv.showWithdrawn,
+      onlyReachable: adv.onlyReachable,
+      afterCutoffOnly: adv.afterCutoffOnly,
+      cutoffIso,
+    });
+    const withdrawnCount = adv.list.filter((a) => a.withdrawn).length;
+    const reachToggle = h(
+      'button',
+      {
+        class: `tiny ghost${adv.onlyReachable ? ' is-active' : ''}`,
+        type: 'button',
+        'aria-pressed': String(adv.onlyReachable),
+        onclick: () => useAdvisoryStore.getState().setOnlyReachable(!adv.onlyReachable),
+      },
+      t('graph.onlyReachable'),
+    );
+    const afterCutoffToggle = afterCutoffCount
+      ? h(
+          'button',
+          {
+            class: `tiny ghost${adv.afterCutoffOnly ? ' is-active' : ''}`,
+            type: 'button',
+            'aria-pressed': String(adv.afterCutoffOnly),
+            onclick: () => useAdvisoryStore.getState().setAfterCutoffOnly(!adv.afterCutoffOnly),
+          },
+          t('graph.publishedAfterCutoff', { n: afterCutoffCount }),
+        )
+      : null;
+    const withdrawnToggle = withdrawnCount
+      ? h(
+          'button',
+          {
+            class: `tiny ghost${adv.showWithdrawn ? ' is-active' : ''}`,
+            type: 'button',
+            'aria-pressed': String(adv.showWithdrawn),
+            onclick: () => useAdvisoryStore.getState().setShowWithdrawn(!adv.showWithdrawn),
+          },
+          t('graph.showWithdrawn', { n: withdrawnCount }),
+        )
+      : null;
     vulnBody.replaceChildren(
+      h('div', { class: 'vuln-filters' }, reachToggle, afterCutoffToggle, withdrawnToggle),
       h('ul', { class: 'vuln-list' },
-        ...sortAdvisories(adv.list).map((a) => {
+        ...visible.map((a) => {
           const via = a.via ?? [];
           const transitive = via.length > 1;
           const target = nodes.find((n) => n.id === a.package);
-          return h('li', { class: 'vuln-item' },
+          const malicious = isMaliciousAdvisory(a);
+          return h('li', { class: `vuln-item${malicious ? ' is-malicious' : ''}${a.withdrawn ? ' is-withdrawn' : ''}` },
             h('div', { class: 'vuln-head' },
+              malicious ? h('span', { class: 'badge bad', text: t('graph.maliciousLabel') }) : null,
               h('span', { class: `badge ${severityClass(a.severity)}`, text: severityLabel(a.severity) }),
+              a.label ? h('span', { class: 'badge neutral', text: a.label }) : null,
+              a.newSince ? h('span', { class: 'badge neutral', text: t('graph.advisoryNewSince', { date: new Date(a.newSince).toLocaleDateString() }) }) : null,
+              a.kev ? h('span', { class: 'badge bad', title: `CISA KEV (${a.kev.listedOn})`, text: 'KEV' }) : null,
+              a.epss ? h('span', { class: 'badge neutral', title: `EPSS ${(a.epss.score * 100).toFixed(1)}% (${a.epss.date})`, text: `EPSS ${Math.round(a.epss.score * 100)}%` }) : null,
+              a.reach ? h('span', { class: 'badge neutral', title: a.reach.reason ?? a.reach.level, text: a.reach.status }) : null,
               a.url && /^https?:\/\//.test(a.url)
                 ? h('button', { class: 'link-button vuln-id', type: 'button', title: t('graph.openAdvisory'), onclick: () => void window.aisai.openExternal(a.url as string) }, a.id)
                 : h('span', { class: 'vuln-id', text: a.id }),
@@ -486,6 +626,50 @@ export function createGraphView(_controller: AppController, container: HTMLEleme
               }, packageLabel(a.package)),
             ),
             a.summary ? h('div', { class: 'vuln-summary-text', text: a.summary }) : null,
+            a.affected ? h('div', { class: 'vuln-fix muted', text: t('graph.advisoryAffectedRange', {
+              range: affectedRangeLabel(a.affected), source: a.affected.source,
+            }) }) : null,
+            a.records?.length
+              ? h('details', { class: 'vuln-fix' },
+                  h('summary', { text: t('graph.advisorySourceRecords') }),
+                  h('ul', {}, ...a.records.map((record) =>
+                    h('li', {}, joinMessages([
+                      record.source,
+                      record.id,
+                      record.version ?? '',
+                      record.ranges?.map(affectedRangeLabel).join('; ') ?? '',
+                      record.severity?.join(', ') ?? '',
+                      record.modified
+                        ? t('graph.advisorySourceModified', { date: record.modified })
+                        : record.published
+                          ? t('graph.advisorySourcePublished', { date: record.published })
+                          : '',
+                    ].filter(Boolean), t('toolbar.dotSeparator'))),
+                  )),
+                )
+              : null,
+
+            a.reach?.callPath?.length
+              ? h('div', { class: 'vuln-fix muted', text: a.reach.callPath.join(' → ') })
+              : null,
+            a.reach?.reason
+              ? h('div', { class: 'vuln-fix muted', text: a.reach.reason })
+              : null,
+            a.evidence?.length
+              ? h('details', { class: 'vuln-fix' },
+                  h('summary', { text: t('graph.advisoryEvidence') }),
+                  h('ul', {}, ...a.evidence.map((item) => {
+                    const location = item.line ? `${item.file}:${item.line}` : item.file;
+                    return h('li', {},
+                      item.file.startsWith('pkgs/')
+                        ? h('button', { type: 'button', class: 'link-button', text: location,
+                            onclick: () => void controller.openFile(item.file, item.line) })
+                        : location,
+                      location ? ' · ' : '',
+                      item.note);
+                  })),
+                )
+              : null,
             via.length
               ? h('div', { class: 'vuln-via' },
                   h('span', { class: 'muted' }, transitive ? t('graph.pulledInBy') : t('graph.directDependency'), transitive ? ' ' : null),
@@ -511,11 +695,58 @@ export function createGraphView(_controller: AppController, container: HTMLEleme
     if (state.nodes !== previous.nodes) renderVulns();
   });
   const unsubscribeVulnAudit = useAuditStore.subscribe((state, previous) => {
-    if (state.current !== previous.current) {
+    if (state.current?.id !== previous.current?.id) {
       vulnTouched = false;
       vulnBox.open = false;
-      renderVulns();
     }
+    if (state.current !== previous.current) renderVulns();
+  });
+
+  const notificationsBody = h('div', { class: 'vuln-body', 'aria-live': 'polite' });
+  const unreadCount = h('span', { class: 'badge neutral', hidden: true });
+  const notificationsBox = h('details', { class: 'vuln-box' },
+    h('summary', { class: 'vuln-summary' }, t('graph.advisoryNotifications'), ' ', unreadCount),
+    notificationsBody,
+  );
+  const renderNotifications = async (): Promise<void> => {
+    try {
+      const notices = await controller.advisoryNotifications();
+      if (destroyed) return;
+      const unread = notices.filter((notice) => !notice.read).length;
+      unreadCount.hidden = unread === 0;
+      unreadCount.textContent = String(unread);
+      if (!notificationsBox.open) return;
+      const markRead = unread > 0
+        ? h('button', { class: 'tiny ghost', type: 'button', onclick: () => {
+          void controller.markAdvisoryNotificationsRead()
+            .then(renderNotifications)
+            .catch((error: unknown) => {
+              notificationsBody.textContent = error instanceof Error ? error.message : String(error);
+            });
+        } }, t('graph.markNotificationsRead'))
+        : null;
+      notificationsBody.replaceChildren(...(notices.length ? [
+        h('ul', { class: 'vuln-list' }, ...notices.map((notice) =>
+          h('li', { class: 'vuln-item' }, h('div', { class: 'vuln-head' },
+            h('span', { class: `badge ${severityClass(notice.severity)}`, text: severityLabel(notice.severity) }),
+            h('button', { class: 'link-button vuln-id', type: 'button', onclick: () => void controller.selectAudit(notice.auditId) }, notice.advisoryId),
+            h('span', { text: notice.auditName }),
+            h('time', { datetime: notice.date, text: new Date(notice.date).toLocaleString() }),
+          )),
+        )),
+        ...(markRead ? [markRead] : []),
+      ] : [h('p', { class: 'vuln-note', text: t('graph.noAdvisoryNotifications') })]));
+    } catch (error: unknown) {
+      if (!destroyed && notificationsBox.open) notificationsBody.textContent = error instanceof Error ? error.message : String(error);
+    }
+  };
+  notificationsBox.addEventListener('toggle', () => {
+    if (notificationsBox.open) void renderNotifications();
+  });
+  const onAdvisoryNotice = (): void => { void renderNotifications(); };
+  window.addEventListener('aisai:advisory-notice', onAdvisoryNotice);
+  const unsubscribeNotices = useAdvisoryStore.subscribe((state, previous) => {
+    if (state.status === 'ready' && state.list !== previous.list) void renderNotifications();
   });
 
   const listBody = h('ul', { class: 'graph-list', 'aria-label': t('graph.packageListLabel') });
@@ -573,7 +804,26 @@ export function createGraphView(_controller: AppController, container: HTMLEleme
 
   canvas.dataset.tour = 'graph';
   whyBox.dataset.tour = 'why';
-  container.append(controls, canvas, status, vulnBox, listBox, legend);
+  // The counts above the canvas; hidden when the setting is off or no graph is shown.
+  const statsLine = h('div', { class: 'graph-stats muted', 'aria-live': 'polite' });
+  const renderStats = (): void => {
+    const { nodes, edges } = useGraphStore.getState();
+    const on = useUiStore.getState().showGraphStats && nodes.length > 0;
+    statsLine.hidden = !on;
+    if (!on) return;
+    const s = graphStats(nodes, edges);
+    statsLine.textContent = t('graph.statsLine', { ...s });
+  };
+  container.append(controls, statsLine, canvas, status, vulnBox, notificationsBox, listBox, legend);
+  const unsubscribeStats = useGraphStore.subscribe((state, previous) => {
+    if (state.nodes !== previous.nodes || state.edges !== previous.edges) renderStats();
+  });
+  const unsubscribeStatsPref = useUiStore.subscribe((state, previous) => {
+    if (state.showGraphStats !== previous.showGraphStats) renderStats();
+  });
+  renderStats();
+  // Shown from the start, so the empty graph can be opened in the big window too.
+  canvas.append(expandButton);
   renderVulns();
 
   let network: VisNetwork | null = null;
@@ -582,6 +832,7 @@ export function createGraphView(_controller: AppController, container: HTMLEleme
   let destroyed = false;
 
   const applyFilters = (): void => {
+    renderStats();
     if (!nodeSet) return;
     const state = useGraphStore.getState();
     nodeSet.update(dependencyFilterUpdates(state));
@@ -635,6 +886,19 @@ export function createGraphView(_controller: AppController, container: HTMLEleme
 
     applyFilters();
 
+    const curAudit = useAuditStore.getState().current;
+    if (curAudit?.historicalCutoff) {
+      resolutionBadge.hidden = false;
+      resolutionBadge.textContent = t('graph.resolutionHistorical', {
+        date: curAudit.historicalCutoff.slice(0, 10),
+        strategy: curAudit.historicalStrategy || 'historical',
+      });
+    } else if (curAudit?.resolutionSource) {
+      resolutionBadge.hidden = false;
+      resolutionBadge.textContent = t('graph.resolutionBadge', { source: curAudit.resolutionSource });
+    } else {
+      resolutionBadge.hidden = true;
+    }
     cycleBadge.textContent = state.cycleCount
       ? tn('graph.dependencyCycles', state.cycleCount)
       : t('graph.noDependencyCycles');
@@ -873,6 +1137,10 @@ export function createGraphView(_controller: AppController, container: HTMLEleme
     // The expanded window has a search box of its own, and both write to
     // the same store, so the boxes follow each other.
     if (searchInput.value !== state.search) searchInput.value = state.search;
+    if (state.selectedId !== previous.selectedId) {
+      network?.selectNodes(state.selectedId ? [state.selectedId] : []);
+      highlightNeighbourhood(state.selectedId);
+    }
     if (state.nodes !== previous.nodes || state.edges !== previous.edges) {
       renderData();
       return;
@@ -890,6 +1158,8 @@ export function createGraphView(_controller: AppController, container: HTMLEleme
     .then(() => {
       if (destroyed) return;
       const created = createNetwork(canvas, [], [], dependencyNetworkOptions());
+      // Added after the network so the canvas library cannot push it out of view.
+      canvas.append(expandButton);
       network = created.network;
       // Once the layout has settled, stop the simulation and glide the view to fit.
       network.on('stabilizationIterationsDone', () => {
@@ -928,10 +1198,15 @@ export function createGraphView(_controller: AppController, container: HTMLEleme
       destroyed = true;
       unsubscribeList();
       unsubscribeVulns();
+      unsubscribeNotices();
+      window.removeEventListener('aisai:advisory-notice', onAdvisoryNotice);
       unsubscribeVulnGraph();
       unsubscribeVulnAudit();
       unsubscribe();
       unsubscribeTheme();
+      unsubscribeCutoff();
+      unsubscribeStats();
+      unsubscribeStatsPref();
       network?.destroy();
       network = null;
     },

@@ -10,6 +10,7 @@
 import { create } from 'zustand';
 
 import type { Graph, GraphEdge, GraphNode, Severity } from '../api/types';
+import { purlName } from '../api/types';
 
 export interface GraphState {
   nodes: GraphNode[];
@@ -103,17 +104,32 @@ export function dependentsOf(edges: GraphEdge[], id: string): string[] {
  */
 export function packageNameFromQuery(raw: string): string {
   let q = raw.trim().replace(/^['"`]+|['"`]+$/g, '');
+  const gem = /^gem\s+['"]([\w.-]+)['"]/i.exec(q);
+  const nuget = /^<PackageReference\b[^>]*\sInclude\s*=\s*['"]([\w.-]+)['"]/i.exec(q);
+  if (gem) return gem[1];
+  if (nuget) return nuget[1];
+  q = q.replace(/^(?:require\s+|composer\s+require\s+)/i, '');
+  const composerRequirement = /^([\w.-]+\/[\w.-]+):\s*\S/.exec(q);
+  const mavenCoordinate = /^([\w.-]+:[\w.-]+):\s*\S/.exec(q);
+  if (composerRequirement) return composerRequirement[1];
+  if (mavenCoordinate) return mavenCoordinate[1];
   // An index or registry page.
-  const page = /(?:pypi\.org\/project|npmjs\.com\/package|crates\.io\/crates|pkg\.go\.dev)\/((?:@[^/]+\/)?[^/?#]+)/i.exec(q);
-  if (page) q = decodeURIComponent(page[1]);
+  const mavenPage = /(?:central\.sonatype\.com|mvnrepository\.com)\/artifact\/([^/?#]+)\/([^/?#]+)/i.exec(q);
+  const namespacedPage = /(?:pkg\.go\.dev|packagist\.org\/packages)\/([^?#]+)/i.exec(q);
+  const page = /(?:pypi\.org\/project|npmjs\.(?:com|org)\/package|crates\.io\/crates|rubygems\.org\/gems|nuget\.org\/packages)\/((?:@[^/]+\/)?[^/?#]+)/i.exec(q);
+  q = mavenPage ? `${mavenPage[1]}:${mavenPage[2]}` : namespacedPage?.[1] ?? page?.[1] ?? q;
   // A package URL: pkg:type/namespace/name@version?qualifiers
-  const purl = /^pkg:[a-z0-9.+-]+\/(.+)$/i.exec(q);
+  const purl = /^pkg:([a-z0-9.+-]+)\/(.+)$/i.exec(q);
   if (purl) {
-    q = purl[1].split(/[?#]/)[0];
-    q = q.replace(/@[^@/]*$/, '');
-    const parts = q.split('/');
-    q = parts.length > 1 && parts[0].startsWith('%40') ? `@${parts.slice(-2).join('/').replace(/^%40/, '')}` : parts[parts.length - 1];
-    q = decodeURIComponent(q);
+    q = purlName(q.split(/[?#]/, 1)[0]);
+    if (purl[1].toLowerCase() === 'maven') q = q.replace('/', ':');
+  }
+  if (mavenPage || namespacedPage || page || purl) {
+    try {
+      q = decodeURIComponent(q).replace(/\/+$/, '');
+    } catch {
+      return '';
+    }
   }
   q = q.split(';')[0]; // environment markers
   q = q.replace(/\[.*?\]/g, ''); // extras
@@ -219,11 +235,12 @@ export const useGraphStore = create<GraphState>((set) => ({
   path: [],
   cycleCount: 0,
   setGraph: (graph) =>
-    set({
+    set((state) => ({
       nodes: graph.nodes ?? [],
       edges: graph.edges ?? [],
+      selectedId: graph.nodes?.some((node) => node.id === state.selectedId) ? state.selectedId : null,
       cycleCount: countCycles(graph.edges ?? []),
-    }),
+    })),
   select: (selectedId) => set({ selectedId }),
   setSearch: (search) => set({ search }),
   toggleSeverity: (severity) =>

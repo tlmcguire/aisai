@@ -12,6 +12,7 @@ import type { AppController } from '../app';
 import { h } from '../lib/dom';
 import { icon, type IconName } from '../lib/icons';
 import { t, type MessageKey } from '../lib/i18n';
+import { findFileLinks } from '../lib/problemMatcher';
 import { useAuditStore } from '../state/audit';
 import { useDebugStore, type DebugState, type DebugVariable } from '../state/debug';
 import { useWorkspaceStore } from '../state/workspace';
@@ -192,14 +193,37 @@ export function createDebugPanel(controller: AppController): DebugPanel {
 
   let renderedConsole: DebugState['console'] | null = null;
 
+  const linkifyConsoleLine = (raw: string): Node[] => {
+    const links = findFileLinks(raw);
+    if (!links.length) return [document.createTextNode(raw)];
+    const nodes: Node[] = [];
+    let pos = 0;
+    for (const m of links) {
+      if (m.start > pos) nodes.push(document.createTextNode(raw.slice(pos, m.start)));
+      nodes.push(
+        h('button', {
+          class: 'debug-file-link',
+          type: 'button',
+          title: `${m.file}:${m.line}`,
+          onclick: () => void controller.openFile(m.file, m.line),
+          text: raw.slice(m.start, m.end),
+        }),
+      );
+      pos = m.end;
+    }
+    if (pos < raw.length) nodes.push(document.createTextNode(raw.slice(pos)));
+    return nodes;
+  };
+
   const renderConsole = (state: DebugState): void => {
     if (renderedConsole === state.console) return;
     renderedConsole = state.console;
     const atBottom = output.scrollHeight - output.scrollTop - output.clientHeight < 24;
     output.replaceChildren(
-      ...state.console.map((line) =>
-        h('pre', { class: `debug-line is-${line.kind}`, text: line.kind === 'input' ? `› ${line.text}` : line.text }),
-      ),
+      ...state.console.map((line) => {
+        const display = line.kind === 'input' ? `› ${line.text}` : line.text;
+        return h('pre', { class: `debug-line is-${line.kind}` }, ...linkifyConsoleLine(display));
+      }),
     );
     if (atBottom) output.scrollTop = output.scrollHeight;
   };
@@ -262,8 +286,23 @@ export function createDebugPanel(controller: AppController): DebugPanel {
     }
     if (state.status === 'paused' && state.reason === 'exception' && state.description) {
       notice.hidden = false;
-      notice.className = 'debug-notice is-error';
-      notice.textContent = state.description;
+      notice.className = 'debug-notice is-error is-exception';
+      const prevBtn = h('button', {
+        class: 'ghost tiny',
+        type: 'button',
+        disabled: state.frame <= 0,
+        onclick: () => controller.debugSelectFrame(state.frame - 1),
+      }, t('problems.prevFrame'));
+      const nextBtn = h('button', {
+        class: 'ghost tiny',
+        type: 'button',
+        disabled: state.frame >= state.frames.length - 1,
+        onclick: () => controller.debugSelectFrame(state.frame + 1),
+      }, t('problems.nextFrame'));
+      notice.replaceChildren(
+        h('span', { class: 'debug-exception-text', text: state.description }),
+        h('span', { class: 'debug-exception-nav' }, prevBtn, nextBtn),
+      );
     }
 
     stackList.replaceChildren(

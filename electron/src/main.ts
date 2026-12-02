@@ -13,8 +13,11 @@ import './styles/app.css';
 import './state/prefs';
 
 import { ApiClient } from './api/client';
+import { initTauriBridge } from './api/tauri-bridge';
 import { AppController } from './app';
 import { relocalize, useLocaleStore } from './lib/i18n';
+import { scheduleUpdateChecks } from './lib/updateChecks';
+import { useUiStore } from './state/ui';
 import { createErrorScreen } from './views/errorScreen';
 import { createLayout } from './views/layout';
 
@@ -30,8 +33,11 @@ document.documentElement.classList.add(
   /Macintosh|Mac OS X/.test(ua) ? 'platform-mac' : /Windows/.test(ua) ? 'platform-win' : 'platform-linux',
 );
 
+await initTauriBridge();
+
 const client = new ApiClient({ bridge: window.aisai });
 const controller = new AppController(client);
+const stopUpdateChecks = scheduleUpdateChecks(window.aisai, useUiStore);
 
 const layout = createLayout(controller, root);
 
@@ -50,6 +56,7 @@ useLocaleStore.subscribe((state, previous) => {
     // A title that was made up from a button's own text can only be filled
     // in once the new text has arrived.
     refreshTooltips();
+    if (window.__TAURI__) window.aisai.setLocale(state.locale);
   });
 });
 
@@ -80,6 +87,7 @@ if (client.ready) {
 }
 
 window.addEventListener('beforeunload', () => {
+  stopUpdateChecks();
   controller.dispose();
   layout.dispose();
   errorScreen.dispose();

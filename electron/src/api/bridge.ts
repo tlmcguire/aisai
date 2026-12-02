@@ -35,6 +35,7 @@ export interface BackendStatus {
   /** Human readable, already sanitised for display. */
   message: string;
   version?: string;
+  offline?: boolean;
 }
 
 /** Client → server WebSocket messages (docs/API.md). */

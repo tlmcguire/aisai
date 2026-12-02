@@ -85,12 +85,22 @@ func PackageURL(name, version string) PURL {
 
 // PackageURLFor builds a PURL for a package of any ecosystem
 // (pkg:<ecosystem>/<name>@<version>). The name is lower-cased, which is how
-// PyPI and crates.io treat names; npm names are lower-case by rule.
+// PyPI and crates.io treat names; npm names are lower-case by rule. Go module
+// paths, RubyGems names, and Maven coordinates keep their original case.
+// Maven accepts the group:artifact spelling used by OSV and stores the group
+// as the PURL namespace.
 func PackageURLFor(ecosystem, name, version string) PURL {
 	if ecosystem == "" {
 		ecosystem = "pypi"
 	}
-	s := "pkg:" + ecosystem + "/" + strings.ToLower(name)
+	switch ecosystem {
+	case "maven":
+		name = strings.Replace(name, ":", "/", 1)
+	case "golang", "gem":
+	default:
+		name = strings.ToLower(name)
+	}
+	s := "pkg:" + ecosystem + "/" + name
 	if version != "" {
 		s += "@" + version
 	}
@@ -154,8 +164,12 @@ type Advisory struct {
 	Summary  string   `json:"summary"`
 	Severity Severity `json:"severity"`
 	CWE      []string `json:"cwe,omitempty"`
-	FixedIn  []string `json:"fixedIn,omitempty"`
-	URL      string   `json:"url,omitempty"`
+	// CVSSVector and CVSSScore are the CVSS base metrics NVD gives for a CVE
+	// (W15); empty when no source gave them.
+	CVSSVector string   `json:"cvssVector,omitempty"`
+	CVSSScore  float64  `json:"cvssScore,omitempty"`
+	FixedIn    []string `json:"fixedIn,omitempty"`
+	URL        string   `json:"url,omitempty"`
 	// Package is the PURL of the package the advisory affects. It is empty
 	// in a flat list that is not scoped to an audit.
 	Package PURL `json:"package,omitempty"`
@@ -165,33 +179,169 @@ type Advisory struct {
 	// directly; more means it is a transitive dependency, and the chain
 	// says which direct dependency to update.
 	Via []string `json:"via,omitempty"`
+	// Aliases are the other identifiers databases use for the same
+	// vulnerability, e.g. a CVE id next to a GHSA id.
+	Aliases []string `json:"aliases,omitempty"`
+	// Sources lists every advisory database this record was merged from.
+	// Source names the primary one.
+	Sources []string         `json:"sources,omitempty"`
+	Records []AdvisoryRecord `json:"records,omitempty"`
+	// Affected is the most specific source statement covering this release.
+	// Each source keeps its original statements in Records.
+	Affected *AffectedRange `json:"affected,omitempty"`
+	// Published and Modified are the record dates as the source reports
+	// them (RFC 3339), when the source provides them.
+	Published string `json:"published,omitempty"`
+	Modified  string `json:"modified,omitempty"`
+	// Withdrawn reports that the source withdrew the advisory.
+	Withdrawn bool `json:"withdrawn,omitempty"`
+	// Symbols are the functions or modules the source names as affected,
+	// when it names them. Reachability classification (W11) consumes them.
+	Symbols []string `json:"symbols,omitempty"`
+	// SymbolSource is where Symbols came from: "osv", "ghsa" or
+	// "go-vuln-db". It is empty when Symbols is empty.
+	SymbolSource string `json:"symbolSource,omitempty"`
+	// Kind separates the risk kinds the UI shows: "cve" for a known
+	// vulnerability, "malicious" for a package signal (W12). Empty means
+	// "cve", so older records keep working.
+	Kind string `json:"kind,omitempty"`
+	// Evidence holds the file-and-line evidence behind a malicious-package
+	// signal; it is empty for CVE records.
+	Evidence []AdvisoryEvidence `json:"evidence,omitempty"`
+	// EPSS and KEV are exploitation-likelihood signals (W15), when fetched.
+	EPSS *EPSS `json:"epss,omitempty"`
+	KEV  *KEV  `json:"kev,omitempty"`
+	// Reach is the reachability classification of the advisory's symbols
+	// against the audited code (W11).
+	Reach *AdvisoryReach `json:"reach,omitempty"`
+	// NewSince is the time of the first re-check that found this advisory
+	// for the package. It is zero for advisories present since the first
+	// lookup of the audit.
+	NewSince time.Time `json:"newSince,omitzero"`
+	// Label says which version the advisory applies to in the check that
+	// found it: the audited version (historical tree) or the current version.
+	Label string `json:"label,omitempty"`
+}
+
+// SkippedNode is a dependency that was not turned into a graph node, with
+// the reason: "git", "path", "url" or "unresolved-range".
+type SkippedNode struct {
+	Ecosystem string `json:"ecosystem"`
+	Name      string `json:"name"`
+	// Version is the requirement or reference as written in the manifest.
+	Version string `json:"version,omitempty"`
+	Reason  string `json:"reason"`
+	Note    string `json:"note,omitempty"`
+}
+
+// AdvisoryReach is the result of reachability analysis (W11) for one
+// advisory: whether the vulnerable symbols are actually used by the
+// audited code.
+type AdvisoryReach struct {
+	// Level is the deepest analysis performed: "import", "symbol" or
+	// "call".
+	Level string `json:"level"`
+	// Status is the classification at that level:
+	//   import: "imported" | "not-imported" | "unknown"
+	//   symbol: "referenced" | "not-referenced" | "unknown"
+	//   call:   "reachable" | "unreachable" | "unknown"
+	Status string `json:"status"`
+	// Reason explains an "unknown" or any claim of "unreachable".
+	Reason string `json:"reason,omitempty"`
+	// CallPath is the shortest path from an entry point to a vulnerable
+	// symbol, as file:line steps, when call-level analysis found one.
+	CallPath []string `json:"callPath,omitempty"`
+}
+
+// AdvisoryRecord preserves provenance after advisories are combined by alias.
+type AdvisoryRecord struct {
+	Source     string          `json:"source"`
+	ID         string          `json:"id"`
+	Published  string          `json:"published,omitempty"`
+	Modified   string          `json:"modified,omitempty"`
+	Severity   []string        `json:"severity,omitempty"`
+	Version    string          `json:"version,omitempty"`
+	ObservedAt time.Time       `json:"observedAt,omitzero"`
+	Ranges     []AffectedRange `json:"ranges,omitempty"`
+}
+
+// AffectedRange states the version or interval reported by one advisory source.
+type AffectedRange struct {
+	Source     string `json:"source"`
+	Exact      string `json:"exact,omitempty"`
+	Introduced string `json:"introduced,omitempty"`
+	Fixed      string `json:"fixed,omitempty"`
+	Last       string `json:"lastAffected,omitempty"`
+	Limit      string `json:"limit,omitempty"`
+}
+
+// AdvisoryEvidence is one concrete observation behind a malicious-package
+// signal: the file and line where the behaviour was seen.
+type AdvisoryEvidence struct {
+	File string `json:"file"`
+	Line int    `json:"line,omitempty"`
+	Note string `json:"note"`
+}
+
+// EPSS is the Exploit Prediction Scoring System score for one CVE.
+type EPSS struct {
+	Score      float64 `json:"score"`
+	Percentile float64 `json:"percentile"`
+	// Date is the date of the EPSS snapshot the score came from.
+	Date string `json:"date"`
+}
+
+// KEV reports that a CVE is listed in the CISA Known Exploited
+// Vulnerabilities catalog.
+type KEV struct {
+	// ListedOn is the date the CVE entered the catalog.
+	ListedOn string `json:"listedOn"`
+}
+
+// ProjectScorecard records the OpenSSF point-in-time project assessment.
+type ProjectScorecard struct {
+	Date         string  `json:"date"`
+	OverallScore float64 `json:"overallScore"`
 }
 
 // Package is one node of the dependency graph.
 type Package struct {
-	PURL      PURL   `json:"purl"`
-	Name      string `json:"name"`
-	Version   string `json:"version"`
-	Ecosystem string `json:"ecosystem"`
-	Direct    bool   `json:"direct"`
-	LocalPath string `json:"localPath,omitempty"`
-	Summary   string `json:"summary,omitempty"`
-	License   string `json:"license,omitempty"`
-	Homepage  string `json:"homepage,omitempty"`
+	PURL      PURL              `json:"purl"`
+	Name      string            `json:"name"`
+	Version   string            `json:"version"`
+	Ecosystem string            `json:"ecosystem"`
+	Direct    bool              `json:"direct"`
+	LocalPath string            `json:"localPath,omitempty"`
+	Summary   string            `json:"summary,omitempty"`
+	License   string            `json:"license,omitempty"`
+	Homepage  string            `json:"homepage,omitempty"`
+	Scorecard *ProjectScorecard `json:"scorecard,omitempty"`
 	// Source is where a locked package comes from: "registry", "git" or
 	// "path". Only a registry package can be looked up in an advisory database.
-	Source          string     `json:"source,omitempty"`
+	Source string `json:"source,omitempty"`
+	// Resolution is how this node's version was established: "lockfile",
+	// "manifest", "range" (a range resolved to a version), "registry"
+	// (resolved live), "historical" (resolved at the audit's cutoff date)
+	// or "git"/"path" (matching Source).
+	Resolution       string `json:"resolution,omitempty"`
+	ResolutionReason string `json:"resolutionReason,omitempty"`
+	// Yanked reports that the registry yanked the version this node pins.
+	Yanked          bool       `json:"yanked,omitempty"`
 	Vulnerabilities []Advisory `json:"vulnerabilities,omitempty"`
 	MaxSeverity     Severity   `json:"maxSeverity"`
 }
 
 // GraphNode is a renderable dependency node.
 type GraphNode struct {
-	ID      PURL   `json:"id"`
-	Label   string `json:"label"`
-	Name    string `json:"name"`
-	Version string `json:"version"`
-	Direct  bool   `json:"direct"`
+	ID        PURL              `json:"id"`
+	Label     string            `json:"label"`
+	Name      string            `json:"name"`
+	Version   string            `json:"version"`
+	Direct    bool              `json:"direct"`
+	Summary   string            `json:"summary,omitempty"`
+	License   string            `json:"license,omitempty"`
+	Homepage  string            `json:"homepage,omitempty"`
+	Scorecard *ProjectScorecard `json:"scorecard,omitempty"`
 	// Root marks the package being studied: the one the audit was started on.
 	Root         bool     `json:"root,omitempty"`
 	MaxSeverity  Severity `json:"maxSeverity"`
@@ -201,26 +351,49 @@ type GraphNode struct {
 	// one in the graph (not counting itself), so a direct dependency that
 	// brings in a vulnerable package shows it.
 	TransitiveVulns int `json:"transitiveVulns,omitempty"`
+	// Resolution passes the node's resolution source through for rendering
+	// (see Package.Resolution).
+	Resolution       string `json:"resolution,omitempty"`
+	ResolutionReason string `json:"resolutionReason,omitempty"`
+	// SourceImport records root-source import evidence for this dependency.
+	SourceImport *SourceImport `json:"sourceImport,omitempty"`
+}
+
+// SourceImport describes import-level evidence independently of any advisory.
+type SourceImport struct {
+	Status string `json:"status"`
+	Reason string `json:"reason,omitempty"`
 }
 
 // GraphEdge is a dependency relationship from dependent to dependency.
 type GraphEdge struct {
 	Source PURL `json:"source"`
 	Target PURL `json:"target"`
+	// Kind is where this edge was recorded: "lockfile" (a lockfile lists
+	// it), "manifest" (a manifest declares it), "registry" (a live
+	// resolution reported it) or "inferred" (it was synthesized because
+	// nothing else recorded it).
+	Kind string `json:"kind,omitempty"`
+	// From names the file or service the edge came from: a lockfile or
+	// manifest name, "deps.dev", "registry.npmjs.org", "index.crates.io"
+	// or "inferred".
+	From string `json:"from,omitempty"`
 }
 
 // Graph is the full dependency graph for an audit.
 type Graph struct {
-	Nodes []GraphNode `json:"nodes"`
-	Edges []GraphEdge `json:"edges"`
+	Cycles [][]PURL    `json:"cycles,omitempty"`
+	Nodes  []GraphNode `json:"nodes"`
+	Edges  []GraphEdge `json:"edges"`
 }
 
 // Evidence captures why a finding was reported.
 type Evidence struct {
-	Source string   `json:"source,omitempty"`
-	Sink   string   `json:"sink,omitempty"`
-	Flow   []string `json:"flow,omitempty"`
-	Note   string   `json:"note,omitempty"`
+	PromptVersion string   `json:"promptVersion,omitempty"`
+	Source        string   `json:"source,omitempty"`
+	Sink          string   `json:"sink,omitempty"`
+	Flow          []string `json:"flow,omitempty"`
+	Note          string   `json:"note,omitempty"`
 }
 
 // Reachability describes whether a finding's sink is reachable from an entry point.
@@ -343,6 +516,41 @@ type Audit struct {
 	// SkippedRepos lists nested repositories (worktrees, submodules, copies)
 	// that were left out of a local folder's audit.
 	SkippedRepos []string `json:"skippedRepos,omitempty"`
+	// ResolutionSource is the level used to build the dependency tree:
+	// "lockfile", "go-mod", "manifest", "registry" (a live fallback
+	// resolution) or "root" (only the root is known).
+	ResolutionSource string `json:"resolutionSource,omitempty"`
+	// Conflicts lists packages that appear at more than one version in the
+	// tree, as "name: v1, v2".
+	Conflicts []string `json:"conflicts,omitempty"`
+	// SkippedNodes are dependencies that did not become graph nodes, with
+	// the reason for each.
+	SkippedNodes []SkippedNode `json:"skippedNodes,omitempty"`
+	// HistoricalCutoff is the RFC 3339 date the tree was resolved at, when
+	// the audit used historical resolution (W13); empty for a current tree.
+	HistoricalCutoff string `json:"historicalCutoff,omitempty"`
+	// HistoricalStrategy names the per-ecosystem resolution strategy that
+	// produced the historical tree.
+	HistoricalStrategy string `json:"historicalStrategy,omitempty"`
+	// HistoricalNote says why a historical resolution was not used, when it
+	// was asked for: the audit then shows "current, not historical".
+	HistoricalNote string `json:"historicalNote,omitempty"`
+	// HistoricalNodes is the historical tree, one entry per package, with the
+	// reason each version was chosen.
+	HistoricalNodes []HistoricalNode `json:"historicalNodes,omitempty"`
+	// HistoricalNotes names what the historical resolution ignored.
+	HistoricalNotes []string `json:"historicalNotes,omitempty"`
+	// AdvisoryDataVersion identifies the advisory data the last advisory
+	// check ran against (the offline snapshot's date, or "online").
+	AdvisoryDataVersion string `json:"advisoryDataVersion,omitempty"`
+	// LastAdvisoryCheck is when advisories were last fetched for the audit.
+	LastAdvisoryCheck string `json:"lastAdvisoryCheck,omitempty"`
+	// AdvisoryCheckedAt is the time of the last advisory check of the audit,
+	// and AdvisoryDataVersion the advisory data that check used. Both are
+	// empty until the first check.
+	AdvisoryCheckedAt *time.Time `json:"advisoryCheckedAt,omitempty"`
+	// AdvisoryMode is "online" or "offline": where the last check got its data.
+	AdvisoryMode string `json:"advisoryMode,omitempty"`
 }
 
 // PackageLookup is the result of resolving a package name on the index.
@@ -369,6 +577,7 @@ type FileNode struct {
 	Name         string      `json:"name"`
 	Path         string      `json:"path"`
 	Type         string      `json:"type"` // "dir" | "file"
+	Package      PURL        `json:"package,omitempty"`
 	Size         int64       `json:"size,omitempty"`
 	Children     []*FileNode `json:"children,omitempty"`
 	FindingCount int         `json:"findingCount,omitempty"`
@@ -381,6 +590,8 @@ type FileContent struct {
 	Language string    `json:"language"`
 	Lines    []string  `json:"lines"`
 	Findings []Finding `json:"findings,omitempty"`
+	// PythonSyntaxMinimum is the minimum version required by recognized syntax.
+	PythonSyntaxMinimum string `json:"pythonSyntaxMinimum,omitempty"`
 }
 
 // Patch is a proposed fix for a finding.
@@ -535,8 +746,11 @@ const (
 	EventDebugEvent  = "debug.event"
 	EventDebugOutput = "debug.output"
 	EventDebugExit   = "debug.exit"
-	EventChatDone    = "chat.done"
-	EventChatError   = "chat.error"
+	// EventCheckProgress and EventCheckDone stream pre-prod check results (W19).
+	EventCheckProgress = "check.progress"
+	EventCheckDone     = "check.done"
+	EventChatDone      = "chat.done"
+	EventChatError     = "chat.error"
 )
 
 // RelPath normalizes a path to be relative and slash-separated, so that
@@ -593,4 +807,16 @@ func fnv64(s string) uint64 {
 		h *= prime64
 	}
 	return h
+}
+
+// HistoricalNode is one package of a historical (W13) tree.
+type HistoricalNode struct {
+	Name        string `json:"name"`
+	Version     string `json:"version"`
+	Requirement string `json:"requirement,omitempty"`
+	Parent      string `json:"parent,omitempty"`
+	Candidates  int    `json:"candidates"`
+	Yanked      bool   `json:"yanked,omitempty"`
+	Removed     bool   `json:"removed,omitempty"`
+	Reason      string `json:"reason"`
 }

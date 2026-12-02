@@ -2,7 +2,7 @@
 
 **<ins>A</ins>utomated <ins>I</ins>dentification of <ins>S</ins>oftware Supply Chain Vulner<ins>a</ins>b<ins>i</ins>lity**
 
-AISAI finds software supply chain vulnerabilities in packages from **PyPI, npm and crates.io**, and in project folders on your computer. Give it a package; it resolves the dependency tree, downloads every source archive safely (nothing is ever installed or run), parses the code into syntax trees, runs static rules and an optional LLM review, and lets you question the result, including asking a model about the code itself.
+AISAI finds software supply chain vulnerabilities in packages from **PyPI, npm, crates.io and the Go module proxy**, and in project folders on your computer. Give it a package; it resolves the dependency tree, downloads every source archive safely (nothing is ever installed or run), parses the code into syntax trees, runs static rules and an optional LLM review, and lets you question the result, including asking a model about the code itself.
 
 Everything can run locally. The advisory database can be a local snapshot and the model a local Ollama install, so an air-gapped machine can still run a full audit.
 
@@ -35,12 +35,12 @@ The workspace after auditing a package: the dependency graph and files on the le
 | ![The syntax tree drawn as a graph, with the nodes that carry findings in red](docs/screenshots/ast-graph.png) | ![Settings, Layout: five ready-made arrangements of the panes](docs/screenshots/layout-presets.png) |
 | **AST graph.** The syntax tree of the open file as a node-link diagram. Nodes with a finding are red; a click jumps to the line. | **Layout presets.** Move panes by their grip, or pick an arrangement in Settings. |
 | ![The Reader layout: code, findings and the chat docked on the right](docs/screenshots/reader-layout.png) | ![The package picker with npm selected and a suggestion shown](docs/screenshots/package-manager-picker.png) |
-| **Reader layout.** The dependency column is hidden and the chat is docked on the right. | **Package managers.** Choose PyPI, npm or crates.io, type a name or paste a link, then Pull. |
+| **Reader layout.** The dependency column is hidden and the chat is docked on the right. | **Package managers.** Choose PyPI, npm, crates.io or Go, type a name or paste a link, then Pull. |
 
 ## Features
 
 **Audit**
-- Packages from PyPI, npm and crates.io, Git repositories by link, or a folder on your computer.
+- Packages from PyPI, npm, crates.io and the Go module proxy, Git repositories by link, or a folder on your computer.
 - The full dependency tree, drawn as a graph sized by importance and coloured by the worst finding.
 - **Why is this package here?** Type or paste a name, a requirement line, a `pkg:` URL or an index page, and see the chain of packages that pulled it in.
 - Static rules for 14 languages, with taint analysis that follows untrusted input to dangerous calls in Python, Rust, JavaScript/TypeScript, Go and Java, and rules for Rust's `unsafe` and FFI code.
@@ -84,23 +84,19 @@ The releases are not code-signed yet, so macOS asks you to open the app with a r
 | Requirement | Version |
 |---|---|
 | Go | 1.26 or later. The tree-sitter bindings use cgo, so a C toolchain is needed too. |
-| Node | 20 or later |
+| Node | 22.12 or 24 and later, matching the machine architecture |
+| Rust and Cargo | Current stable, with the Tauri v2 CLI |
+| Linux desktop dependencies | WebKitGTK 4.1, GTK, libayatana-appindicator, librsvg, libdbus, and patchelf for packaging |
 | Python 3 | Optional; only the debugger needs it. |
 | Ollama or another model server | Optional; only the LLM features need one. |
 
 ```bash
-make install-electron
-```
-
-```bash
-make check
-```
-
-```bash
+npm ci --prefix electron
+cargo install tauri-cli --version "^2" --locked
 make dev
 ```
 
-`make install-electron` installs the app's dependencies, `make check` runs the Go quality gate (gofmt, go vet, go test), and `make dev` starts the app in development mode. If Go or Node are not on your `PATH`, add them first, for example `export PATH="/usr/local/go/bin:/usr/local/bin:$PATH"`.
+`make dev` starts Tauri with the shared Vite renderer and builds the Go sidecar. `make package` stages the sidecar and builds installers for the current platform. `make check` runs the Go quality gate and `make test-tauri` runs the Rust host tests. The renderer and legacy Electron entry points are still under `electron/`. Use `make dev-electron` to run the Electron host during the migration.
 
 To run the backend on its own:
 
@@ -128,7 +124,7 @@ DISABLE_LLM=1 make run
 
 The toolbar separates fetching from analysis:
 
-- **Pull** downloads a package (and its dependencies) or clones a repository. It does not scan. The package field also takes pasted links: a pypi.org, npmjs.com or crates.io page, a `pkg:` URL, or an `https` repository link (GitHub, GitLab, Codeberg and the like, including `/tree/<branch>` and release-tag links).
+- **Pull** downloads a package (and its dependencies) or clones a repository. It does not scan. The package field also takes pasted links: a pypi.org, npmjs.com, crates.io or pkg.go.dev page, a `pkg:` URL, or an `https` repository link (GitHub, GitLab, Codeberg and the like, including `/tree/<branch>` and release-tag links).
 - **Static scan** runs the rule engine over what was pulled.
 - **LLM scan** asks the model to review it. Both scan buttons stay disabled until something has been pulled.
 
@@ -145,18 +141,22 @@ A repository is cloned with `git`, which must be installed. The clone is deliber
 | PyPI (`pypi`) | pypi.org source distributions | deps.dev, with a PyPI-metadata fallback | OSV `PyPI` |
 | npm (`npm`) | registry.npmjs.org tarballs, checked against the published integrity hash | deps.dev | OSV `npm` |
 | crates.io (`cargo`) | crates.io `.crate` archives | deps.dev | OSV `crates.io` |
+| Go modules (`golang`) | proxy.golang.org module zips, checked against the sum.golang.org hash before extraction | deps.dev (root only if it cannot answer) | OSV `Go` |
+| Packagist (`composer`) | Checksummed release ZIPs or Git snapshots pinned to a release commit | Stable candidates from Packagist requirements | OSV `Packagist` |
 
 For npm and cargo, when deps.dev cannot answer, only the root package is scanned and the graph says so, because a semver range cannot be resolved without the package manager itself.
 
 ### Local projects
 
-Use **Open folder…** (⌘O / Ctrl+O, also in the **File** menu) or drop a folder on the window. The folder is copied into the sandbox and the copy is audited, so the original is never changed. Hidden folders, dependency folders (`node_modules`, `venv`, `vendor` and similar), symlinks and files over 2 MiB are skipped. The dependency graph is built from the project's lockfiles when it has them (`Cargo.lock`, `package-lock.json`, `poetry.lock`, `Pipfile.lock`, `go.mod`, pinned `requirements*.txt`): the whole resolved tree, with exact versions and the edges between packages. Without a lockfile it is only what the manifests declare, one level deep. Folders inside the project that are repositories of their own (git worktrees, submodules, checked-out copies) are skipped, because they are separate projects and often full copies of this one; the toolbar chip names how many were left out.
+Use **Open folder…** (⌘O / Ctrl+O, also in the **File** menu) or drop a folder on the window. The folder is copied into the sandbox and the copy is audited, so the original is never changed. Hidden folders, dependency folders (`node_modules`, `venv`, `vendor` and similar), symlinks and files over 2 MiB are skipped. Git clones and local folders use the same dependency discovery. AISAI looks for manifests and lockfiles at the root and in visible component directories. It combines exact versions and edges recorded in the lockfiles with direct dependencies declared by unlocked components. Dependency discovery visits up to eight directory levels and 4,096 directories, skipping installed dependencies and nested repositories. Folders inside the project that are repositories of their own (git worktrees, submodules, checked-out copies) are skipped, because they are separate projects and often full copies of this one; the toolbar chip names how many were left out.
 
 ### The dependency graph
 
 Packages are sized by importance (the audited package, then direct dependencies, then by how much was found) and only the ones with findings carry a severity colour. The layout settles and then stops moving. Hover a package for a summary, including how many vulnerable packages are further down; export the graph as PNG or SVG. A **Package list** under the graph reaches every package with the keyboard and a screen reader.
 
 **Vulnerable dependencies** lists what the OSV database knows about the packages in the graph, worst first: the severity, the advisory (a link to its page), the affected package and version, a summary, the versions that fix it, and the chain that pulls it in (`chrono → time`), each name a chip that selects it in the graph. For a package you downloaded this runs by itself after the pull. For a **local project** it runs when you press *Check for vulnerabilities*, because it sends the names and versions of the locked packages to osv.dev (your code is not sent). A package that comes from git or a path, or whose version is only a range, cannot be matched and is skipped. The result also appears in the HTML and PDF report.
+
+The check can run by itself when a local project is opened: set `autoCheckLocal` in the config file, or `AISAI_AUTO_CHECK_LOCAL=true`. It is off by default, because it sends the same names and versions to osv.dev. In offline mode it reads the local database and sends nothing. Stored audits can be checked again with `Recheck`; a background re-check runs only when `recheckEvery` (or `AISAI_RECHECK_EVERY`, for example `24h`) is set, and online requests from re-checks are spaced at least a minute apart. Each check is kept as a dated record, and an advisory found by a later check is listed as new, with a notice in the app.
 
 **Why is this package here?** sits above the graph. It understands what people paste (`urllib3>=2.0; python_version<"3.12"`, `requests[socks]==2.31`, `pkg:pypi/urllib3@2.2.1`, `https://pypi.org/project/urllib3/`, `@types/node@20`), compares names the way Python normalises them (`typing-extensions` finds `typing_extensions`), suggests matches as you type, and offers close spellings when a name is mistyped. With nothing typed, it lists the packages that were pulled in indirectly. The answer shows the shortest chain from the audited package, as chips that select each package in the graph, and the other packages that also need it.
 
@@ -274,7 +274,7 @@ Every control can be reached with the keyboard.
 
 ### Updates
 
-The installed app updates itself: it checks the project's GitHub releases on launch and every six hours, downloads the new version in the background, and shows **Restart to update** when it is ready (it also installs when you quit). **Settings › About** shows the version and checks on demand.
+Electron releases check the project's GitHub releases on launch and every six hours, downloads the new version in the background, and shows **Restart to update** when it is ready (it also installs when you quit). **Settings › About** shows the version and checks on demand.
 
 - **Windows and Linux (AppImage)** update in place through electron-updater.
 - **macOS** builds are ad-hoc signed, which electron-updater's macOS installer refuses to update, so AISAI does it itself. It downloads the zip for your Mac's architecture, checks its SHA-512 against the release's `latest-mac.yml`, checks that the app's code seal is intact and that it is AISAI, then swaps it in on restart. AISAI must run from a folder it can write to, such as **Applications**; run from a disk image or from Downloads, it shows **Update available: download** instead.
@@ -330,14 +330,25 @@ Configuration is read from a JSON file (`--config`, or `AISAI_CONFIG`), then ove
 | `AISAI_SCAN_WORKERS` | Parallel detection workers | `4` |
 | `AISAI_KEEP_ALIVE` | How long Ollama keeps a model in memory after the last request | `3m` |
 | `DISABLE_LLM` | Turn off all LLM features | `false` |
+| `AISAI_OFFLINE` | Restrict AISAI to local static audits and advisory snapshots | `false` |
+| `AISAI_OFFLINE_OLLAMA` | Allow a local Ollama daemon in the offline profile | `false` |
 | `AISAI_BYOK_BASE_URL` | OpenAI-compatible endpoint | none |
 | `AISAI_BYOK_MODEL` | Model name for that endpoint | none |
 | `AISAI_BYOK_API_KEY` | API key for that endpoint | none |
 | `AISAI_OSV_DB` | Path to a local OSV database directory | none |
 | `AISAI_ADVISORY_OFFLINE` | Force the offline advisory path | `false` |
+| `AISAI_EPSS_SNAPSHOT` | Path to a local FIRST EPSS JSON snapshot | — |
+| `AISAI_KEV_SNAPSHOT` | Path to a local CISA KEV JSON catalog | — |
+| `AISAI_AUTO_CHECK_LOCAL` | Check a local project's lockfile when it is opened (sends names and versions to osv.dev unless offline) | `false` |
+| `AISAI_RECHECK_EVERY` | Re-check stored audits in the background every interval, e.g. `24h` (empty turns it off) | off |
 | `AISAI_DISABLE_TERMINAL` | Turn off the terminal (and the debugger) | unset |
 | `AISAI_DISABLE_DEBUGGER` | Turn off the debugger | unset |
 | `AISAI_UPDATE_FEED_URL` | A private update feed | GitHub releases |
+
+To refresh a local advisory snapshot on a connected machine, run
+`bin/aisai-server --refresh-advisories=PyPI`. Use another ecosystem name to refresh
+that archive. The command prints the configured snapshot directory. Point
+`AISAI_OSV_DB` at that directory when auditing offline.
 
 The legacy names `OLLAMA_BASE_URL` and `OLLAMA_PRIMARY_MODEL` are still honoured.
 
@@ -349,11 +360,19 @@ The legacy names `OLLAMA_BASE_URL` and `OLLAMA_PRIMARY_MODEL` are still honoured
 
 ### Air-gapped operation
 
-1. Download an OSV database snapshot and point `AISAI_OSV_DB` at it.
-2. Set `AISAI_ADVISORY_OFFLINE=1`.
-3. Point `AISAI_OLLAMA_URLS` at a local Ollama.
+1. Refresh the OSV snapshot on a connected machine and transfer the snapshot directory.
+2. Set `AISAI_OSV_DB` to that directory and launch the Tauri app or backend with `AISAI_OFFLINE=1`.
+3. Open a local checkout to inspect its manifests and lockfiles, run built-in static analysis, and check advisories against the snapshot.
 
-With those set, advisories and models make no outbound calls. Dependency resolution still uses deps.dev and downloads still use the public indexes, so a fully offline audit needs local mirrors of both, which are not implemented yet.
+The default offline profile disables registry and Git acquisition, remote resolution, model
+features, external scanners, and desktop update checks. `AISAI_ADVISORY_OFFLINE=1` controls
+advisory lookups alone.
+
+For offline chat, embeddings, and detection, start your trusted local Ollama daemon with
+`OLLAMA_NO_CLOUD=1` and install the models before disconnecting. Launch AISAI with
+`AISAI_OFFLINE=1 AISAI_OFFLINE_OLLAMA=1 AISAI_OLLAMA_URLS=http://127.0.0.1:11434`. AISAI permits
+HTTP loopback addresses, disables proxies and redirects, and keeps its web tools disabled.
+`DISABLE_LLM=1` still disables model features. [Ollama local mode](https://docs.ollama.com/faq#how-do-i-disable-ollamas-cloud-features)
 
 ## How it works
 
@@ -388,39 +407,23 @@ flowchart TB
 
 ### Architecture
 
-```
-┌──────────────────────────── Electron ────────────────────────────┐
-│  renderer (TypeScript, zustand stores, CodeMirror, vis-network,  │
-│            xterm.js; no framework)                               │
-│    graph · file tree · editor · AST view · diff · findings       │
-│    chat · terminal · debugger · settings · tutorials             │
-│         ▲ preload (contextBridge, no Node access)                │
-│  main process                                                    │
-│    spawns the Go sidecar, proxies HTTP + WebSocket, menus,       │
-│    keychain, PDF printing, updates                               │
-└──────────────────────────────┬───────────────────────────────────┘
-                               │ Unix socket (never the network)
-┌──────────────────────────────▼───────────────────────────────────┐
-│  Go backend  cmd/aisai-server                                    │
-│    internal/audit     lifecycle: resolve → download → index      │
-│    internal/registry  package indexes: PyPI, npm, crates.io      │
-│    internal/pypi      PyPI client + safe tar extraction (fuzzed) │
-│    internal/deps      deps.dev resolver (PyPI, npm, cargo)       │
-│    internal/ast       tree-sitter parsing + semantic chunker     │
-│    internal/sast      static rules                               │
-│    internal/scan      LLM detect → verify pipeline               │
-│    internal/index     FTS5 + vectors, RRF fusion                 │
-│    internal/chat      chat, tools, approvals, compaction         │
-│    internal/websearch search and page reading, SSRF-guarded      │
-│    internal/debug     Python debugger sessions (bdb driver)      │
-│    internal/terminal  shells on pseudo-terminals                 │
-│    internal/findings  SQLite store, SARIF and HTML reports       │
-│    internal/advisory  OSV client, online or offline              │
-│    internal/patch     unified-diff apply, workspace-confined     │
-└──────────────────────────────────────────────────────────────────┘
+```mermaid
+flowchart TB
+    WebView["Shared TypeScript renderer"]
+    Host["Tauri desktop host"]
+    Go["Go sidecar"]
+    Scan["Acquisition and static analysis"]
+    Local["SQLite findings and search"]
+    Advisory["Advisories and model providers"]
+
+    WebView <-->|IPC| Host
+    Host <-->|"Local HTTP and private events"| Go
+    Go --> Scan
+    Go --> Local
+    Go --> Advisory
 ```
 
-The backend is a library first and a server second: the same packages back the Electron sidecar, the MCP server and the benchmark harness, so the app and the benchmark cannot disagree about what a finding is. [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md), [`docs/API.md`](docs/API.md) and [`docs/THREAT_MODEL.md`](docs/THREAT_MODEL.md) go deeper.
+The backend is a library first and a server second: the same packages back the desktop sidecar, the MCP server and the benchmark harness, so the app and the benchmark cannot disagree about what a finding is. [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md), [`docs/API.md`](docs/API.md) and [`docs/THREAT_MODEL.md`](docs/THREAT_MODEL.md) go deeper.
 
 ### Languages
 
@@ -449,7 +452,7 @@ These are the properties the rewrite treats as non-negotiable.
 
 - **Dependency versions are not historical.** deps.dev resolves dependencies to their *current* versions, so auditing `flask==2.0.0` shows `click 8.5.1` rather than the `click 7.1.2` required at the time. The tree is accurate for the root package and approximate for transitive dependencies.
 - **A very large local folder is copied only in part.** The copy stops at 20,000 files or 256 MB; the toolbar chip says *partial copy* when that happens.
-- **No reachability analysis yet.** Findings are reported per file and line but not traced from an untrusted entry point.
+- **Reachability uses the audited root's copied source.** Go uses its AST, and Python, JavaScript, and TypeScript use Tree-sitter with conservative name resolution. Missing sources, ambiguous versions, dynamic calls, and analysis limits can leave a result `unknown`. A selected finding can show call paths for advisories on the same dependency version. Each path names its advisory.
 - **Taint analysis stays inside a file.** It follows values through a function and one level into functions of the same file, not across files or through collections, and it does not follow branches, so it can miss a flow or report one a check already prevents (it says when a check exists). Rules for languages other than Python, Rust, JavaScript, TypeScript, Go and Java are pattern-based.
 - **Lockfile formats.** Cargo.lock, package-lock.json, poetry.lock, Pipfile.lock, go.mod and pinned requirements are read; yarn.lock, pnpm-lock.yaml and uv.lock are not yet. go.mod and Pipfile.lock record no tree, so their indirect packages hang directly off the project and the chain is one name long.
 - **Fully offline operation is not complete.** See [Air-gapped operation](#air-gapped-operation).
@@ -457,14 +460,14 @@ These are the properties the rewrite treats as non-negotiable.
 - **The debugger is Python only.** It does not pass keyboard input to the program, pause waits for the next line of Python (it cannot interrupt a blocking call), variables cannot be expanded, and files the copy left out (large data files) are missing when the program runs.
 - **Web search depends on DuckDuckGo's HTML results page**, which can change without notice.
 - **The releases are not signed.** See [Releases](#releases).
-- **OSV is the only advisory source.** There is no NVD or GitHub Advisory enrichment beyond what OSV carries.
+- OSV includes mirrored GitHub Advisories. Online audits can use PyPI release advisories and opt-in NVD enrichment. Local EPSS and KEV snapshots add risk signals in both advisory modes.
 - **The LLM path has not been measured.** The detection pipeline is covered by unit tests with a fake provider rather than a live benchmark run.
 
 ## Export, MCP and benchmarks
 
 ### Export
 
-Besides the PDF and HTML reports, an audit exports as SARIF 2.1.0 (for CI), CycloneDX 1.5 and SPDX 2.3 (for SBOM consumers), or raw JSON:
+Besides the PDF and HTML reports, an audit exports as SARIF 2.1.0 (for CI), CycloneDX 1.6 with VEX and SPDX 2.3 (for SBOM consumers), or raw JSON:
 
 ```bash
 curl --unix-socket "$SOCKET" "http://localhost/api/audits/$AID/export?format=cyclonedx" -o bom.cdx.json
@@ -519,6 +522,8 @@ That is why the LLM scan is a *second opinion*, not a verdict. Every LLM finding
 **What AISAI itself has verified.** Unit tests cover the rule engine, the detection and verification pipeline (with a fake model), path-safe archive extraction (including fuzzing), the registry and resolver clients (against stub servers), the debugger (against a real Python) and the renderer's logic. They show the code does what it says; they are not accuracy measurements.
 
 ## Releases
+
+The Tauri build matrix publishes CI artifacts for evaluation. The GitHub Release workflow still publishes the Electron installers while native WebView and signing checks are in progress. Tauri reports open the operating system's print dialog for saving a PDF. Existing Electron keychain entries require re-entering keys on the first Tauri upgrade.
 
 Every tag that starts with `v` publishes a GitHub release with the desktop app for all three platforms:
 

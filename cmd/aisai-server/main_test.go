@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -45,6 +47,20 @@ func captureStdout(t *testing.T, fn func()) string {
 	out := <-done
 	_ = r.Close()
 	return out
+}
+
+// socketPathForTest returns a Unix socket path that is short enough to stay
+// under the system limit (~104 bytes).
+//
+// In some environments the temporary directory is deep (a per-user sandbox
+// directory, a nested CI workspace), and joining a socket name onto it makes
+// bind fail with EINVAL. When that happens the test falls back to /tmp.
+func socketPathForTest(name string) string {
+	path := filepath.Join(os.TempDir(), name)
+	if len(path) <= 96 {
+		return path
+	}
+	return filepath.Join("/tmp", name)
 }
 
 // TestMainPrintsTheVersionAndStartsNoServer covers the --version flag.
@@ -88,7 +104,7 @@ func TestMainPrintsTheVersionAndStartsNoServer(t *testing.T) {
 // Electron main process parses to learn the listen address.
 func TestEmitListeningPrintsTheHandshakeLine(t *testing.T) {
 	out := captureStdout(t, func() {
-		if err := emitListening("/tmp/aisai-test.sock"); err != nil {
+		if err := emitListening("/tmp/aisai-test.sock", true); err != nil {
 			t.Fatalf("emitListening: %v", err)
 		}
 	})
@@ -109,13 +125,16 @@ func TestEmitListeningPrintsTheHandshakeLine(t *testing.T) {
 	if payload["version"] != version.Short() {
 		t.Errorf("version = %v, want %q", payload["version"], version.Short())
 	}
+	if payload["offline"] != true {
+		t.Errorf("offline = %v, want true", payload["offline"])
+	}
 }
 
 // TestEmitListeningReportsTheTCPFallback checks that a loopback address is
 // announced as TCP: the Electron side has to know which transport to dial.
 func TestEmitListeningReportsTheTCPFallback(t *testing.T) {
 	out := captureStdout(t, func() {
-		if err := emitListening("127.0.0.1:54321"); err != nil {
+		if err := emitListening("127.0.0.1:54321", false); err != nil {
 			t.Fatalf("emitListening: %v", err)
 		}
 	})
@@ -142,9 +161,7 @@ func TestListenTakesItsOwnSocketWhenThePathIsTaken(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("the server uses a loopback port on Windows")
 	}
-	// The socket path has to stay short: the system limits it to about a
-	// hundred bytes, and the temporary directory can be long.
-	path := filepath.Join(os.TempDir(), fmt.Sprintf("aisai-taken-%d.sock", os.Getpid()))
+	path := socketPathForTest(fmt.Sprintf("aisai-taken-%d.sock", os.Getpid()))
 	t.Cleanup(func() { _ = os.Remove(path) })
 
 	other, err := net.Listen("unix", path)
@@ -178,7 +195,7 @@ func TestListenTakesOverAStaleSocket(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("the server uses a loopback port on Windows")
 	}
-	path := filepath.Join(os.TempDir(), fmt.Sprintf("aisai-stale-%d.sock", os.Getpid()))
+	path := socketPathForTest(fmt.Sprintf("aisai-stale-%d.sock", os.Getpid()))
 	t.Cleanup(func() { _ = os.Remove(path) })
 
 	stale, err := net.Listen("unix", path)
@@ -196,5 +213,31 @@ func TestListenTakesOverAStaleSocket(t *testing.T) {
 	defer listener.Close()
 	if addr != path {
 		t.Fatalf("address = %q, want the free socket %q", addr, path)
+	}
+}
+
+func TestDesktopHandlerRequiresItsLaunchToken(t *testing.T) {
+	const token = "some-test-only-desktop-token-0000"
+	handler := desktopHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "" {
+			t.Error("the handler must not receive the launch token")
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}), token)
+	for _, tc := range []struct {
+		auth string
+		want int
+	}{
+		{"", http.StatusUnauthorized},
+		{"Bearer unrelated", http.StatusUnauthorized},
+		{"Bearer " + token, http.StatusNoContent},
+	} {
+		req := httptest.NewRequest(http.MethodGet, "/api/health", nil)
+		req.Header.Set("Authorization", tc.auth)
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, req)
+		if response.Code != tc.want {
+			t.Errorf("got %d, want %d", response.Code, tc.want)
+		}
 	}
 }

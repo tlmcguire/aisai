@@ -62,8 +62,8 @@ func main() {
 func run(args []string) error {
 	fs := flag.NewFlagSet("aisai-bench", flag.ContinueOnError)
 	var (
-		input       = fs.String("input", defaultInput, "path of the input CSV")
-		out         = fs.String("out", "", "path of the output CSV (default: bench/results/bench_<engine>_<model>_<timestamp>.csv)")
+		input       = fs.String("input", defaultInput, "path of the input CSV or a directory with vulnerable/ and patched/ Python files")
+		out         = fs.String("out", "", "path of the output CSV (default: bench/results/benchmark<Model><YYYYMMDD>.csv)")
 		engine      = fs.String("engine", "", "engine to run: llm | bandit | both (default: both when an LLM is reachable, else bandit)")
 		limit       = fs.Int("limit", 0, "maximum number of rows to evaluate; 0 means all rows, which is the default")
 		beforeCol   = fs.String("before-col", "vulnerable_code", "name of the column holding the vulnerable snippet")
@@ -78,6 +78,10 @@ func run(args []string) error {
 		metrics     = fs.Bool("metrics", true, "print the detection metrics of every engine to stderr")
 		noMetrics   = fs.Bool("no-metrics", false, "do not print the detection metrics")
 		metricsOut  = fs.String("metrics-out", "", "path of the JSON file the metrics are written to")
+		cutoff      = fs.String("cutoff", "", "split metrics on this date (YYYY-MM-DD, or use --model-cutoff alone)")
+		modelCutoff = fs.String("model-cutoff", "", "documented model training cutoff (YYYY-MM-DD, never inferred)")
+		dateColumn  = fs.String("date-col", "", "verified date column used for cutoff metrics (default: labelled CVE ID year proxy)")
+		dateLayout  = fs.String("date-layout", time.DateOnly, "Go time layout of the dates in --date-col")
 		tfidfSeed   = fs.Int64("tfidf-seed", bench.DefaultSplitSeed, "seed of the deterministic train/test split of the tfidf baseline")
 		tfidfTest   = fs.Float64("tfidf-test-fraction", bench.DefaultTestFraction, "share of the corpus groups held out of the tfidf training split")
 		tfidfMode   = fs.String("tfidf-mode", "classifier", "tfidf baseline mode: classifier | keyword")
@@ -119,6 +123,11 @@ same values always give the same split.
 `)
 	}
 	if err := fs.Parse(args); err != nil {
+		return err
+	}
+
+	splitOptions, err := parseCutoffOptions(*cutoff, *modelCutoff, *dateColumn, *dateLayout)
+	if err != nil {
 		return err
 	}
 
@@ -172,15 +181,14 @@ same values always give the same split.
 		LabelCol:    *labelCol,
 		Model:       model,
 		Concurrency: *concurrency,
-		ModelTag:    *modelTag,
 		DryRun:      *dryRun,
 		Baseline:    *baseline,
 		Provider:    provider,
 		NumCtx:      cfg.NumCtx,
 		Timeout:     providerTimeout,
+		Cutoff:      splitOptions,
 	}
 
-	label, tag := outputLabel(selected, *baseline, model, *modelTag)
 	switch {
 	case *baseline != "":
 		log.Printf("baseline %s (no model), input %s", *baseline, opts.Input)
@@ -190,7 +198,8 @@ same values always give the same split.
 		log.Printf("engine %s, model %s, input %s", selected, describeModel(cfg, model), opts.Input)
 	}
 	if *out == "" {
-		opts.Out = defaultOutputPath(label, tag)
+		opts.Out = defaultOutputPath(outputTag(selected, *baseline, model, *modelTag), time.Now())
+		opts.ExclusiveOutput = true
 	} else {
 		opts.Out = *out
 	}
@@ -217,6 +226,32 @@ same values always give the same split.
 		}
 	}
 	return nil
+}
+
+func parseCutoffOptions(cutoff, modelCutoff, dateColumn, dateLayout string) (*bench.CutoffOptions, error) {
+	if cutoff == "" && modelCutoff == "" {
+		if dateColumn != "" || dateLayout != time.DateOnly {
+			return nil, fmt.Errorf("--date-col and --date-layout require --cutoff or --model-cutoff")
+		}
+		return nil, nil
+	}
+	opts := &bench.CutoffOptions{DateColumn: dateColumn, DateLayout: dateLayout}
+	var err error
+	if modelCutoff != "" {
+		opts.ModelCutoff, err = time.Parse(time.DateOnly, modelCutoff)
+		if err != nil {
+			return nil, fmt.Errorf("--model-cutoff must use YYYY-MM-DD: %w", err)
+		}
+	}
+	if cutoff == "" {
+		opts.Cutoff = opts.ModelCutoff
+	} else {
+		opts.Cutoff, err = time.Parse(time.DateOnly, cutoff)
+		if err != nil {
+			return nil, fmt.Errorf("--cutoff must use YYYY-MM-DD: %w", err)
+		}
+	}
+	return opts, nil
 }
 
 // resolveEngine picks the default engine set: both engines when an LLM is
@@ -265,31 +300,27 @@ func buildProvider(cfg *config.Config) llm.Provider {
 	})
 }
 
-// outputLabel returns the file name fragment and the model tag of a run.
-func outputLabel(engine, baseline, model, modelTag string) (string, string) {
-	if baseline != "" {
-		return "baseline_" + baseline, "baseline"
+// outputTag returns the model fragment used by the CSV notebooks.
+func outputTag(engine, baseline, model, modelTag string) string {
+	switch {
+	case modelTag != "":
+		return modelTag
+	case baseline != "":
+		return "baseline" + baseline
+	case strings.EqualFold(engine, "bandit"), strings.EqualFold(engine, "static"), strings.EqualFold(engine, "sast"):
+		return "Bandit"
+	default:
+		return model
 	}
-	tag := modelTag
-	if tag == "" {
-		switch engine {
-		case "bandit":
-			tag = "sast"
-		default:
-			tag = model
-		}
-	}
-	return engine, tag
 }
 
 // defaultOutputPath derives the output CSV path from the run parameters.
-func defaultOutputPath(label, tag string) string {
+func defaultOutputPath(tag string, date time.Time) string {
 	safe := sanitizeTag(tag)
 	if safe == "" {
 		safe = "model"
 	}
-	stamp := time.Now().Format("20060102-150405")
-	return filepath.Join("bench", "results", fmt.Sprintf("bench_%s_%s_%s.csv", label, safe, stamp))
+	return filepath.Join("bench", "results", fmt.Sprintf("benchmark%s%s.csv", safe, date.Format("20060102")))
 }
 
 // sanitizeTag strips everything that is not a letter or a digit, the way the

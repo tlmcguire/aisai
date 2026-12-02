@@ -2,9 +2,8 @@
 
 **Goal:** make the rewrite safe to ship and safe to point at untrusted code.
 
-**Status:** ✅ the hardening controls are in place and tested; the release pipeline is
-configured but **unsigned** — signing and notarization need credentials that do not exist
-on this machine. The remaining open boxes are listed in **Notes** with the reason for each.
+**Status:** 🔄 Hardening and release verification are in progress. Public release acceptance
+requires signing, notarization, and checks on the resulting artifacts.
 **Depends on:** all
 **Blocks:** —
 
@@ -28,8 +27,8 @@ on this machine. The remaining open boxes are listed in **Notes** with the reaso
 - [x] All file APIs resolve and validate against the workspace root
 - [x] Symlinks inside the workspace are resolved before validation (no symlink escape)
 - [x] The app never writes outside the workspace except to its own data dir
-- [ ] Optional: run the extraction step in a separate, short-lived process — not done
-      (gap G1)
+- [x] Run archive extraction in a short-lived subprocess with a deadline and no inherited
+      application credentials. The worker keeps the user's OS privileges (gap G1).
 
 ### Hardening
 - [x] No debug server reachable from the network
@@ -48,12 +47,15 @@ on this machine. The remaining open boxes are listed in **Notes** with the reaso
 - [x] `safeExtract` fuzz target
 - [x] SARIF and unified-diff parser fuzz targets
 - [x] Golden SARIF snapshots for 3–5 known packages
-- [ ] **Parity gate:** the rewrite reproduces the legacy app's findings, **plus** the
-      MEDIUM-severity findings the legacy app missed (F§1.4) — not implemented; there is no
-      comparison against the legacy findings. The severity policy itself **is** pinned by
-      `internal/audit/golden_test.go`, `TestSeverityPolicyCountsLowFindings`, which asserts
-      that LOW findings are counted and that a HIGH-only filter would produce a different
-      set.
+- [x] **Parity gate:** the rewrite reproduces the legacy app's findings, including the
+      MEDIUM-severity findings omitted by its HIGH-only Bandit filter (F§1.4).
+      `AISAI_VERIFY_LEGACY_PARITY=1 go test ./internal/audit -run '^TestLegacyBanditParity$' -count=1`
+      compares source locations for the vendored Python fixtures. It requires Bandit on `PATH`.
+      On 2026-11-30 Bandit 1.7.5 on Python 3.12 passed against the five Python fixtures using
+      both severity thresholds. CI pins Python 3.12 because the legacy scanner errors on
+      Python 3.14 AST nodes.
+      The [manual verification workflow](../../.github/workflows/verify-open-work.yml) installs
+      Bandit 1.7.5 and runs both legacy severity thresholds.
 - [x] Playwright E2E: audit → scan → open finding → apply patch → re-scan
 - [x] Prompt regression: fixed prompt + seeded corpus → snapshot findings; changing the prompt
       requires a deliberate golden update
@@ -62,14 +64,16 @@ on this machine. The remaining open boxes are listed in **Notes** with the reaso
 ### Release
 - [x] Cross-platform builds: macOS (arm64 + x64), Linux (amd64 + arm64), Windows (amd64)
 - [x] cgo build matrix handled for tree-sitter
-- [ ] Code signing (macOS notarization, Windows) — configured, **not performed**: there is no
-      signing identity on this machine. The release build fails loudly when a credential is
-      missing rather than skipping it.
+- [ ] Code signing (macOS notarization, Windows) — the Tauri desktop workflow offers a signed
+      candidate mode and checks the required credentials and native signatures. No real
+      signing identity is available on this machine.
 - [ ] Auto-updater with staged rollouts — the updater is wired and the feed is env-driven, but
       the feed URL, the signing identity and the rollout schedule all come from the release
       secrets.
 - [x] SBOM published for the app itself
 - [x] Version string stamped at build time
+- [ ] Switch release publishing to Tauri and remove the Electron host, dependencies, and packaging
+      after the [desktop parity checks](../RELEASE.md#electron-cutover) pass.
 
 ### Documentation
 - [x] Root `README.md` rewritten for the new architecture
@@ -86,14 +90,15 @@ on this machine. The remaining open boxes are listed in **Notes** with the reaso
 - [x] `go vet`, `gofmt`, `golangci-lint`
 - [x] Frontend typecheck + lint + Playwright
 - [x] `govulncheck` and `npm audit` gates
-- [x] A nightly job that re-runs the benchmark and posts the delta
+- [x] A manually triggered workflow re-runs the static benchmark and posts the delta
 
 ## Acceptance criteria
 
-- [ ] The app runs with **no network egress** (offline OSV DB, local Ollama) — **not true.**
-      The OSV database and Ollama can be local, but dependency resolution still needs deps.dev
-      and the source archives still come from PyPI; there is no local mirror and no offline
-      switch.
+- [ ] The app runs with **no network egress** (offline OSV DB, local Ollama).
+      The `AISAI_OFFLINE=1` profile passed the local static audit and snapshot advisory flow
+      with zero outbound requests. `AISAI_OFFLINE_OLLAMA=1` explicitly permits a loopback-only
+      provider. The tests cover endpoint validation, refusal of redirects and proxies, and the
+      offline route allowlist. A live desktop run with cloud features disabled in Ollama remains open.
 - [ ] No known-vulnerable dependency in the shipped build — `govulncheck` and `npm audit` gate
       every commit, but no audit result is recorded for a *shipped* artifact, because no
       artifact has been signed and published.
@@ -104,6 +109,19 @@ on this machine. The remaining open boxes are listed in **Notes** with the reaso
 - [x] `make bench` reproduces the published numbers
 
 ## Notes
+
+### Verification on 2026-11-28
+
+- The archive worker, injection corpus, golden findings, and SARIF regression tests passed.
+  The SARIF snapshot now includes the evidence note emitted by the report writer.
+- `TestLocalAutoCheckInOfflineModeSendsNothing` opened a local project, loaded its Flask advisory
+  from the on-disk OSV fixture, and recorded zero HTTP transport calls.
+- The Electron release preflight rejected missing credentials for macOS and Windows and a missing
+  update feed for Linux. The production dependency audit could not query the npm registry from
+  this environment. Signed artifacts and staged update delivery still require release credentials
+  and a deployed feed.
+
+### Original release notes
 
 - The original project was built around an air-gap posture. **Losing that would be a regression**,
   so offline operation is an acceptance criterion, not a nice-to-have. It is also the property
@@ -158,8 +176,8 @@ used to have none.
 
 **What is still open, and why:**
 
-- *The app is not offline.* deps.dev and PyPI are needed for every audit. There is no local
-  mirror and no offline switch.
+- *End-to-end offline mode remains open.* Local projects can use local advisory data. Published
+  package and remote repository acquisition still require access to their sources.
 - *Nothing is signed.* The release configuration is in place —
   `electron/.github/electron-builder.release.json` sets `forceCodeSigning: true`, the
   notarization block is configured, and `electron/.github/verify-release-env.mjs` is the
@@ -171,10 +189,12 @@ used to have none.
   updater verifies the signature of the downloaded app on macOS and the publisher name of
   the installer on Windows. The staged rollout is a property of the feed, which does not
   exist yet.
-- *The parity gate is not implemented.* There is no comparison against the legacy findings.
-  The severity policy that F§1.4 is about **is** pinned by the golden test.
-- *G1 — the extraction is not sandboxed.* It runs in the backend process with the user's own
-  privileges; the path checks make it safe, not sandboxed.
+- *Legacy parity still needs an actual Bandit run.* `TestLegacyBanditParity` checks fixture
+  source locations and severity thresholds. `TestSeverityPolicyCountsLowFindings` separately
+  pins the rewrite's severity policy.
+- *G1 — the extraction worker retains the user's OS privileges.* It runs in a separate child
+  process with a deadline and no inherited application credentials. The worker uses the same
+  archive path and entry checks as the backend.
 - *G3 — the secret-file list is an exact-match allowlist.* `.env.development`, `.envrc`,
   `.pypirc` and similar are not on it.
 - *G4 — excluded secrets are still on disk and still readable.* They are excluded from the

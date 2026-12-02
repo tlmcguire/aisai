@@ -113,14 +113,17 @@ interface PersistedUi {
   chatWidth: number;
   terminalHeight: number;
   completionEnabled: boolean;
+  showGraphStats: boolean;
   acceptMarksFixed: boolean;
+  automaticUpdateChecks: boolean;
+  resolveLocalDependenciesOnline: boolean;
   theme: ThemeChoice;
   accent: AccentId;
 }
 
 /** The pane sizes a fresh install starts with, in reference pixels. */
 export const DEFAULT_LAYOUT = {
-  graphWidth: 300,
+  graphWidth: 420,
   railWidth: 340,
   chatHeight: 220,
   chatWidth: 380,
@@ -187,9 +190,16 @@ export interface UiState {
   setAccent: (accent: AccentId) => void;
   completionEnabled: boolean;
   setCompletionEnabled: (enabled: boolean) => void;
+  /** Show the dependency counts above the graph. */
+  showGraphStats: boolean;
+  setShowGraphStats: (show: boolean) => void;
   /** Accepting a proposed fix marks its finding as fixed. */
   acceptMarksFixed: boolean;
   setAcceptMarksFixed: (enabled: boolean) => void;
+  automaticUpdateChecks: boolean;
+  setAutomaticUpdateChecks: (enabled: boolean) => void;
+  resolveLocalDependenciesOnline: boolean;
+  setResolveLocalDependenciesOnline: (enabled: boolean) => void;
   setTerminalOpen: (open: boolean) => void;
   setTerminalHeight: (height: number) => void;
   /** The id of the preset last applied, or '' once the layout was changed by hand. */
@@ -217,7 +227,7 @@ export interface UiState {
   setExpandedGraph: (kind: GraphKind | null) => void;
 }
 
-export type BottomView = 'terminal' | 'debug';
+export type BottomView = 'terminal' | 'debug' | 'problems';
 
 export const useUiStore = create<UiState>((set) => ({
   activeTab: 'code',
@@ -240,8 +250,14 @@ export const useUiStore = create<UiState>((set) => ({
   setAccent: (accent) => set({ accent }),
   completionEnabled: persisted.completionEnabled ?? true,
   setCompletionEnabled: (completionEnabled) => set({ completionEnabled }),
+  showGraphStats: persisted.showGraphStats ?? true,
+  setShowGraphStats: (showGraphStats) => set({ showGraphStats }),
   acceptMarksFixed: persisted.acceptMarksFixed ?? true,
   setAcceptMarksFixed: (acceptMarksFixed) => set({ acceptMarksFixed }),
+  automaticUpdateChecks: persisted.automaticUpdateChecks === true,
+  setAutomaticUpdateChecks: (automaticUpdateChecks) => set({ automaticUpdateChecks }),
+  resolveLocalDependenciesOnline: persisted.resolveLocalDependenciesOnline === true,
+  setResolveLocalDependenciesOnline: (resolveLocalDependenciesOnline) => set({ resolveLocalDependenciesOnline }),
   terminalHeight: persisted.terminalHeight ?? DEFAULT_LAYOUT.terminalHeight,
   setTerminalOpen: (terminalOpen) => set({ terminalOpen }),
   setTerminalHeight: (height) => set({ terminalHeight: Math.max(120, Math.min(720, height)) }),
@@ -314,7 +330,10 @@ useUiStore.subscribe((state) => {
     chatWidth: state.chatWidth,
     terminalHeight: state.terminalHeight,
     completionEnabled: state.completionEnabled,
+    showGraphStats: state.showGraphStats,
     acceptMarksFixed: state.acceptMarksFixed,
+    automaticUpdateChecks: state.automaticUpdateChecks,
+    resolveLocalDependenciesOnline: state.resolveLocalDependenciesOnline,
     theme: state.theme,
     accent: state.accent,
   };

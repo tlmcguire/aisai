@@ -2,7 +2,6 @@ package patch
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -23,30 +22,33 @@ const backupDirName = ".aisai-backups"
 // The backup lives inside the workspace and is never written outside it.
 func Backup(root, relPath string) (string, error) {
 	target := model.RelPath(relPath)
-	abs, err := resolveInRoot(root, target)
+	name, err := workspacePath(target)
 	if err != nil {
 		return "", err
 	}
+	workspace, err := os.OpenRoot(root)
+	if err != nil {
+		return "", err
+	}
+	defer workspace.Close()
 
-	data, err := os.ReadFile(abs)
+	data, err := workspace.ReadFile(name)
 	if err != nil {
 		return "", fmt.Errorf("read %s: %w", target, err)
 	}
 
-	dir := filepath.Join(root, backupDirName)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := workspace.MkdirAll(backupDirName, 0o755); err != nil {
 		return "", fmt.Errorf("create backup directory: %w", err)
 	}
 
 	// The name is derived from the target path and the time, so successive
 	// patches of the same file each keep their own backup.
 	stamp := time.Now().UTC().Format("20060102T150405.000000000")
-	name := fmt.Sprintf("%s.%s.orig", sanitizeBackupName(target), stamp)
-	dest := filepath.Join(dir, name)
-	if err := os.WriteFile(dest, data, 0o644); err != nil {
+	dest := filepath.Join(backupDirName, fmt.Sprintf("%s.%s.orig", sanitizeBackupName(target), stamp))
+	if err := workspace.WriteFile(dest, data, 0o600); err != nil {
 		return "", fmt.Errorf("write backup: %w", err)
 	}
-	return filepath.ToSlash(filepath.Join(backupDirName, name)), nil
+	return filepath.ToSlash(dest), nil
 }
 
 // sanitizeBackupName turns a workspace-relative path into a safe file name.
@@ -58,23 +60,28 @@ func sanitizeBackupName(p string) string {
 // Restore copies a backup back over the file it was taken from.
 func Restore(root, relPath, backupRel string) error {
 	target := model.RelPath(relPath)
-	abs, err := resolveInRoot(root, target)
+	name, err := workspacePath(target)
 	if err != nil {
 		return err
 	}
-	backupAbs, err := resolveInRoot(root, model.RelPath(backupRel))
+	backupName, err := workspacePath(backupRel)
 	if err != nil {
 		return err
 	}
-	data, err := os.ReadFile(backupAbs)
+	workspace, err := os.OpenRoot(root)
+	if err != nil {
+		return err
+	}
+	defer workspace.Close()
+	data, err := workspace.ReadFile(backupName)
 	if err != nil {
 		return fmt.Errorf("read backup %s: %w", backupRel, err)
 	}
 	mode := os.FileMode(0o644)
-	if info, err := os.Stat(abs); err == nil {
+	if info, err := workspace.Stat(name); err == nil {
 		mode = info.Mode().Perm()
 	}
-	if err := os.WriteFile(abs, data, mode); err != nil {
+	if err := workspace.WriteFile(name, data, mode); err != nil {
 		return fmt.Errorf("restore %s: %w", target, err)
 	}
 	return nil
@@ -85,6 +92,8 @@ func Restore(root, relPath, backupRel string) error {
 // It restores the pre-patch file contents and marks the change as reverted,
 // so a second call does not restore the same backup twice.
 func (a *Applier) Revert(ctx context.Context, root, relPath string) (bool, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
@@ -119,11 +128,7 @@ func (a *Applier) Revert(ctx context.Context, root, relPath string) (bool, error
 	}
 	logs[idx].Reverted = true
 
-	data, err := json.MarshalIndent(logs, "", "  ")
-	if err != nil {
-		return false, err
-	}
-	if err := os.WriteFile(filepath.Join(root, changeLogName), data, 0o644); err != nil {
+	if err := writeChanges(root, logs); err != nil {
 		return false, err
 	}
 	return true, nil

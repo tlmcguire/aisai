@@ -19,8 +19,11 @@
 package bench
 
 import (
+	"crypto/sha256"
 	"encoding/csv"
+	"encoding/hex"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -166,9 +169,11 @@ type Table struct {
 	Rows [][]string
 	// index maps a column name to its position in a row.
 	index map[string]int
+	// digest records the generated single-sample rows for a directory corpus.
+	digest string
 }
 
-// ReadTable reads a benchmark input CSV.
+// ReadTable reads a benchmark CSV or labelled directory corpus.
 //
 // The corpus has quoted cells with embedded newlines, so the reader is a
 // plain RFC 4180 reader with lazy quoting.
@@ -178,6 +183,13 @@ func ReadTable(path string) (*Table, error) {
 		return nil, fmt.Errorf("bench: read %s: %w", path, err)
 	}
 	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, fmt.Errorf("bench: stat %s: %w", path, err)
+	}
+	if info.IsDir() {
+		return readTrainingDirectory(path)
+	}
 
 	r := csv.NewReader(f)
 	r.LazyQuotes = true
@@ -191,13 +203,7 @@ func ReadTable(path string) (*Table, error) {
 	if len(records) == 0 {
 		return nil, fmt.Errorf("bench: %s is empty", path)
 	}
-	t := &Table{Header: records[0], Rows: records[1:], index: make(map[string]int, len(records[0]))}
-	for i, c := range t.Header {
-		if _, dup := t.index[c]; dup {
-			continue
-		}
-		t.index[c] = i
-	}
+	t := newTable(records[0], records[1:])
 	for i, row := range t.Rows {
 		for len(row) < len(t.Header) {
 			row = append(row, "")
@@ -205,6 +211,65 @@ func ReadTable(path string) (*Table, error) {
 		t.Rows[i] = row
 	}
 	return t, nil
+}
+
+func newTable(header []string, rows [][]string) *Table {
+	t := &Table{Header: header, Rows: rows, index: make(map[string]int, len(header))}
+	for i, name := range header {
+		if _, exists := t.index[name]; !exists {
+			t.index[name] = i
+		}
+	}
+	return t
+}
+
+// readTrainingDirectory loads each labelled Python file as one sample. The
+// walk is ordered by path and ignores backups, symlinks and non-Python files.
+func readTrainingDirectory(path string) (*Table, error) {
+	root, err := os.OpenRoot(path)
+	if err != nil {
+		return nil, fmt.Errorf("bench: open corpus %s: %w", path, err)
+	}
+	defer root.Close()
+
+	table := newTable([]string{"sample_path", "code_sample", "sample_label"}, nil)
+	files := root.FS()
+	for _, class := range []struct{ dir, label string }{
+		{"vulnerable", ClassificationVulnerable},
+		{"patched", ClassificationSafe},
+	} {
+		before := len(table.Rows)
+		err := fs.WalkDir(files, class.dir, func(name string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if !d.Type().IsRegular() || filepath.Ext(name) != ".py" {
+				return nil
+			}
+			data, err := fs.ReadFile(files, name)
+			if err != nil {
+				return err
+			}
+			table.Rows = append(table.Rows, []string{name, string(data), class.label})
+			return nil
+		})
+		if err != nil {
+			return nil, fmt.Errorf("bench: read %s corpus: %w", class.dir, err)
+		}
+		if len(table.Rows) == before {
+			return nil, fmt.Errorf("bench: no Python samples in %s/%s", path, class.dir)
+		}
+	}
+	digest := sha256.New()
+	encoder := csv.NewWriter(digest)
+	if err := encoder.Write(table.Header); err != nil {
+		return nil, err
+	}
+	if err := encoder.WriteAll(table.Rows); err != nil {
+		return nil, err
+	}
+	table.digest = hex.EncodeToString(digest.Sum(nil))
+	return table, nil
 }
 
 // Cell returns the value of a column in a row, or the empty string when the
@@ -266,6 +331,8 @@ type EngineReport struct {
 
 // Report is a complete benchmark run.
 type Report struct {
+	// Cutoff is the optional leakage-control comparison of evaluated rows.
+	Cutoff *CutoffSplit
 	// Schema is the detected input layout.
 	Schema InputSchema
 	// Header is the original input header.
@@ -391,34 +458,42 @@ func rowModelSingle(o Outcome) string {
 
 // BuildRows renders a report as a CSV header and data rows.
 //
-// Every original input column is kept, so the per-vulnerability-family
-// analysis of the notebooks, which reads vulnerability_type_cwe_ids and
-// vulnerability_type_names, still works on the output.
+// Original input columns are kept unless this run replaces them. A prior
+// output can be benchmarked again without leaving duplicate columns that
+// cause notebooks to read stale results.
 func BuildRows(rep *Report) ([]string, [][]string) {
 	paired := rep.Schema.Mode == ModePaired
 
-	header := append([]string(nil), rep.Header...)
-	header = append(header, ColumnInputMode)
+	resultColumns := []string{ColumnInputMode}
 	if paired {
-		header = append(header, ColumnExpectedBefore, ColumnExpectedAfter)
+		resultColumns = append(resultColumns, ColumnExpectedBefore, ColumnExpectedAfter)
 	} else {
-		header = append(header, ColumnExpectedLabel)
+		resultColumns = append(resultColumns, ColumnExpectedLabel)
 	}
 	for _, e := range rep.Engines {
-		header = append(header, e.columnNames(paired)...)
+		resultColumns = append(resultColumns, e.columnNames(paired)...)
 	}
+	replaced := make(map[string]bool, len(resultColumns))
+	for _, column := range resultColumns {
+		replaced[column] = true
+	}
+	kept := make([]int, 0, len(rep.Header))
+	header := make([]string, 0, len(rep.Header)+len(resultColumns))
+	for i, column := range rep.Header {
+		if !replaced[column] {
+			kept = append(kept, i)
+			header = append(header, column)
+		}
+	}
+	header = append(header, resultColumns...)
 
 	rows := make([][]string, 0, len(rep.Rows))
 	for i, src := range rep.Rows {
-		row := make([]string, 0, len(rep.Header)+16)
-		row = append(row, src...)
-		// A row longer than the header carries fields without a column
-		// name; they are dropped so that every record has the same width.
-		if len(row) > len(rep.Header) {
-			row = row[:len(rep.Header)]
-		}
-		for len(row) < len(rep.Header) {
-			row = append(row, "")
+		row := make([]string, len(kept), len(header))
+		for j, sourceColumn := range kept {
+			if sourceColumn < len(src) {
+				row[j] = src[sourceColumn]
+			}
 		}
 		row = append(row, string(rep.Schema.Mode))
 		expected := ""
@@ -448,14 +523,25 @@ func BuildRows(rep *Report) ([]string, [][]string) {
 // WriteReport writes a report as CSV at path, creating the parent directory
 // when it does not exist.
 func WriteReport(path string, rep *Report) error {
+	return writeReport(path, rep, false)
+}
+
+func writeReport(path string, rep *Report, exclusive bool) error {
 	dir := filepath.Dir(path)
 	if dir != "" && dir != "." {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return fmt.Errorf("bench: create %s: %w", dir, err)
 		}
 	}
-	f, err := os.Create(path)
+	flags := os.O_WRONLY | os.O_CREATE | os.O_TRUNC
+	if exclusive {
+		flags = os.O_WRONLY | os.O_CREATE | os.O_EXCL
+	}
+	f, err := os.OpenFile(path, flags, 0o666)
 	if err != nil {
+		if exclusive && os.IsExist(err) {
+			return fmt.Errorf("bench: output %s already exists, choose a path with --out: %w", path, err)
+		}
 		return fmt.Errorf("bench: create %s: %w", path, err)
 	}
 	header, rows := BuildRows(rep)

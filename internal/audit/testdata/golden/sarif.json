@@ -123,6 +123,7 @@
           "properties": {
             "confidence": 0.95,
             "cwe": "CWE-78",
+            "evidenceNote": "the command is interpreted by the system shell",
             "reachability": "unknown",
             "remediation": "Pass the command as a list of arguments and leave shell=False.",
             "severity": "high",
@@ -156,6 +157,7 @@
           "properties": {
             "confidence": 0.9,
             "cwe": "CWE-502",
+            "evidenceNote": "use yaml.safe_load or Loader=yaml.SafeLoader",
             "reachability": "unknown",
             "remediation": "Use json, or yaml.safe_load / Loader=yaml.SafeLoader.",
             "severity": "high",
@@ -189,6 +191,7 @@
           "properties": {
             "confidence": 0.9,
             "cwe": "CWE-327",
+            "evidenceNote": "use hashlib.sha256 or better",
             "reachability": "unknown",
             "remediation": "Use hashlib.sha256 or hashlib.sha512.",
             "severity": "medium",
@@ -222,6 +225,7 @@
           "properties": {
             "confidence": 0.7,
             "cwe": "CWE-617",
+            "evidenceNote": "raise an explicit exception instead of asserting",
             "reachability": "unknown",
             "remediation": "Raise an explicit exception when the input is invalid.",
             "severity": "low",

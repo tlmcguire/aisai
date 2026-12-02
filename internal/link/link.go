@@ -81,6 +81,30 @@ func Parse(raw string) (*Link, error) {
 				}
 				return l, nil
 			}
+		case "pkg.go.dev":
+			module := strings.Trim(u.Path, "/")
+			name, suffix, _ := strings.Cut(module, "@")
+			version, _, _ := strings.Cut(suffix, "/")
+			if host, _, ok := strings.Cut(name, "/"); ok && strings.Contains(host, ".") {
+				return &Link{Kind: KindPackage, Ecosystem: registry.Go, Name: name, Version: version}, nil
+			}
+		case "central.sonatype.com", "mvnrepository.com":
+			// /artifact/<group>/<artifact>[/<version>]
+			if len(path) >= 3 && path[0] == "artifact" && path[1] != "" && path[2] != "" {
+				l := &Link{Kind: KindPackage, Ecosystem: registry.Maven, Name: path[1] + ":" + path[2]}
+				if len(path) >= 4 {
+					l.Version = path[3]
+				}
+				return l, nil
+			}
+		case "nuget.org":
+			if (len(path) == 2 || len(path) == 3) && path[0] == "packages" && path[1] != "" {
+				l := &Link{Kind: KindPackage, Ecosystem: registry.NuGet, Name: path[1]}
+				if len(path) == 3 {
+					l.Version = path[2]
+				}
+				return l, nil
+			}
 		case "crates.io":
 			// /crates/<name>[/<version>]
 			if len(path) >= 2 && path[0] == "crates" {
@@ -90,13 +114,28 @@ func Parse(raw string) (*Link, error) {
 				}
 				return l, nil
 			}
+		case "rubygems.org":
+			// /gems/<name>[/versions/<version>]
+			if len(path) >= 2 && path[0] == "gems" && path[1] != "" {
+				l := &Link{Kind: KindPackage, Ecosystem: registry.Gem, Name: path[1]}
+				if len(path) == 4 && path[2] == "versions" {
+					l.Version = path[3]
+				}
+				return l, nil
+			}
+		case "packagist.org":
+			if len(path) == 3 && path[0] == "packages" {
+				if name, err := registry.CanonicalComposerName(path[1] + "/" + path[2]); err == nil {
+					return &Link{Kind: KindPackage, Ecosystem: registry.Composer, Name: name}, nil
+				}
+			}
 		}
 	}
 	// A page of a package index that is not a package page (a user, a search)
 	// is not a repository either.
 	if u, err := url.Parse(raw); err == nil {
 		switch strings.TrimPrefix(strings.ToLower(u.Hostname()), "www.") {
-		case "pypi.org", "npmjs.com", "npmjs.org", "crates.io":
+		case "pypi.org", "npmjs.com", "npmjs.org", "crates.io", "pkg.go.dev", "central.sonatype.com", "mvnrepository.com", "rubygems.org", "nuget.org", "packagist.org":
 			return nil, fmt.Errorf("%w (open the package's own page and copy that link)", ErrUnrecognised)
 		}
 	}
@@ -124,6 +163,16 @@ func parsePURL(raw string) (*Link, error) {
 		eco = registry.NPM
 	case "cargo":
 		eco = registry.Crate
+	case "golang":
+		eco = registry.Go
+	case "maven":
+		eco = registry.Maven
+	case "nuget":
+		eco = registry.NuGet
+	case "gem":
+		eco = registry.Gem
+	case "composer":
+		eco = registry.Composer
 	default:
 		return nil, fmt.Errorf("%w (package type %q is not supported)", ErrUnrecognised, typ)
 	}
@@ -134,6 +183,20 @@ func parsePURL(raw string) (*Link, error) {
 	}
 	if dec, err := url.PathUnescape(name); err == nil {
 		name = dec
+	}
+	if eco == registry.Maven {
+		group, artifact, ok := strings.Cut(name, "/")
+		if !ok || group == "" || artifact == "" || strings.Contains(artifact, "/") {
+			return nil, ErrUnrecognised
+		}
+		name = group + ":" + artifact
+	}
+	if eco == registry.Composer {
+		var err error
+		name, err = registry.CanonicalComposerName(name)
+		if err != nil {
+			return nil, ErrUnrecognised
+		}
 	}
 	return &Link{Kind: KindPackage, Ecosystem: eco, Name: name, Version: version}, nil
 }

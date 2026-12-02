@@ -17,11 +17,13 @@ export const AST_CAP_MAX = 3000;
 
 export interface AstState {
   mode: AstMode;
+  forceLayout: boolean;
   /** How deep the tree goes; Infinity shows every node. */
   depthLimit: number;
   /** The most nodes the graph draws. */
   nodeCap: number;
   setMode: (mode: AstMode) => void;
+  setForceLayout: (forceLayout: boolean) => void;
   setDepthLimit: (depth: number) => void;
   /** Draws more nodes, up to the maximum. */
   raiseCap: () => void;
@@ -29,9 +31,11 @@ export interface AstState {
 
 export const useAstStore = create<AstState>((set) => ({
   mode: 'tree',
+  forceLayout: false,
   depthLimit: 4,
   nodeCap: AST_CAP_STEP,
   setMode: (mode) => set({ mode }),
+  setForceLayout: (forceLayout) => set({ forceLayout }),
   setDepthLimit: (depthLimit) => set({ depthLimit }),
   raiseCap: () =>
     set((state) => ({ nodeCap: Math.min(AST_CAP_MAX, state.nodeCap + AST_CAP_STEP) })),

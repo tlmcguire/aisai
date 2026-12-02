@@ -6,6 +6,7 @@
 import { ApiClient, ApiError } from './api/client';
 import type {
   Advisory,
+  AdvisoryNotification,
   ApplyPatchResponse,
   AST,
   Audit,
@@ -32,6 +33,8 @@ import type {
   PackageLookup,
   LinkInfo,
   SaveFileResponse,
+  ScannerImportRun,
+  ScannerStatus,
   TerminalOpenResponse,
   Ecosystem,
   DownloadEvent,
@@ -40,8 +43,11 @@ import type {
   UnloadResponse,
 } from './api/types';
 import { t } from './lib/i18n';
+import { parseDiagnosticsOutput } from './lib/problemMatcher';
 import { useAuditStore } from './state/audit';
 import { useChatStore } from './state/chat';
+import { usePrefsStore } from './state/prefs';
+import { useProblemsStore, type CheckCommand, type CheckRunReport, type CheckStepResult, type RuntimeLogEntry } from './state/problems';
 import { terminalBus, useTerminalStore } from './state/terminal';
 import { useDebugStore, type DebugFrame, type DebugVariable } from './state/debug';
 import { useAdvisoryStore } from './state/advisories';
@@ -58,9 +64,20 @@ function messageOf(err: unknown): string {
 
 export class AppController {
   private auditId: string | null = null;
+  private fileRequest = 0;
   private unsubscribe: (() => void) | null = null;
 
   constructor(private readonly client: ApiClient) {}
+
+  private switchAudit(id: string | null): void {
+    if (this.auditId === id) return;
+    this.auditId = id;
+    ++this.fileRequest;
+    useGraphStore.getState().setGraph({ nodes: [], edges: [] });
+    useAuditStore.getState().setCurrent(null);
+    useWorkspaceStore.setState({ tree: null, file: null, ast: null, patch: null, expanded: [], loading: false, error: null, jumpLine: null });
+    useFindingsStore.getState().setFindings([], 0);
+  }
 
   get clientRef(): ApiClient {
     return this.client;
@@ -92,11 +109,11 @@ export class AppController {
     try {
       const response = await this.client.request<AuditsResponse>('GET', '/api/audits');
       auditStore.setAudits(response.audits ?? []);
-      const first = response.audits?.[0];
+      const first = response.audits?.find((audit) => audit.id === this.auditId) ?? response.audits?.[0];
       if (first) {
         await this.selectAudit(first.id);
       } else {
-        this.auditId = null;
+        this.switchAudit(null);
         auditStore.setCurrent(null);
       }
     } catch (err) {
@@ -106,59 +123,88 @@ export class AppController {
 
   /** Load everything that belongs to one audit. */
   async selectAudit(id: string): Promise<void> {
-    this.auditId = id;
+    this.switchAudit(id);
+    if (this.advisoryPoll) {
+      window.clearInterval(this.advisoryPoll);
+      this.advisoryPoll = null;
+    }
     useAdvisoryStore.getState().reset();
+    useProblemsStore.getState().reset();
     useChatStore.getState().setAudit(id);
     const auditStore = useAuditStore.getState();
     try {
       const response = await this.client.request<AuditResponse>('GET', `/api/audits/${id}`);
+      if (this.auditId !== id) return;
       auditStore.setCurrent(response.audit);
     } catch (err) {
+      if (this.auditId !== id) return;
       auditStore.setError(messageOf(err));
     }
-    await Promise.all([this.loadGraph(), this.loadFiles(), this.loadFindings(), this.loadAdvisories()]);
+    await Promise.all([this.loadGraph(), this.loadFiles(), this.loadFindings(), this.loadAdvisories(), this.loadChecks()]);
+    if (this.auditId !== id) return;
+    const cur = useAuditStore.getState().current;
+    if (
+      cur?.source === 'local' &&
+      cur.status === 'ready' &&
+      usePrefsStore.getState().autoCheckLocalDeps &&
+      useAdvisoryStore.getState().status === 'unknown'
+    ) {
+      void this.checkDependencies();
+    }
   }
 
   async loadGraph(): Promise<void> {
-    if (!this.auditId) return;
+    const id = this.auditId;
+    if (!id) return;
     try {
-      const response = await this.client.request<GraphResponse>(
-        'GET',
-        `/api/audits/${this.auditId}/graph`,
-      );
-      useGraphStore.getState().setGraph(response.graph);
+      const response = await this.client.request<GraphResponse>('GET', `/api/audits/${id}/graph`);
+      if (this.auditId === id) useGraphStore.getState().setGraph(response.graph);
     } catch (err) {
-      useAuditStore.getState().setError(messageOf(err));
+      if (this.auditId === id) useAuditStore.getState().setError(messageOf(err));
     }
   }
 
   async loadFiles(): Promise<void> {
-    if (!this.auditId) return;
+    const id = this.auditId;
+    if (!id) return;
     const workspace = useWorkspaceStore.getState();
     try {
       const response = await this.client.request<FilesResponse>(
         'GET',
-        `/api/audits/${this.auditId}/files`,
+        `/api/audits/${id}/files`,
       );
+      if (this.auditId !== id) return;
       workspace.setTree(response.tree);
       workspace.expand(collectDirectories(response.tree));
     } catch (err) {
-      workspace.setError(messageOf(err));
+      if (this.auditId === id) workspace.setError(messageOf(err));
     }
   }
 
   async loadFindings(): Promise<void> {
-    if (!this.auditId) return;
+    const id = this.auditId;
+    if (!id) return;
     const findings = useFindingsStore.getState();
     try {
       const response = await this.client.request<FindingsResponse>(
         'GET',
-        `/api/audits/${this.auditId}/findings`,
+        `/api/audits/${id}/findings`,
       );
+      if (this.auditId !== id) return;
       findings.setFindings(response.findings ?? [], response.total ?? 0);
     } catch (err) {
-      findings.setError(messageOf(err));
+      if (this.auditId === id) findings.setError(messageOf(err));
     }
+  }
+
+  scannerStatus(auditId: string): Promise<ScannerStatus> {
+    return this.client.request('GET', `/api/audits/${encodeURIComponent(auditId)}/external-scanner`);
+  }
+
+  async importScannerFindings(auditId: string): Promise<ScannerImportRun> {
+    const result = await this.client.request<ScannerImportRun>('POST', `/api/audits/${encodeURIComponent(auditId)}/external-scanner`);
+    if (this.auditId === auditId) await Promise.all([this.loadFindings(), this.loadGraph()]);
+    return result;
   }
 
   /* ---------------------------------------------------------------- */
@@ -192,7 +238,8 @@ export class AppController {
   /** Start a new audit for a project folder the user chose. */
   async startFolderAudit(folder: string): Promise<void> {
     const name = folder.split(/[\\/]/).filter(Boolean).pop() ?? folder;
-    await this.beginAudit(name, { path: folder });
+    const resolveOnline = useUiStore.getState().resolveLocalDependenciesOnline && !window.aisai.getStatus().offline;
+    await this.beginAudit(name, resolveOnline ? { path: folder, resolveOnline } : { path: folder });
   }
 
   /** Open the native folder dialog and audit the folder the user picks. */
@@ -206,7 +253,7 @@ export class AppController {
   }
 
   /** Create an audit from a request body and follow it. */
-  private async beginAudit(label: string, body: Record<string, string>): Promise<void> {
+  private async beginAudit(label: string, body: Record<string, string | boolean>): Promise<void> {
     const auditStore = useAuditStore.getState();
     auditStore.setError(null);
     auditStore.clearDownloads();
@@ -214,8 +261,8 @@ export class AppController {
     auditStore.setProgress('queued', 0, t('app.auditStarting', { label }));
     try {
       const response = await this.client.request<AuditResponse>('POST', '/api/audits', body);
+      this.switchAudit(response.audit?.id ?? this.auditId);
       auditStore.setCurrent(response.audit);
-      this.auditId = response.audit?.id ?? this.auditId;
       useChatStore.getState().setAudit(this.auditId);
       await this.reloadAudits();
       // The audit keeps running in the backend after the request returns:
@@ -278,7 +325,7 @@ export class AppController {
    * (workspace-relative). A one-file static scan re-parses the file and
    * replaces its findings; a one-file LLM scan reviews only that file.
    */
-  async runScan(engine: 'sast' | 'llm', path?: string): Promise<void> {
+  async runScan(engine: 'sast' | 'llm', path?: string, externalTools?: readonly ('bandit' | 'semgrep')[]): Promise<void> {
     if (!this.auditId) return;
     const auditStore = useAuditStore.getState();
     auditStore.setError(null);
@@ -290,7 +337,7 @@ export class AppController {
       const response = await this.client.request<JobResponse>(
         'POST',
         `/api/audits/${this.auditId}/scan`,
-        { engine, ...(path ? { path } : {}) },
+        { engine, ...(path ? { path } : {}), ...(externalTools?.length ? { externalTools } : {}) },
       );
       // The scan runs in the backend after the request returns. The job stays
       // busy until scan.done or scan.error arrives, with polling as a safety net.
@@ -338,12 +385,15 @@ export class AppController {
 
   /** Re-reads the open file after something else changed it on disk (a patch). */
   async reloadFile(path: string): Promise<void> {
-    if (!this.auditId || useWorkspaceStore.getState().file?.path !== path) return;
+    const id = this.auditId;
+    const request = this.fileRequest;
+    if (!id || useWorkspaceStore.getState().file?.path !== path) return;
     try {
       const response = await this.client.request<{ file: FileContent }>(
         'GET',
-        `/api/audits/${this.auditId}/file?path=${encodeURIComponent(path)}`,
+        `/api/audits/${id}/file?path=${encodeURIComponent(path)}`,
       );
+      if (this.auditId !== id || request !== this.fileRequest) return;
       useWorkspaceStore.getState().setFile(response.file);
       await this.loadAst(path);
     } catch {
@@ -359,14 +409,16 @@ export class AppController {
    * findings follow the new text.
    */
   async saveFile(path: string, content: string): Promise<boolean> {
-    if (!this.auditId) return false;
+    const id = this.auditId;
+    if (!id) return false;
     const auditStore = useAuditStore.getState();
     try {
       const response = await this.client.request<SaveFileResponse>(
         'PUT',
-        `/api/audits/${this.auditId}/file`,
+        `/api/audits/${id}/file`,
         { path, content },
       );
+      if (this.auditId !== id) return true;
       if (response.error) auditStore.setError(t('app.savedButRescanFailed', { error: response.error }));
       await Promise.all([this.loadFindings(), this.loadFiles(), this.loadAst(path)]);
       // The open copy becomes what was saved, with the findings of the
@@ -377,11 +429,12 @@ export class AppController {
           ...workspace.file,
           lines: content.split('\n'),
           findings: useFindingsStore.getState().findings.filter((f) => f.file === path),
+          pythonSyntaxMinimum: response.pythonSyntaxMinimum,
         });
       }
       return true;
     } catch (err) {
-      auditStore.setError(messageOf(err));
+      if (this.auditId === id) auditStore.setError(messageOf(err));
       return false;
     }
   }
@@ -423,15 +476,19 @@ export class AppController {
 
   /** Open a file in the code pane and optionally jump to a line. */
   async openFile(path: string, line?: number): Promise<void> {
-    if (!this.auditId) return;
+    const id = this.auditId;
+    if (!id) return;
+    const request = ++this.fileRequest;
     const workspace = useWorkspaceStore.getState();
     workspace.setLoading(true);
     workspace.setError(null);
     try {
       const response = await this.client.request<{ file: FileContent }>(
         'GET',
-        `/api/audits/${this.auditId}/file?path=${encodeURIComponent(path)}`,
+        `/api/audits/${id}/file?path=${encodeURIComponent(path)}`,
       );
+      if (this.auditId !== id || request !== this.fileRequest) return;
+      workspace.setAst(null);
       workspace.setFile(response.file);
       useUiStore.getState().setActiveTab('code');
       if (line && line > 0) {
@@ -439,23 +496,26 @@ export class AppController {
       }
       await this.loadAst(path);
     } catch (err) {
-      workspace.setError(messageOf(err));
+      if (this.auditId === id && request === this.fileRequest) workspace.setError(messageOf(err));
     } finally {
-      workspace.setLoading(false);
+      if (this.auditId === id && request === this.fileRequest) workspace.setLoading(false);
     }
   }
 
-  async loadAst(path: string): Promise<void> {
-    if (!this.auditId) return;
+  private async loadAst(path: string): Promise<void> {
+    const id = this.auditId;
+    const request = this.fileRequest;
+    if (!id || useWorkspaceStore.getState().file?.path !== path) return;
+    const isCurrent = (): boolean => this.auditId === id && request === this.fileRequest && useWorkspaceStore.getState().file?.path === path;
     try {
       const response = await this.client.request<{ ast: AST }>(
         'GET',
-        `/api/audits/${this.auditId}/ast?path=${encodeURIComponent(path)}`,
+        `/api/audits/${id}/ast?path=${encodeURIComponent(path)}`,
       );
-      useWorkspaceStore.getState().setAst(response.ast);
+      if (isCurrent()) useWorkspaceStore.getState().setAst(response.ast);
     } catch {
       /* The AST is optional — a missing AST must not break the code pane. */
-      useWorkspaceStore.getState().setAst(null);
+      if (isCurrent()) useWorkspaceStore.getState().setAst(null);
     }
   }
 
@@ -481,7 +541,7 @@ export class AppController {
   }
 
   /** Apply the current patch inside the audit workspace. */
-  async applyPatch(path: string): Promise<ApplyPatchResponse | null> {
+  async applyPatch(path: string, verifyModel = false): Promise<ApplyPatchResponse | null> {
     if (!this.auditId) return null;
     const patch = useWorkspaceStore.getState().patch;
     if (!patch) return null;
@@ -491,10 +551,10 @@ export class AppController {
       const response = await this.client.request<ApplyPatchResponse>(
         'POST',
         `/api/audits/${this.auditId}/apply-patch`,
-        { path, unified: patch.unified },
+        { path, unified: patch.unified, verifyModel },
       );
-      // Accepting a fix marks its finding fixed, unless the preference is off.
-      if (response.applied && patch.findingId && useUiStore.getState().acceptMarksFixed) {
+      // Applying a diff alone cannot verify a finding from another engine.
+      if (response.rescan?.resolved.includes(patch.findingId) && useUiStore.getState().acceptMarksFixed) {
         await this.setFindingState(patch.findingId, 'fixed');
       }
       await this.loadFindings();
@@ -507,6 +567,18 @@ export class AppController {
       return null;
     } finally {
       auditStore.setBusy(null);
+    }
+  }
+
+  /** Record that the active proposal was declined in review. */
+  async rejectPatch(path: string): Promise<boolean> {
+    if (!this.auditId) return false;
+    try {
+      await this.client.request<void>('POST', `/api/audits/${this.auditId}/reject-patch`, { path });
+      return true;
+    } catch (err) {
+      useAuditStore.getState().setError(messageOf(err));
+      return false;
     }
   }
 
@@ -640,6 +712,56 @@ export class AppController {
   canDebug(): boolean {
     const audit = useAuditStore.getState().current;
     return Boolean(audit && audit.source === 'local' && audit.status === 'ready' && !audit.sourcesDeleted);
+  }
+
+  /** Whether pre-prod checks may run: strictly local project folders only. */
+  canRunChecks(): boolean {
+    return this.canDebug();
+  }
+
+  /** Loads auto-detected pre-prod checks and the latest persisted report for a local audit. */
+  async loadChecks(): Promise<void> {
+    const id = this.auditId;
+    if (!id || !this.canRunChecks()) return;
+    try {
+      const res = await this.client.request<{
+        commands?: CheckCommand[];
+        report?: CheckRunReport | null;
+        runtimeLog?: RuntimeLogEntry[];
+      }>('GET', `/api/audits/${id}/checks`);
+      if (this.auditId !== id) return;
+      useProblemsStore.getState().setCheckState(res.commands ?? [], res.report ?? null, res.runtimeLog ?? []);
+    } catch {
+      /* older backend or non-local audit */
+    }
+  }
+
+  /** Runs pre-prod checks (compile + typecheck + lint + test) on a local folder. */
+  async runPreProdCheck(): Promise<void> {
+    const id = this.auditId;
+    if (!id) return;
+    const store = useProblemsStore.getState();
+    if (store.checking) return;
+    if (!this.canRunChecks()) {
+      store.setCheckError(t('problems.localOnlyTitle'));
+      return;
+    }
+    store.setChecking(true);
+    store.setCheckError(null);
+    useUiStore.getState().setBottomView('problems');
+    useUiStore.getState().setTerminalOpen(true);
+    try {
+      const res = await this.client.request<{
+        report: CheckRunReport;
+        runtimeLog?: RuntimeLogEntry[];
+      }>('POST', `/api/audits/${id}/checks/run`, {});
+      if (this.auditId !== id) return;
+      store.setCheckState(store.detectedCommands, res.report, res.runtimeLog ?? store.runtimeLog);
+    } catch (err) {
+      if (this.auditId === id) store.setCheckError(messageOf(err));
+    } finally {
+      if (this.auditId === id) store.setChecking(false);
+    }
   }
 
   /** Runs a Python file of the local project under the debugger. */
@@ -779,7 +901,10 @@ export class AppController {
     }
     if (type === 'debug.output') {
       const stream = data.stream === 'stderr' ? 'stderr' : 'stdout';
-      debug.print({ kind: stream, text: String(data.text ?? '') });
+      const text = String(data.text ?? '');
+      debug.print({ kind: stream, text });
+      const parsed = parseDiagnosticsOutput(text, 'debug');
+      if (parsed.length) useProblemsStore.getState().addRuntimeProblems(parsed);
       return;
     }
     if (type === 'debug.exit') {
@@ -787,6 +912,15 @@ export class AppController {
       const code = typeof data.code === 'number' ? data.code : 0;
       debug.exited(code);
       useDebugStore.getState().print({ kind: 'info', text: t('app.programExited', { code }) });
+      const pStore = useProblemsStore.getState();
+      pStore.recordRuntimeLog({
+        timestamp: new Date().toISOString(),
+        command: debug.program ?? 'debug',
+        kind: 'debug',
+        exitCode: code,
+        errorCount: pStore.runtimeProblems.filter((p) => p.severity === 'error').length,
+        warningCount: pStore.runtimeProblems.filter((p) => p.severity === 'warning').length,
+      });
       return;
     }
     switch (data.event) {
@@ -808,10 +942,28 @@ export class AppController {
           globals: data.globals as DebugVariable[] | undefined,
         });
         if (data.reason === 'exception' && data.description) {
+          const desc = String(data.description);
           useDebugStore.getState().print({
             kind: 'error',
-            text: t('app.stoppedOnException', { description: String(data.description) }),
+            text: t('app.stoppedOnException', { description: desc }),
           });
+          const ownFrame = frames.find((f) => !f.external) ?? frames[0];
+          useProblemsStore.getState().setActiveException({
+            message: desc,
+            file: ownFrame?.file,
+            line: ownFrame?.line,
+          });
+          if (ownFrame) {
+            useProblemsStore.getState().addRuntimeProblems([{
+              id: `exc-${ownFrame.file}-${ownFrame.line}`,
+              file: ownFrame.file,
+              line: ownFrame.line,
+              severity: 'error',
+              source: 'debug',
+              message: desc,
+              origin: 'debug',
+            }]);
+          }
         }
         // The first frame in the project's own code is the one to show.
         const shown = frames.findIndex((f) => !f.external);
@@ -974,6 +1126,27 @@ export class AppController {
   }
 
   /** Switch the assistant's web access on or off. */
+  /**
+   * Turns the NVD lookup on or off (W15). A key is sent only when one was typed,
+   * and the desktop app keeps it in the keychain; clearKey drops it from the
+   * backend's memory as well.
+   */
+  async setNVD(
+    enabled: boolean,
+    options: { apiKey?: string; clearKey?: boolean } = {},
+  ): Promise<{ enabled: boolean; keySet: boolean; saved: boolean; error?: string } | null> {
+    try {
+      return await this.client.request<{ enabled: boolean; keySet: boolean; saved: boolean; error?: string }>(
+        'POST',
+        '/api/config/nvd',
+        { enabled, apiKey: options.apiKey ?? '', clearKey: options.clearKey ?? false },
+      );
+    } catch (err) {
+      useAuditStore.getState().setError(messageOf(err));
+      return null;
+    }
+  }
+
   async setWebSearch(enabled: boolean): Promise<boolean> {
     try {
       const response = await this.client.request<{ enabled: boolean }>('POST', '/api/config/web-search', { enabled });
@@ -1164,6 +1337,18 @@ export class AppController {
     }
   }
 
+  async searchPackages(query: string, ecosystem: Ecosystem): Promise<string[] | null> {
+    try {
+      const response = await this.client.request<{ packages: string[] }>(
+        'GET',
+        `/api/packages/search?q=${encodeURIComponent(query)}&ecosystem=${ecosystem}`,
+      );
+      return response.packages ?? [];
+    } catch {
+      return null;
+    }
+  }
+
   /**
    * Deletes the downloaded sources of the current audit.
    *
@@ -1191,6 +1376,30 @@ export class AppController {
   }
 
   /** Reads the advisories already looked up for this audit (no network). */
+  /** Resolves the audit's dependency tree as it stood on a date (W13). */
+  async setHistoricalCutoff(date: string): Promise<void> {
+    const id = this.auditId;
+    if (!id) return;
+    const snapshot = await this.client.request<Audit>('POST', `/api/audits/${id}/historical`, { cutoff: date });
+    await this.showHistoricalSnapshot(id, snapshot);
+  }
+
+  /** Returns the audit to its current dependency tree (W13). */
+  async clearHistoricalCutoff(): Promise<void> {
+    const id = this.auditId;
+    if (!id) return;
+    const snapshot = await this.client.request<Audit>('DELETE', `/api/audits/${id}/historical`);
+    await this.showHistoricalSnapshot(id, snapshot);
+  }
+
+  private async showHistoricalSnapshot(id: string, snapshot: Audit): Promise<void> {
+    if (this.auditId !== id) return;
+    useAuditStore.getState().setCurrent(snapshot);
+    // The advisories were looked up for the other tree, so they are asked for again.
+    await this.client.request('POST', `/api/audits/${id}/advisories`, { background: true }).catch(() => undefined);
+    await Promise.all([this.loadGraph(), this.loadAdvisories()]);
+  }
+
   async loadAdvisories(): Promise<void> {
     if (!this.auditId) return;
     const id = this.auditId;
@@ -1220,15 +1429,18 @@ export class AppController {
    * as an advisories.ready event.
    */
   async checkDependencies(): Promise<void> {
-    if (!this.auditId) return;
+    const id = this.auditId;
+    if (!id) return;
     const store = useAdvisoryStore.getState();
+    const recheck = Boolean(useAuditStore.getState().current?.advisoryCheckedAt) && this.client.mode === 'live';
     store.setChecking();
     try {
-      await this.client.request('POST', `/api/audits/${this.auditId}/advisories`, { background: true });
+      const endpoint = recheck ? 'advisories/recheck' : 'advisories';
+      await this.client.request('POST', `/api/audits/${id}/${endpoint}`, { background: true });
       // The advisories.ready event ends the wait; polling covers a missed one.
-      this.pollAdvisories(this.auditId);
+      if (this.auditId === id) this.pollAdvisories(id);
     } catch (err) {
-      store.setError(messageOf(err));
+      if (this.auditId === id) store.setError(messageOf(err));
     }
   }
 
@@ -1258,12 +1470,33 @@ export class AppController {
           if (response.running || this.auditId !== id) return;
           stop();
           useAdvisoryStore.getState().setList(response.advisories ?? [], response.checked ?? 0, Boolean(response.fetched));
-          void this.loadGraph();
+          void Promise.all([this.loadGraph(), this.refreshAdvisoryCheck(id)]);
         })
         .catch(() => {
           /* the next tick tries again */
         });
     }, 3000);
+  }
+
+  private async refreshAdvisoryCheck(id: string | null): Promise<void> {
+    if (!id) return;
+    try {
+      const { audit } = await this.client.request<AuditResponse>('GET', `/api/audits/${id}`);
+      const store = useAuditStore.getState();
+      if (store.current?.id === id && this.auditId === id) store.setCurrent(audit);
+    } catch {
+      /* Keep the last known check metadata. */
+    }
+  }
+
+  async advisoryNotifications(): Promise<AdvisoryNotification[]> {
+    if (this.client.mode === 'mock') return [];
+    const response = await this.client.request<{ notifications: AdvisoryNotification[] }>('GET', '/api/advisories/notifications');
+    return response.notifications ?? [];
+  }
+
+  async markAdvisoryNotificationsRead(): Promise<void> {
+    if (this.client.mode === 'live') await this.client.request('POST', '/api/advisories/notifications/read');
   }
 
   async fetchAdvisories(): Promise<Advisory[]> {
@@ -1344,23 +1577,23 @@ export class AppController {
         break;
       }
       case 'audit.done': {
+        if (!event.auditId || (this.auditId && this.auditId !== event.auditId)) break;
         auditStore.setProgress('complete', 1, t('app.auditComplete'));
         auditStore.setProgressVisible(false);
         auditStore.setBusy(null);
-        if (event.auditId && event.auditId !== this.auditId) {
-          this.auditId = event.auditId;
-        }
-        void this.selectAudit(this.auditId ?? '');
+        void this.selectAudit(event.auditId);
         break;
       }
       case 'advisories.ready': {
+        const result = event.data as { newCount?: number } | undefined;
+        if (result?.newCount) window.dispatchEvent(new globalThis.Event('aisai:advisory-notice'));
         if (event.auditId && event.auditId !== this.auditId) break;
         if (event.error) {
           useAdvisoryStore.getState().setError(event.error);
           break;
         }
         // The counts on the graph and the list both changed.
-        void Promise.all([this.loadAdvisories(), this.loadGraph()]);
+        void Promise.all([this.loadAdvisories(), this.loadGraph(), this.refreshAdvisoryCheck(this.auditId)]);
         break;
       }
       case 'audit.error': {
@@ -1383,6 +1616,12 @@ export class AppController {
           event.percent ?? 0,
           event.message ?? '',
         );
+        break;
+      }
+      case 'check.progress': {
+        const problems = useProblemsStore.getState();
+        const step = event.data as CheckStepResult | undefined;
+        if (event.auditId === this.auditId && problems.checking && step?.command) problems.recordCheckStep(step);
         break;
       }
       case 'finding.created': {

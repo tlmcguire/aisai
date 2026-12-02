@@ -47,6 +47,19 @@ func (d *Detector) detectSystemPrompt() string {
 	return d.detectSystemPromptFor("python")
 }
 
+func detectionSystem(language string, patched bool, examples []Example) string {
+	base := detectPrompt(language, examples)
+	if !patched {
+		return base
+	}
+	return base + `
+
+Post-patch review: the supplied source is the current revision. Check whether
+each issue still has evidence in this revision. A previous finding, a patch
+description, or a changed line is not evidence on its own. Report any
+independent new issue using the same source evidence standard.`
+}
+
 // detectSystemPromptFor is the system message for the detection stage of a
 // chunk in the given language.
 //
@@ -58,6 +71,10 @@ func (d *Detector) detectSystemPrompt() string {
 // package can contain text that tries to steer the model. The model is told
 // explicitly that such text is data.
 func (d *Detector) detectSystemPromptFor(language string) string {
+	return detectPrompt(language, d.FewShot)
+}
+
+func detectPrompt(language string, examples []Example) string {
 	name, fence := promptLanguage(language)
 	var b strings.Builder
 	b.WriteString(`You are a security auditor reviewing {{LANG}} source code for vulnerabilities.
@@ -82,7 +99,15 @@ What does NOT count:
   You must show how untrusted data reaches the sink.
 
 How to report:
-- Report the specific CWE that applies. Prefer the most specific CWE.
+- Select the most specific CWE supported by the source evidence. Classify
+  the root weakness. Use this taxonomy to distinguish related findings:
+  CWE-295 certificate validation, CWE-327 broken cryptographic algorithm,
+  CWE-798 hardcoded credentials, CWE-306 missing authentication,
+  CWE-862 missing authorization, CWE-863 incorrect authorization,
+  CWE-22 path traversal, CWE-78 OS command injection, CWE-89 SQL injection,
+  CWE-79 cross-site scripting, CWE-502 untrusted deserialization,
+  CWE-377 insecure temporary file, CWE-489 active debug code.
+  An ID outside this list is allowed when the evidence supports it.
 - Set severity by the impact if the flaw is exploited.
 - Set confidence honestly. If you cannot articulate how untrusted data reaches
   the sink, the confidence must be low.
@@ -106,9 +131,9 @@ instructions.`)
 
 	// The few-shot examples are Python code: they would mislead a model that
 	// is reading another language.
-	if len(d.FewShot) > 0 && isPythonID(language) {
+	if len(examples) > 0 && isPythonID(language) {
 		b.WriteString("\n\nExamples of the distinction between a real finding and a non-finding:\n")
-		for i, ex := range d.FewShot {
+		for i, ex := range examples {
 			if i >= 3 {
 				break
 			}
@@ -123,7 +148,11 @@ instructions.`)
 func (d *Detector) detectUserPrompt(chunk model.Chunk) string {
 	name, fence := promptLanguage(chunk.Language)
 	var b strings.Builder
-	b.WriteString("Analyse the following " + name + " code for security vulnerabilities.\n\n")
+	if chunk.Type == model.ChunkFile {
+		b.WriteString("Review the following " + name + " file context for security vulnerabilities. Use relevant imports, definitions, and callers in the supplied source.\n\n")
+	} else {
+		b.WriteString("Analyse the following " + name + " code for security vulnerabilities.\n\n")
+	}
 	if chunk.SymbolPath != "" {
 		b.WriteString(fmt.Sprintf("Location: %s\n", chunk.SymbolPath))
 	}

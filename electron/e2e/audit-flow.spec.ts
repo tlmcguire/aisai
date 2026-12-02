@@ -106,6 +106,39 @@ test.describe('audit → scan → finding → patch → re-scan', () => {
     await expect(window.locator('.file-header')).toContainText('flask/security.py');
   });
 
+  test('keyboard navigation moves among findings, source files and the AST', async () => {
+    const mod = process.platform === 'darwin' ? 'Meta' : 'Control';
+    await window.keyboard.press(`${mod}+Shift+P`);
+    const paletteSearch = window.getByRole('searchbox', { name: 'Search commands' });
+    await expect(paletteSearch).toBeFocused();
+    await window.keyboard.type('Filter findings');
+    await window.keyboard.press('Enter');
+    await expect(window.locator('[data-findings-search]')).toBeFocused();
+    await window.keyboard.press('Tab');
+    await window.keyboard.press('Escape');
+    await window.keyboard.press('g');
+    await window.keyboard.press('f');
+    await expect(window.locator('.tree-row[tabindex="0"]')).toBeFocused();
+    await window.keyboard.press(`${mod}+2`);
+    const ast = window.locator('.ast-tree');
+    await expect(ast.locator('[role="treeitem"]').first()).toBeVisible();
+    await expect(window.locator('.ast-source')).toBeVisible();
+    const overflow = await ast.evaluate((tree) => {
+      const row = tree.querySelector<HTMLElement>('.ast-row');
+      if (!row) throw new Error('AST row unavailable for the layout check');
+      const depth = row.style.getPropertyValue('--depth');
+      row.style.setProperty('--depth', '80');
+      try {
+        return tree.scrollWidth - tree.clientWidth;
+      } finally {
+        row.style.setProperty('--depth', depth);
+      }
+    });
+    expect(overflow).toBeLessThanOrEqual(1);
+    await window.keyboard.press(`${mod}+1`);
+    await expect(window.locator('.cm-content')).toBeVisible();
+  });
+
   test('a proposed fix is shown as a diff', async () => {
     const card = window.locator('.finding-card', { hasText: 'flask/security.py' }).first();
     await card.getByRole('button', { name: 'Propose fix' }).click();

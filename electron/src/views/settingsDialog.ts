@@ -17,6 +17,8 @@ import { useChatStore } from '../state/chat';
 import { renderAccessibility, renderEditorAppearance } from './accessibilitySettings';
 import { renderKeyboardSettings } from './keyboardSettings';
 import { renderLanguageSetting } from './languageSetting';
+import { createMCPActivityPanel, type MCPToolActivity } from './mcpActivity';
+import { auditSourceLabel } from './packagePicker';
 import { h } from '../lib/dom';
 import { isMac } from '../lib/shortcuts';
 import { ACCENTS, DEFAULT_LAYOUT, LAYOUT_PRESETS, PANE_IDS, paneName, useUiStore, type SettingsSection } from '../state/ui';
@@ -418,6 +420,12 @@ export const SEARCHABLE_SETTINGS: readonly SettingSearchItem[] = [
 
   // MCP
   {
+    id: 'mcp-activity',
+    section: 'mcp',
+    titleKey: 'settings.mcpActivityTitle',
+    keywords: ['activity', 'MCP tool calls', 'audit log', 'history'],
+  },
+  {
     id: 'mcp-claude-code',
     section: 'mcp',
     titleKey: 'settings.navSectionMcp',
@@ -527,6 +535,9 @@ export function createSettingsDialog(
 ): { dispose: () => void } {
   const nav = h('nav', { class: 'pref-nav', 'aria-label': t('settings.navSections') });
   const pane = h('div', { class: 'pref-pane' });
+  const mcpActivity = createMCPActivityPanel(() =>
+    controller.clientRef.request<{ entries: MCPToolActivity[] }>('GET', '/api/config/mcp/activity'),
+  );
   const close = h(
     'button',
     { class: 'ghost icon pref-close', type: 'button', 'aria-label': t('settings.navClose'), title: t('settings.navCloseTitle') },
@@ -1123,6 +1134,82 @@ export function createSettingsDialog(
   const armed = new Set<string>();
   const removedSources = new Set<string>();
 
+  /* ---- NVD (W15): CVSS and CWE data for CVEs the advisory sources lack ---- */
+  let nvdLoaded = false;
+  let nvdKeySaved = false;
+  let nvdKeyAvailable = true;
+  const renderNVDSetting = (): HTMLElement => {
+    if (!nvdLoaded) {
+      nvdLoaded = true;
+      void window.aisai
+        .providerKeyStatus('nvd')
+        .then((status) => {
+          nvdKeySaved = status.saved;
+          nvdKeyAvailable = status.available;
+          if (dialog.open && useUiStore.getState().settingsSection === 'sources') renderSection();
+        })
+        .catch(() => undefined);
+    }
+    const enabled = Boolean(lastConfig?.nvdEnabled);
+    const setStatus = (text: string): void => {
+      nvdNote.textContent = text;
+    };
+    const nvdNote = h('p', { class: 'pref-hint', role: 'status', text: '' });
+
+    const toggle = h('input', { type: 'checkbox', id: 'pref-nvd', checked: enabled });
+    toggle.addEventListener('change', () => {
+      void controller.setNVD(toggle.checked).then((result) => {
+        if (!result) return;
+        if (lastConfig) lastConfig = { ...lastConfig, nvdEnabled: result.enabled };
+        setStatus(result.saved ? '' : result.error ?? '');
+      });
+    });
+
+    const keyInput = h('input', {
+      type: 'password',
+      id: 'pref-nvd-key',
+      placeholder: nvdKeySaved ? t('settings.keyPlaceholderSaved') : t('settings.nvdKeyPlaceholder'),
+      autocomplete: 'off',
+      spellcheck: 'false',
+    });
+    const saveKey = h('button', { class: 'tiny', type: 'button' }, t('settings.nvdSaveKey'));
+    saveKey.addEventListener('click', () => {
+      const typed = keyInput.value.trim();
+      if (!typed) {
+        setStatus(t('settings.nvdKeyEmpty'));
+        return;
+      }
+      void controller.setNVD(toggle.checked, { apiKey: typed }).then((result) => {
+        if (!result) return;
+        keyInput.value = '';
+        nvdKeySaved = result.saved && nvdKeyAvailable;
+        renderSection();
+      });
+    });
+    const forget = nvdKeySaved
+      ? h('button', { class: 'tiny ghost', type: 'button' }, t('settings.forgetKey'))
+      : null;
+    forget?.addEventListener('click', () => {
+      void window.aisai.forgetProviderKey('nvd').then(() => controller.setNVD(toggle.checked, { clearKey: true })).then(() => {
+        nvdKeySaved = false;
+        renderSection();
+      });
+    });
+
+    return h(
+      'div',
+      { class: 'nvd-setting' },
+      h('h3', { class: 'pref-subtitle', text: t('settings.nvdTitle') }),
+      h('div', { class: 'pref-check' }, h('label', { for: 'pref-nvd' }, toggle, ' ', t('settings.nvdLabel')), h('p', { class: 'pref-hint', text: t('settings.nvdHint') })),
+      h('div', { class: 'pref-actions' }, keyInput, saveKey, ...(forget ? [forget] : [])),
+      h('p', {
+        class: 'pref-hint',
+        text: nvdKeySaved ? t('settings.nvdKeySaved') : t('settings.nvdKeyNotSaved'),
+      }),
+      nvdNote,
+    );
+  };
+
   const renderSources = (): HTMLElement => {
     // A source that was deleted is no longer a source: drop it at once,
     // without waiting for the audit list to come back from the backend.
@@ -1134,6 +1221,15 @@ export function createSettingsDialog(
     openFolder.addEventListener('click', () => {
       dialog.close();
       void controller.chooseFolder();
+    });
+    const onlineResolution = h('input', {
+      type: 'checkbox',
+      checked: useUiStore.getState().resolveLocalDependenciesOnline,
+      disabled: window.aisai.getStatus().offline === true,
+      'aria-describedby': 'pref-online-resolution-hint',
+    });
+    onlineResolution.addEventListener('change', () => {
+      useUiStore.getState().setResolveLocalDependenciesOnline(onlineResolution.checked);
     });
 
     const row = (audit: Audit): HTMLElement => {
@@ -1179,7 +1275,7 @@ export function createSettingsDialog(
           h('span', { class: 'source-name', text: audit.package }),
           audit.version ? h('span', { class: 'source-version', text: audit.version }) : null,
         ),
-        h('td', {}, h('span', { class: `badge ${audit.source === 'local' ? 'neutral' : 'ok'}`, text: audit.source === 'local' ? t('settings.sourceFolder') : ({ npm: 'npm', cargo: 'crates.io' } as Record<string, string>)[audit.ecosystem ?? audit.source ?? ''] ?? 'PyPI' })),
+        h('td', {}, h('span', { class: `badge ${audit.source === 'local' ? 'neutral' : 'ok'}`, text: auditSourceLabel(audit) })),
         h('td', { class: 'num', text: deleted ? '—' : formatBytes(audit.sandboxBytes || 0) }),
         h('td', { class: 'num', text: String(audit.findingCount ?? 0) }),
         h('td', { class: 'muted', text: relativeTime(audit.updatedAt || audit.createdAt) }),
@@ -1196,6 +1292,11 @@ export function createSettingsDialog(
         text: tn('settings.auditsOnDisk', audits.length, { size: formatBytes(total) }),
       }),
       h('div', { class: 'pref-actions' }, openFolder),
+      h('div', { class: 'pref-check' },
+        h('label', {}, onlineResolution, ' ', t('settings.resolveLocalDependenciesOnline')),
+        h('p', { id: 'pref-online-resolution-hint', class: 'pref-hint', text: t('settings.resolveLocalDependenciesOnlineHint') }),
+      ),
+      renderNVDSetting(),
       audits.length
         ? h(
             'div',
@@ -1267,6 +1368,7 @@ export function createSettingsDialog(
       renderEditorAppearance(),
       h('h3', { class: 'pref-subtitle', text: t('settings.behaviour') }),
       check('pref-completion', t('settings.completionLabel'), t('settings.completionHint', { keys: isMac() ? '⌘⌥K' : 'Ctrl+Alt+K' }), ui.completionEnabled, (v) => useUiStore.getState().setCompletionEnabled(v)),
+      check('pref-graph-stats', t('settings.graphStatsLabel'), t('settings.graphStatsHint'), ui.showGraphStats, (v) => useUiStore.getState().setShowGraphStats(v)),
       check('pref-web-search', t('settings.webSearchLabel'), t('settings.webSearchHint'), Boolean(lastConfig?.webSearch), (v) => {
         void controller.setWebSearch(v).then((enabled) => {
           if (lastConfig) lastConfig = { ...lastConfig, webSearch: enabled };
@@ -1300,6 +1402,12 @@ export function createSettingsDialog(
 
   const renderAbout = (): HTMLElement => {
     const backend = window.aisai.getStatus();
+    const autoCheck = h('input', {
+      type: 'checkbox',
+      checked: useUiStore.getState().automaticUpdateChecks,
+      'aria-describedby': 'pref-auto-update-hint',
+    });
+    autoCheck.addEventListener('change', () => useUiStore.getState().setAutomaticUpdateChecks(autoCheck.checked));
     const busy = updateState.state === 'checking' || updateState.state === 'downloading';
     const ready = updateState.state === 'ready';
     const manual = updateState.state === 'manual';
@@ -1322,11 +1430,9 @@ export function createSettingsDialog(
       else void window.aisai.checkForUpdates();
     });
     const note =
-      updateState.state === 'idle'
-        ? t('settings.updateUpToDate')
-        : updateState.state === 'available'
+      updateState.message || (updateState.state === 'available'
           ? t('settings.updateVersionAvailable', { version: updateState.version ?? '' })
-          : updateState.message || (updateState.version ? t('settings.updateVersion', { version: updateState.version }) : '');
+          : (updateState.version ? t('settings.updateVersion', { version: updateState.version }) : ''));
     return h(
       'section',
       { class: 'pref-section' },
@@ -1342,6 +1448,10 @@ export function createSettingsDialog(
       ),
       h('div', { class: 'pref-actions' }, button),
       h('p', { class: 'pref-hint', text: note }),
+      h('div', { class: 'pref-check' },
+        h('label', {}, autoCheck, ' ', t('settings.automaticUpdates')),
+        h('p', { id: 'pref-auto-update-hint', class: 'pref-hint', text: t('settings.automaticUpdatesHint') }),
+      ),
     );
   };
 
@@ -1534,6 +1644,7 @@ export function createSettingsDialog(
         class: 'pref-lede',
         text: t('settings.mcpLede'),
       }),
+      mcpActivity.element,
       ...blocks,
       h('p', { class: 'pref-hint', text: t('settings.mcpHint') }),
       h('h4', { text: t('settings.mcpToolCount') }),
@@ -1638,6 +1749,7 @@ export function createSettingsDialog(
         break;
       case 'mcp':
         content = renderMcp();
+        void mcpActivity.refresh();
         break;
       case 'appearance':
         content = renderAppearance();

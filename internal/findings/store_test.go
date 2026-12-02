@@ -70,6 +70,48 @@ func TestUpsertAndList(t *testing.T) {
 	}
 }
 
+func TestOpenMigratesPromptVersionAndPreservesTriage(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "findings.sqlite")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	finding := sampleFinding("prior", "pkg/module.py", 4, model.SeverityMedium)
+	if _, err := s.Upsert(ctx, "audit", []model.Finding{finding}); err != nil {
+		s.Close()
+		t.Fatal(err)
+	}
+	if err := s.SetState(ctx, "audit", finding.ID, model.StateConfirmed, nil); err != nil {
+		s.Close()
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`ALTER TABLE findings DROP COLUMN prompt_version`); err != nil {
+		s.Close()
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s, err = Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	old, err := s.Get(ctx, "audit", finding.ID)
+	if err != nil || old.State != model.StateConfirmed || old.Evidence.PromptVersion != "" {
+		t.Fatalf("old finding after migration: %+v, %v", old, err)
+	}
+	finding.Evidence.PromptVersion = "fixture-v2"
+	if _, err := s.Upsert(ctx, "audit", []model.Finding{finding}); err != nil {
+		t.Fatal(err)
+	}
+	updated, err := s.Get(ctx, "audit", finding.ID)
+	if err != nil || updated.Evidence.PromptVersion != "fixture-v2" || updated.State != model.StateConfirmed {
+		t.Fatalf("updated finding: %+v, %v", updated, err)
+	}
+}
+
 func TestUpsertPreservesTriageState(t *testing.T) {
 	ctx := context.Background()
 	s := newStore(t)

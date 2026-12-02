@@ -1,6 +1,7 @@
 package audit
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -9,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/tlmcguire/aisai/internal/model"
+	"github.com/tlmcguire/aisai/internal/registry"
 )
 
 // This file reads lockfiles: the exact, fully resolved dependency tree a
@@ -46,6 +48,7 @@ type lockPkg struct {
 	// workspace marks the project's own crates (Cargo path packages): they
 	// are the project, not dependencies of it.
 	workspace bool
+	from      string
 }
 
 func lockKey(eco, name, version string) string { return eco + "|" + name + "@" + version }
@@ -55,84 +58,87 @@ func (p lockPkg) key() string { return lockKey(p.Ecosystem, p.Name, p.Version) }
 // maxLockfileBytes is the largest lockfile that is read.
 const maxLockfileBytes = 32 << 20
 
-// readLockfiles finds the lockfiles of a project folder and returns the
-// packages they list. It looks in the folder and one level down, because a
-// project often keeps its front end and its back end in sibling folders.
-// declared names the direct dependencies from the manifests, which marks
-// them in formats whose lockfile does not.
-func readLockfiles(dir string, declared []localDep) []lockPkg {
-	var all []lockPkg
-	seen := map[string]bool{}
-	for _, d := range lockfileDirs(dir) {
-		for _, p := range readLockfilesIn(d, declared) {
-			k := p.key()
-			if seen[k] {
-				continue
+// projectDirs visits project components in depth-first order, bounded so
+// that a large checkout or home directory cannot monopolize discovery.
+func projectDirs(ctx context.Context, root string) []string {
+	const maxDepth, maxDirs = 8, 4096
+	var dirs []string
+	var visit func(string, int)
+	visit = func(dir string, depth int) {
+		if ctx.Err() != nil || len(dirs) >= maxDirs {
+			return
+		}
+		if depth > 0 {
+			if _, err := os.Lstat(filepath.Join(dir, ".git")); err == nil {
+				return
 			}
-			seen[k] = true
-			all = append(all, p)
+		}
+		dirs = append(dirs, dir)
+		if depth == maxDepth {
+			return
+		}
+		entries, _ := os.ReadDir(dir)
+		for _, entry := range entries {
+			name := entry.Name()
+			if entry.IsDir() && !strings.HasPrefix(name, ".") && !skippedLockDirs[name] {
+				visit(filepath.Join(dir, name), depth+1)
+			}
 		}
 	}
-	return all
+	visit(root, 0)
+	return dirs
 }
 
-// lockfileDirs is the folder itself and its visible subfolders.
-func lockfileDirs(dir string) []string {
-	out := []string{dir}
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return out
-	}
-	for _, e := range entries {
-		name := e.Name()
-		if !e.IsDir() || strings.HasPrefix(name, ".") || skippedLockDirs[name] {
-			continue
-		}
-		out = append(out, filepath.Join(dir, name))
-	}
-	return out
-}
-
-var skippedLockDirs = map[string]bool{"node_modules": true, "target": true, "vendor": true, "venv": true, "dist": true, "build": true, "__pycache__": true}
+var skippedLockDirs = map[string]bool{"node_modules": true, "target": true, "vendor": true, "venv": true, "env": true, "site-packages": true, "dist": true, "build": true, "__pycache__": true}
 
 func readLockfilesIn(dir string, declared []localDep) []lockPkg {
 	var out []lockPkg
-	read := func(name string) (string, bool) {
-		path := filepath.Join(dir, name)
-		info, err := os.Stat(path)
-		if err != nil || info.IsDir() || info.Size() > maxLockfileBytes {
-			return "", false
+	read := func(name string, parse func(string) []lockPkg) {
+		text, ok := readProjectFile(filepath.Join(dir, name), maxLockfileBytes)
+		if !ok {
+			return
 		}
-		data, err := os.ReadFile(path)
-		if err != nil {
-			return "", false
+		packages := parse(text)
+		for i := range packages {
+			packages[i].from = name
 		}
-		return string(data), true
+		out = append(out, packages...)
 	}
-	if text, ok := read("Cargo.lock"); ok {
-		out = append(out, parseCargoLock(text)...)
-	}
-	if text, ok := read("package-lock.json"); ok {
-		out = append(out, parsePackageLock(text, declared)...)
-	}
-	if text, ok := read("poetry.lock"); ok {
-		out = append(out, parsePoetryLock(text, declared)...)
-	}
-	if text, ok := read("Pipfile.lock"); ok {
-		out = append(out, parsePipfileLock(text)...)
-	}
-	if text, ok := read("go.mod"); ok {
-		out = append(out, parseGoModLock(text)...)
-	}
-	if matches, _ := filepath.Glob(filepath.Join(dir, "requirements*.txt")); len(matches) > 0 {
-		sort.Strings(matches)
-		for _, m := range matches {
-			if text, ok := read(filepath.Base(m)); ok {
-				out = append(out, parsePinnedRequirements(text)...)
+	read("Cargo.lock", parseCargoLock)
+	read("composer.lock", func(text string) []lockPkg { return parseComposerLock(text, declared) })
+	read("packages.lock.json", parseNuGetLock)
+	read("Gemfile.lock", parseGemfileLock)
+	read("gradle.lockfile", parseGradleLock)
+	read("buildscript-gradle.lockfile", parseGradleLock)
+	// The legacy format stores one lockfile per Gradle configuration.
+	gradle := filepath.Join(dir, "gradle")
+	legacy := filepath.Join(gradle, "dependency-locks")
+	if isDirectory(gradle) && isDirectory(legacy) {
+		entries, _ := os.ReadDir(legacy)
+		for _, entry := range entries {
+			if strings.HasSuffix(entry.Name(), ".lockfile") {
+				read(filepath.Join("gradle", "dependency-locks", entry.Name()), parseLegacyGradleLock)
 			}
 		}
 	}
+	read("package-lock.json", func(text string) []lockPkg { return parsePackageLock(text, declared) })
+	read("poetry.lock", func(text string) []lockPkg { return parsePoetryLock(text, declared) })
+	read("yarn.lock", func(text string) []lockPkg { return parseYarnLock(text, declared) })
+	read("pnpm-lock.yaml", parsePnpmLock)
+	read("uv.lock", parseUvLock)
+	read("Pipfile.lock", parsePipfileLock)
+	read("go.mod", parseGoModLock)
+	matches, _ := filepath.Glob(filepath.Join(dir, "requirements*.txt"))
+	sort.Strings(matches)
+	for _, path := range matches {
+		read(filepath.Base(path), parsePinnedRequirements)
+	}
 	return out
+}
+
+func isDirectory(name string) bool {
+	info, err := os.Lstat(name)
+	return err == nil && info.IsDir()
 }
 
 /* ---------------------------------------------------------------- Cargo */
@@ -520,7 +526,7 @@ func parsePipfileLock(text string) []lockPkg {
 	return out
 }
 
-var pinnedReq = regexp.MustCompile(`^([A-Za-z0-9][A-Za-z0-9._-]*)\s*(?:\[[^\]]*\])?\s*==\s*([A-Za-z0-9][A-Za-z0-9.!+_-]*)`)
+var pinnedReq = regexp.MustCompile(`^([A-Za-z0-9][A-Za-z0-9._-]*)\s*(?:\[[^\]]*\])?\s*==\s*([A-Za-z0-9][A-Za-z0-9.!+_-]*)(?:[\s;#]|$)`)
 
 // parsePinnedRequirements reads the exactly pinned lines of a requirements
 // file ("name==1.2.3"). A range cannot be looked up, so it is not listed.
@@ -563,7 +569,7 @@ func parseGoModLock(text string) []lockPkg {
 			continue
 		}
 		if m := goModLine.FindStringSubmatch(line); m != nil {
-			out = append(out, lockPkg{Ecosystem: "go", Name: m[1], Version: m[2], Source: "registry", Direct: m[3] == ""})
+			out = append(out, lockPkg{Ecosystem: registry.Go, Name: m[1], Version: m[2], Source: "registry", Direct: m[3] == ""})
 		}
 	}
 	return out
@@ -571,13 +577,54 @@ func parseGoModLock(text string) []lockPkg {
 
 /* ---------------------------------------------------------------- Graph */
 
+// lockManifest names the declaration that corresponds to a lockfile.
+func lockManifest(lockfile, fallback string) string {
+	switch lockfile {
+	case "package-lock.json", "pnpm-lock.yaml", "yarn.lock":
+		return "package.json"
+	case "poetry.lock", "uv.lock":
+		return "pyproject.toml"
+	case "Pipfile.lock":
+		return "Pipfile"
+	case "Cargo.lock":
+		return "Cargo.toml"
+	case "composer.lock":
+		return "composer.json"
+	case "Gemfile.lock":
+		return "Gemfile"
+	case "":
+		return fallback
+	default:
+		return lockfile
+	}
+}
+
 // lockedGraph builds the dependency graph of a project from its lockfiles:
 // every locked package with its exact version, an edge from the project to
 // each direct dependency, and the edges between packages the lockfile
 // records. It returns false when there is no lockfile.
-func lockedGraph(root model.Package, locked []lockPkg) ([]model.Package, []model.GraphEdge, bool) {
+//
+// provenance is the name of the lockfile the packages came from, and
+// manifest the name of the manifest that declared the direct dependencies
+// ("" when none was found, in which case the lockfile name stands in).
+// Every edge carries where it was recorded: the lockfile for edges between
+// locked packages, the manifest for the project's own requires, and
+// "inferred" for the root edges synthesized for packages nothing else needs.
+func lockedGraph(root model.Package, locked []lockPkg, provenance, manifest string) ([]model.Package, []model.GraphEdge, bool) {
 	if len(locked) == 0 {
 		return nil, nil, false
+	}
+	if provenance == "" {
+		provenance = "lockfile"
+	}
+	if manifest == "" {
+		manifest = provenance
+	}
+	lockSource := func(name string) string {
+		if name != "" {
+			return name
+		}
+		return provenance
 	}
 	pkgs := []model.Package{root}
 	var edges []model.GraphEdge
@@ -592,9 +639,9 @@ func lockedGraph(root model.Package, locked []lockPkg) ([]model.Package, []model
 			continue
 		}
 		added[p] = true
-		pkgs = append(pkgs, model.Package{PURL: p, Name: l.Name, Version: l.Version, Ecosystem: l.Ecosystem, Direct: l.Direct, Source: l.Source})
+		pkgs = append(pkgs, model.Package{PURL: p, Name: l.Name, Version: l.Version, Ecosystem: l.Ecosystem, Direct: l.Direct, Source: l.Source, Resolution: "lockfile"})
 		if l.Direct {
-			edges = append(edges, model.GraphEdge{Source: root.PURL, Target: p})
+			edges = append(edges, model.GraphEdge{Source: root.PURL, Target: p, Kind: "manifest", From: lockManifest(l.from, manifest)})
 		}
 	}
 	hasParent := map[model.PURL]bool{}
@@ -602,7 +649,7 @@ func lockedGraph(root model.Package, locked []lockPkg) ([]model.Package, []model
 		from := purls[l.key()]
 		for _, dk := range l.Deps {
 			if to, ok := purls[dk]; ok && to != from {
-				edges = append(edges, model.GraphEdge{Source: from, Target: to})
+				edges = append(edges, model.GraphEdge{Source: from, Target: to, Kind: "lockfile", From: lockSource(l.from)})
 				hasParent[to] = true
 			}
 		}
@@ -613,7 +660,7 @@ func lockedGraph(root model.Package, locked []lockPkg) ([]model.Package, []model
 	for _, l := range locked {
 		p := purls[l.key()]
 		if !l.Direct && !hasParent[p] {
-			edges = append(edges, model.GraphEdge{Source: root.PURL, Target: p})
+			edges = append(edges, model.GraphEdge{Source: root.PURL, Target: p, Kind: "inferred", From: lockSource(l.from)})
 		}
 	}
 	return pkgs, edges, true

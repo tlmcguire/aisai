@@ -62,7 +62,9 @@ export type EventType =
   | 'terminal.exit'
   | 'debug.event'
   | 'debug.output'
-  | 'debug.exit';
+  | 'debug.exit'
+  | 'check.progress'
+  | 'check.done';
 
 /** Mirrors model.PURL — canonical form `pkg:pypi/<name>@<version>`. */
 export type PURL = string;
@@ -103,8 +105,47 @@ export const SEVERITY_RANK: Record<Severity, number> = {
 /* Core model types                                                    */
 /* ------------------------------------------------------------------ */
 
+/** Mirrors model.AdvisoryReach (W11). */
+export interface AdvisoryReach {
+  level: 'import' | 'symbol' | 'call' | string;
+  status: string;
+  reason?: string;
+  callPath?: string[];
+}
+
+/** Mirrors model.AdvisoryEvidence (W12). */
+export interface AdvisoryEvidence {
+  file: string;
+  line?: number;
+  note: string;
+}
+
+/** Mirrors model.EPSS (W15). */
+export interface EPSS {
+  score: number;
+  percentile: number;
+  date: string;
+}
+
+/** Mirrors model.KEV (W15). */
+export interface KEV {
+  listedOn: string;
+}
+
 /** Mirrors model.Advisory. */
+export interface AffectedRange {
+  source: string;
+  exact?: string;
+  introduced?: string;
+  fixed?: string;
+  lastAffected?: string;
+  limit?: string;
+}
+
 export interface Advisory {
+  /** First recheck that discovered this advisory for the audited tree. */
+  newSince?: string;
+  label?: string;
   id: string;
   source: string;
   summary: string;
@@ -120,6 +161,46 @@ export interface Advisory {
    * more means a transitive one, and the first name is the one to update.
    */
   via?: string[];
+  aliases?: string[];
+  sources?: string[];
+  records?: { source: string; id: string; published?: string; modified?: string; severity?: string[]; version?: string; observedAt?: string; ranges?: AffectedRange[] }[];
+  affected?: AffectedRange;
+  published?: string;
+  modified?: string;
+  withdrawn?: boolean;
+  symbols?: string[];
+  symbolSource?: string;
+  kind?: 'cve' | 'malicious' | string;
+  evidence?: AdvisoryEvidence[];
+  epss?: EPSS;
+  kev?: KEV;
+  reach?: AdvisoryReach;
+}
+
+/** A new advisory found during a re-check. */
+export interface AdvisoryNotification {
+  id: number;
+  auditId: string;
+  auditName: string;
+  advisoryId: string;
+  severity: Severity;
+  date: string;
+  read: boolean;
+}
+
+/** Mirrors model.SkippedNode (W14). */
+export interface SkippedNode {
+  ecosystem: string;
+  name: string;
+  version?: string;
+  reason: string;
+  note?: string;
+}
+
+/** Mirrors model.ProjectScorecard. */
+export interface ProjectScorecard {
+  date: string;
+  overallScore: number;
 }
 
 /** Mirrors model.Package. */
@@ -133,6 +214,10 @@ export interface Package {
   summary?: string;
   license?: string;
   homepage?: string;
+  scorecard?: ProjectScorecard;
+  source?: string;
+  resolution?: string;
+  yanked?: boolean;
   vulnerabilities?: Advisory[];
   maxSeverity: Severity;
 }
@@ -144,6 +229,10 @@ export interface GraphNode {
   name: string;
   version: string;
   direct: boolean;
+  summary?: string;
+  license?: string;
+  homepage?: string;
+  scorecard?: ProjectScorecard;
   /** The package being studied: the one the audit was started on. */
   root?: boolean;
   maxSeverity: Severity;
@@ -151,22 +240,37 @@ export interface GraphNode {
   vulnCount: number;
   /** Vulnerable packages somewhere below this one (not counting itself). */
   transitiveVulns?: number;
+  /** Resolution source: lockfile, historical, current, range, registry, etc. (W13/W14). */
+  resolution?: string;
+  resolutionReason?: string;
+  /** Root source evidence from the most recent advisory check. */
+  sourceImport?: SourceImport;
+}
+
+/** Mirrors model.SourceImport. */
+export interface SourceImport {
+  status: string;
+  reason?: string;
 }
 
 /** Mirrors model.GraphEdge — source depends on target. */
 export interface GraphEdge {
   source: PURL;
   target: PURL;
+  kind?: string;
+  from?: string;
 }
 
 /** Mirrors model.Graph. */
 export interface Graph {
+  cycles?: PURL[][];
   nodes: GraphNode[];
   edges: GraphEdge[];
 }
 
 /** Mirrors model.Evidence. */
 export interface Evidence {
+  promptVersion?: string;
   source?: string;
   sink?: string;
   flow?: string[];
@@ -242,10 +346,36 @@ export interface Audit {
   truncated?: boolean;
   /** Nested repositories (worktrees, submodules) left out of a local folder's audit. */
   skippedRepos?: string[];
+  resolutionSource?: string;
+  conflicts?: string[];
+  skippedNodes?: SkippedNode[];
+  historicalCutoff?: string;
+  historicalStrategy?: string;
+  /** Why a historical tree was not used ("current, not historical: ..."). */
+  historicalNote?: string;
+  /** The historical tree, when one is shown. */
+  historicalNodes?: HistoricalNode[];
+  historicalNotes?: string[];
+  advisoryDataVersion?: string;
+  lastAdvisoryCheck?: string;
+  advisoryCheckedAt?: string;
+  advisoryMode?: string;
+}
+
+/** One package of a historical (W13) tree, with the reason its version was chosen. */
+export interface HistoricalNode {
+  name: string;
+  version: string;
+  requirement?: string;
+  parent?: string;
+  candidates: number;
+  yanked?: boolean;
+  removed?: boolean;
+  reason: string;
 }
 
 /** The package indexes an audit can start from. */
-export type Ecosystem = 'pypi' | 'npm' | 'cargo';
+export type Ecosystem = 'pypi' | 'npm' | 'cargo' | 'golang' | 'maven' | 'gem' | 'nuget' | 'composer';
 
 /** Mirrors model.PackageLookup — a package name resolved on the index. */
 export interface PackageLookup {
@@ -267,6 +397,7 @@ export interface FileNode {
   name: string;
   path: string;
   type: FileNodeType;
+  package?: PURL;
   size?: number;
   children?: FileNode[];
   findingCount?: number;
@@ -279,6 +410,7 @@ export interface FileContent {
   language: string;
   lines: string[];
   findings?: Finding[];
+  pythonSyntaxMinimum?: string;
 }
 
 /** Mirrors model.ASTNode. */
@@ -321,6 +453,10 @@ export interface ProviderInfo {
 /** Mirrors model.Config — never contains API keys. */
 export interface Config {
   workspace: string;
+  /** The backend only admits local operations when offline. */
+  offline?: boolean;
+  /** NVD lookups for CVSS and CWE data are on (W15). */
+  nvdEnabled?: boolean;
   providers: ProviderInfo[];
   ollamaUrl: string;
   chatModel: string;
@@ -529,11 +665,28 @@ export interface ApplyPatchResponse {
     resolved: string[];
     introduced: string[];
     unchanged: number;
-  };
+    llmError?: string;
+  } | null;
+  error?: string;
 }
 
 export interface ChangesResponse {
   changes: Change[];
+}
+
+export interface ScannerImportRun {
+  tool: string;
+  imported: number;
+  duplicates: number;
+  invalid: number;
+  resultBytes: number;
+  at: string;
+  failed: boolean;
+}
+
+export interface ScannerStatus {
+  enabled: boolean;
+  last?: ScannerImportRun | null;
 }
 
 export interface AdvisoriesResponse {
@@ -634,6 +787,7 @@ export interface SaveFileResponse {
   /** False when the text was identical to what was on disk. */
   changed: boolean;
   error?: string;
+  pythonSyntaxMinimum?: string;
 }
 
 /** Code the user selected in the editor, for the chat and the edit requests. */

@@ -2,6 +2,7 @@ package audit
 
 import (
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -24,46 +25,64 @@ var (
 	goRequireLine = regexp.MustCompile(`^(?:require\s+)?([A-Za-z0-9._~/-]+\.[A-Za-z0-9._~/-]+)\s+(v[^\s]+)`)
 )
 
-// readLocalDeps lists the dependencies a project folder declares, read from the
-// manifests at its top level: requirements*.txt, pyproject.toml, package.json,
-// go.mod and Cargo.toml.
-//
-// Only what the manifests say is listed. Nothing is resolved, so the graph of
-// a folder is the project and its direct dependencies, with the version range
-// as declared. The second result names the manifests that were found.
-func readLocalDeps(dir string) ([]localDep, []string) {
+// readLocalDeps reads the manifests in a single project directory.
+func readLocalDeps(dir string, readMaven func(string, string) []localDep) ([]localDep, []string) {
 	var deps []localDep
 	var found []string
-	read := func(name string) (string, bool) {
-		data, err := os.ReadFile(filepath.Join(dir, name))
-		if err != nil || len(data) > 2<<20 {
-			return "", false
+	read := func(name string, parse func(string) []localDep) {
+		if data, ok := readProjectFile(filepath.Join(dir, name), maxManifestBytes); ok {
+			found = append(found, name)
+			deps = append(deps, parse(data)...)
 		}
-		found = append(found, name)
-		return string(data), true
 	}
 
-	if matches, _ := filepath.Glob(filepath.Join(dir, "requirements*.txt")); len(matches) > 0 {
-		sort.Strings(matches)
-		for _, m := range matches {
-			if text, ok := read(filepath.Base(m)); ok {
-				deps = append(deps, parseRequirements(text)...)
-			}
+	matches, _ := filepath.Glob(filepath.Join(dir, "requirements*.txt"))
+	sort.Strings(matches)
+	for _, path := range matches {
+		read(filepath.Base(path), parseRequirements)
+	}
+	read("pyproject.toml", parsePyproject)
+	read("package.json", parsePackageJSON)
+	read("composer.json", parseComposerManifest)
+	read("pom.xml", func(text string) []localDep { return readMaven(dir, text) })
+	read("go.mod", parseGoMod)
+	read("Cargo.toml", parseCargo)
+	return deps, found
+}
+
+// readProjectFile accepts bounded regular files only. Dependency inputs must
+// not follow a symlink outside the selected project.
+func readProjectFile(path string, limit int64) (string, bool) {
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Size() > limit {
+		return "", false
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return "", false
+	}
+	defer f.Close()
+	if opened, err := f.Stat(); err != nil || !os.SameFile(info, opened) {
+		return "", false
+	}
+	data, err := io.ReadAll(io.LimitReader(f, limit+1))
+	return string(data), err == nil && int64(len(data)) <= limit
+}
+
+// unlockedDeclarations retains manifest dependencies without a corresponding
+// locked package in the same component, even when another ecosystem is locked.
+func unlockedDeclarations(declared []localDep, locked []lockPkg) []localDep {
+	covered := make(map[model.PURL]bool, len(locked))
+	for _, pkg := range locked {
+		covered[model.PackageURLFor(pkg.Ecosystem, pkg.Name, "")] = true
+	}
+	var out []localDep
+	for _, dep := range declared {
+		if !covered[model.PackageURLFor(dep.Ecosystem, dep.Name, "")] {
+			out = append(out, dep)
 		}
 	}
-	if text, ok := read("pyproject.toml"); ok {
-		deps = append(deps, parsePyproject(text)...)
-	}
-	if text, ok := read("package.json"); ok {
-		deps = append(deps, parsePackageJSON(text)...)
-	}
-	if text, ok := read("go.mod"); ok {
-		deps = append(deps, parseGoMod(text)...)
-	}
-	if text, ok := read("Cargo.toml"); ok {
-		deps = append(deps, parseCargo(text)...)
-	}
-	return deps, found
+	return out
 }
 
 func parseRequirements(text string) []localDep {
@@ -182,23 +201,51 @@ func parseCargo(text string) []localDep {
 }
 
 // localGraph turns the declared dependencies of a folder into packages and
-// edges below its root package.
-func localGraph(root model.Package, deps []localDep) ([]model.Package, []model.GraphEdge) {
+// edges below its root package. manifest names the file the declarations
+// came from, which is where the edges are recorded. Every version that is a
+// range rather than an exact pin is reported as a skipped node, so the audit
+// says so instead of silently showing an unresolved requirement.
+func localGraph(root model.Package, deps []localDep, manifest string) ([]model.Package, []model.GraphEdge, []model.SkippedNode) {
+	if manifest == "" {
+		manifest = "manifest"
+	}
 	pkgs := []model.Package{root}
 	var edges []model.GraphEdge
+	var skipped []model.SkippedNode
 	seen := map[model.PURL]bool{root.PURL: true}
 	for _, d := range deps {
 		version := d.Version
 		if version == "" {
 			version = "*"
 		}
+		if isVersionRange(version) {
+			skipped = append(skipped, model.SkippedNode{
+				Ecosystem: d.Ecosystem,
+				Name:      d.Name,
+				Version:   version,
+				Reason:    "unresolved-range",
+				Note:      "declared in " + manifest + "; the range was not resolved",
+			})
+		}
 		p := model.PackageURLFor(d.Ecosystem, d.Name, version)
 		if seen[p] {
 			continue
 		}
 		seen[p] = true
-		pkgs = append(pkgs, model.Package{PURL: p, Name: d.Name, Version: version, Ecosystem: d.Ecosystem, Direct: true})
-		edges = append(edges, model.GraphEdge{Source: root.PURL, Target: p})
+		pkgs = append(pkgs, model.Package{PURL: p, Name: d.Name, Version: version, Ecosystem: d.Ecosystem, Direct: true, Resolution: "manifest"})
+		edges = append(edges, model.GraphEdge{Source: root.PURL, Target: p, Kind: "manifest", From: manifest})
 	}
-	return pkgs, edges
+	return pkgs, edges, skipped
+}
+
+// isVersionRange reports whether a declared version is a range — anything
+// that is not one exact version. A dependency pinned to "1.2.3" says exactly
+// what will be installed; "^1.2", ">=1.2" or a bare "*" does not, and none
+// of those can be looked up in an advisory database by name and version.
+func isVersionRange(version string) bool {
+	v := strings.TrimSpace(version)
+	if v == "" || v == "*" {
+		return true
+	}
+	return strings.ContainsAny(v, "<>~=!^*[](),")
 }

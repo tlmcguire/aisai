@@ -1,5 +1,5 @@
 import type { AppController } from '../app';
-import type { Ecosystem, LinkInfo } from '../api/types';
+import type { Audit, Ecosystem, LinkInfo } from '../api/types';
 import { h } from '../lib/dom';
 import { t } from '../lib/i18n';
 import { useAuditStore } from '../state/audit';
@@ -7,11 +7,14 @@ import { useAuditStore } from '../state/audit';
 /**
  * Packages that are worth offering before anything has been audited.
  *
- * The package index has no search endpoint, so the suggestions come from
- * two places: the packages that were audited before, and a short list of
- * the packages people actually install.
+ * The initial suggestions use audit history and common package names.
  */
 const POPULAR_PACKAGES: Record<Ecosystem, string[]> = {
+  golang: ['golang.org/x/crypto', 'golang.org/x/net', 'github.com/google/uuid', 'gopkg.in/yaml.v3'],
+  maven: ['org.slf4j:slf4j-api', 'junit:junit', 'com.google.guava:guava', 'commons-io:commons-io'],
+  nuget: ['Newtonsoft.Json', 'Serilog', 'NUnit', 'Microsoft.Extensions.Logging'],
+  gem: ['rack', 'rails', 'rake', 'minitest'],
+  composer: ['symfony/console', 'monolog/monolog', 'guzzlehttp/guzzle', 'psr/log'],
   pypi: [
     'requests', 'urllib3', 'flask', 'django', 'numpy', 'pandas', 'scipy', 'boto3', 'pyyaml', 'jinja2',
     'click', 'setuptools', 'pytest', 'cryptography', 'pillow', 'sqlalchemy', 'aiohttp', 'fastapi',
@@ -33,13 +36,28 @@ export const ECOSYSTEMS = (): Array<{ id: Ecosystem; label: string; example: str
   { id: 'pypi', label: t('picker.sourcePypi'), example: 'flask' },
   { id: 'npm', label: t('picker.sourceNpm'), example: 'express' },
   { id: 'cargo', label: t('picker.sourceCargo'), example: 'serde' },
+  { id: 'golang', label: 'Go', example: 'golang.org/x/net' },
+  { id: 'maven', label: 'Maven Central', example: 'org.slf4j:slf4j-api' },
+  { id: 'nuget', label: 'NuGet', example: 'Newtonsoft.Json' },
+  { id: 'gem', label: 'RubyGems', example: 'rack' },
+  { id: 'composer', label: 'Packagist', example: 'symfony/console' },
 ];
 
-/** How long to wait before asking the index about the typed name. */
-const LOOKUP_DELAY_MS = 250;
+/** Display the recorded source for both new and restored audits. */
+export function auditSourceLabel(audit: Pick<Audit, 'source' | 'ecosystem'>): string {
+  if (audit.source === 'local') return t('toolbar.sourceFolder');
+  if (audit.source === 'git' || audit.source === 'repo') return t('toolbar.sourceRepository');
+  const id = audit.ecosystem || audit.source || 'pypi';
+  return ECOSYSTEMS().find((ecosystem) => ecosystem.id === id)?.label ?? id;
+}
+
+/** Coalesce edits to a pasted link before parsing it. */
+const LINK_DELAY_MS = 250;
 
 /** The largest number of suggestions shown at once. */
 const MAX_SUGGESTIONS = 8;
+
+const SEARCHABLE_INDEXES = new Set<Ecosystem>(['golang', 'maven', 'nuget', 'gem', 'composer']);
 
 /** A package that can be audited. */
 interface Suggestion {
@@ -54,22 +72,10 @@ interface Suggestion {
 export interface PackagePicker {
   /** The elements to append to the toolbar. */
   element: DocumentFragment;
-  /** The package name to audit. */
-  packageName(): string;
-  /** The package manager the name belongs to. */
-  ecosystem(): Ecosystem;
-  /** The pasted repository link, when the field holds one; null for a package. */
-  repoUrl(): string | null;
-  /** Registers the handler called when a pasted link is to be pulled. */
-  onPullLink(handler: (url: string) => void): void;
-  /** The version to audit; an empty string means the latest release. */
-  version(): string;
-  /** Registers the handler called when the user asks to scan. */
-  onScan(handler: (packageName: string, version: string, ecosystem: Ecosystem) => void): void;
+  /** Pull the selected package or repository. */
+  submit(): Promise<void>;
   /** Focuses the package field. */
   focus(): void;
-  /** Focuses the field and explains that a package name is needed. */
-  promptForName(): void;
   /** Releases the listeners and timers. */
   dispose(): void;
 }
@@ -78,9 +84,8 @@ export interface PackagePicker {
  * Builds the package picker: a combobox for the package name and a dropdown
  * for the version.
  *
- * The version is never typed by hand. It is either "latest" or one of the
- * versions the index actually published, which removes the most common way
- * of auditing the wrong release.
+ * The version comes from a prior audit, a package URL, or a registry lookup
+ * the user starts. The default is the latest release.
  */
 export function createPackagePicker(controller: AppController): PackagePicker {
   const ecosystems = ECOSYSTEMS();
@@ -106,6 +111,14 @@ export function createPackagePicker(controller: AppController): PackagePicker {
   });
 
   const status = h('span', { class: 'picker-status', role: 'status', 'aria-live': 'polite' });
+  const searchButton = h('button', {
+    type: 'button', class: 'ghost picker-search', text: t('picker.searchRegistry'),
+    hidden: true, disabled: true,
+  });
+  const versionsButton = h('button', {
+    type: 'button', id: 'load-package-versions', class: 'ghost picker-search', text: t('picker.loadVersions'),
+    title: t('picker.loadVersionsHint'), disabled: true,
+  });
 
   const versionSelect = h(
     'select',
@@ -133,7 +146,8 @@ export function createPackagePicker(controller: AppController): PackagePicker {
       h(
         'div',
         { class: 'field' },
-        h('label', { for: 'package-input', text: t('picker.packageOrLink') }),
+        h('div', { class: 'picker-label' },
+          h('label', { for: 'package-input', text: t('picker.packageOrLink') }), searchButton),
         // The status sits inside the field, at its right edge, so the
         // toolbar never changes height while the name is looked up.
         h('div', { class: 'picker' }, input, status, list),
@@ -142,21 +156,21 @@ export function createPackagePicker(controller: AppController): PackagePicker {
     h(
       'div',
       { class: 'field picker-version-field' },
-      h('label', { for: 'version-input', text: t('picker.version') }),
+      h('div', { class: 'picker-label' },
+        h('label', { for: 'version-input', text: t('picker.version') }), versionsButton),
       versionSelect,
     ),
   );
 
-  let linkHandler: ((url: string) => void) | null = null;
   /** Set while the field holds a repository link. */
   let repo: LinkInfo | null = null;
   let linkToken = 0;
-  let scanHandler: ((packageName: string, version: string, ecosystem: Ecosystem) => void) | null = null;
   const currentEcosystem = (): Ecosystem => ecosystemSelect.value as Ecosystem;
   let suggestions: Suggestion[] = [];
   let activeIndex = -1;
-  let lookupTimer: ReturnType<typeof setTimeout> | null = null;
+  let linkTimer: ReturnType<typeof setTimeout> | null = null;
   let lookupToken = 0;
+  let searchToken = 0;
 
   const closeList = (): void => {
     list.hidden = true;
@@ -233,13 +247,13 @@ export function createPackagePicker(controller: AppController): PackagePicker {
     );
   };
 
-  const resolve = async (name: string): Promise<void> => {
+  versionsButton.addEventListener('click', async () => {
+    const name = input.value.trim();
+    if (!name || looksLikeLink(name)) return;
     const token = ++lookupToken;
-    if (!name) {
-      setStatus('');
-      populateVersions([]);
-      return;
-    }
+    ++searchToken;
+    closeList();
+    setStatus(t('picker.searchingRegistry'));
     const lookup = await controller.lookupPackage(name, currentEcosystem());
     if (token !== lookupToken) return; // a newer lookup won
     if (!lookup) {
@@ -248,7 +262,6 @@ export function createPackagePicker(controller: AppController): PackagePicker {
     }
     if (lookup.error) {
       setStatus(t('picker.notFound', { name: lookup.name }), lookup.error);
-      populateVersions([]);
       return;
     }
     const title = lookup.summary ?? '';
@@ -256,18 +269,42 @@ export function createPackagePicker(controller: AppController): PackagePicker {
       ? t('picker.foundWithVersion', { name: lookup.name, version: lookup.latest })
       : t('picker.found', { name: lookup.name });
     setStatus(found, title);
-    populateVersions(lookup.versions ?? []);
-  };
-
-  const scheduleResolve = (): void => {
-    if (lookupTimer) clearTimeout(lookupTimer);
-    lookupTimer = setTimeout(() => {
-      lookupTimer = null;
-      void resolve(input.value.trim());
-    }, LOOKUP_DELAY_MS);
-  };
+    const selected = versionSelect.value;
+    const versions = new Set(lookup.versions ?? []);
+    if (selected) versions.add(selected);
+    populateVersions([...versions]);
+    versionSelect.value = selected;
+  });
 
   const looksLikeLink = (text: string): boolean => /^(https?:\/\/|git@|pkg:)/i.test(text.trim());
+
+  const syncSearch = (): void => {
+    searchButton.hidden = !SEARCHABLE_INDEXES.has(currentEcosystem());
+    versionsButton.disabled = !input.value.trim() || looksLikeLink(input.value);
+    searchButton.disabled = versionsButton.disabled;
+  };
+
+  searchButton.addEventListener('click', async () => {
+    const query = input.value.trim();
+    const ecosystem = currentEcosystem();
+    if (!query || looksLikeLink(query) || !SEARCHABLE_INDEXES.has(ecosystem)) return;
+
+    const token = ++searchToken;
+    ++lookupToken;
+    input.focus();
+    closeList();
+    setStatus(t('picker.searchingRegistry'));
+    const names = await controller.searchPackages(query, ecosystem);
+    if (token !== searchToken) return;
+    if (!names?.length) {
+      setStatus(t(names ? 'picker.noRegistryResults' : 'picker.registryUnreachable'));
+      return;
+    }
+    setStatus('');
+    if (document.activeElement === input) {
+      renderSuggestions(names.slice(0, MAX_SUGGESTIONS).map((name) => ({ name, version: '', recent: false })));
+    }
+  });
 
   /** A pasted link fills in the fields: a package page sets the source, name and version. */
   const resolveLink = async (text: string): Promise<void> => {
@@ -301,20 +338,25 @@ export function createPackagePicker(controller: AppController): PackagePicker {
     versionSelect.disabled = false;
     if (link.ecosystem) ecosystemSelect.value = link.ecosystem;
     input.value = link.name ?? '';
-    await resolve(input.value.trim());
-    if (token !== linkToken) return;
+    syncSearch();
+    populateVersions([]);
     if (link.version) {
-      if (!Array.from(versionSelect.options).some((o) => o.value === link.version)) {
-        versionSelect.append(h('option', { value: link.version, text: link.version }));
-      }
+      versionSelect.append(h('option', { value: link.version, text: link.version }));
       versionSelect.value = link.version;
     }
+    setStatus(link.version
+      ? t('picker.foundWithVersion', { name: input.value, version: link.version })
+      : t('picker.foundLatest', { name: input.value }));
   };
 
   const choose = (item: Suggestion): void => {
+    ++searchToken;
+    ++lookupToken;
     input.value = item.name;
+    syncSearch();
     closeList();
-    void resolve(item.name);
+    populateVersions(item.version ? [item.version] : []);
+    setStatus('');
   };
 
   const knownPackages = (): Suggestion[] => {
@@ -374,34 +416,46 @@ export function createPackagePicker(controller: AppController): PackagePicker {
 
   input.addEventListener('animationend', () => input.classList.remove('is-invalid'));
 
-  const submit = (): void => {
+  const submit = async (): Promise<void> => {
+    ++searchToken;
     const name = input.value.trim();
     if (!name) {
       promptForName();
       return;
     }
     closeList();
+    if (looksLikeLink(name) && !repo) {
+      if (linkTimer) clearTimeout(linkTimer);
+      linkTimer = null;
+      const token = linkToken + 1;
+      await resolveLink(name);
+      if (linkToken !== token || (!repo && looksLikeLink(input.value))) return;
+    }
     if (repo) {
-      linkHandler?.(name);
+      await controller.startLinkAudit(name);
       return;
     }
-    scanHandler?.(name, versionSelect.value, currentEcosystem());
+    await controller.startAudit(input.value.trim(), versionSelect.value, currentEcosystem());
   };
 
   input.addEventListener('input', () => {
+    ++searchToken;
+    ++lookupToken;
+    ++linkToken;
+    if (linkTimer) clearTimeout(linkTimer);
+    linkTimer = null;
+    repo = null;
+    ecosystemSelect.disabled = false;
+    versionSelect.disabled = false;
+    populateVersions([]);
+    setStatus('');
+    syncSearch();
     if (looksLikeLink(input.value)) {
       closeList();
-      if (lookupTimer) clearTimeout(lookupTimer);
-      lookupTimer = setTimeout(() => void resolveLink(input.value), LOOKUP_DELAY_MS);
+      linkTimer = setTimeout(() => void resolveLink(input.value), LINK_DELAY_MS);
       return;
     }
-    if (repo) {
-      repo = null;
-      ecosystemSelect.disabled = false;
-      versionSelect.disabled = false;
-    }
     updateSuggestions();
-    scheduleResolve();
   });
 
   input.addEventListener('focus', () => {
@@ -411,7 +465,7 @@ export function createPackagePicker(controller: AppController): PackagePicker {
   input.addEventListener('blur', () => {
     // The list is closed on the next tick so a click on an option still
     // reaches it.
-    setTimeout(closeList, 120);
+    setTimeout(() => { if (document.activeElement !== input) closeList(); }, 120);
   });
 
   input.addEventListener('keydown', (event: KeyboardEvent) => {
@@ -424,6 +478,7 @@ export function createPackagePicker(controller: AppController): PackagePicker {
       return;
     }
     if (event.key === 'Escape') {
+      ++searchToken;
       if (!list.hidden) {
         event.preventDefault();
         closeList();
@@ -436,17 +491,19 @@ export function createPackagePicker(controller: AppController): PackagePicker {
         choose(suggestions[activeIndex]);
         return;
       }
-      submit();
+      void submit();
     }
   });
 
   const syncEcosystem = (): void => {
+    ++searchToken;
+    ++lookupToken;
+    syncSearch();
     const eco = ecosystems.find((candidate) => candidate.id === currentEcosystem()) ?? ecosystems[0];
     input.placeholder = eco.example;
     populateVersions([]);
     setStatus('');
     closeList();
-    if (input.value.trim()) void resolve(input.value.trim());
   };
   ecosystemSelect.addEventListener('change', syncEcosystem);
 
@@ -464,22 +521,14 @@ export function createPackagePicker(controller: AppController): PackagePicker {
 
   return {
     element,
-    packageName: () => input.value.trim(),
-    ecosystem: currentEcosystem,
-    repoUrl: () => (repo ? input.value.trim() : null),
-    onPullLink: (handler) => {
-      linkHandler = handler;
-    },
-    version: () => versionSelect.value,
-    onScan: (handler) => {
-      scanHandler = handler;
-    },
+    submit,
     focus: () => input.focus(),
-    promptForName,
     dispose: () => {
-      if (lookupTimer) clearTimeout(lookupTimer);
-      lookupTimer = null;
-      scanHandler = null;
+      ++searchToken;
+      ++lookupToken;
+      ++linkToken;
+      if (linkTimer) clearTimeout(linkTimer);
+      linkTimer = null;
     },
   };
 }

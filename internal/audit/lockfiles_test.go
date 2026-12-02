@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/tlmcguire/aisai/internal/model"
+	"github.com/tlmcguire/aisai/internal/registry"
 )
 
 func lockNames(ps []lockPkg) []string {
@@ -188,9 +189,9 @@ func TestLockedGraphConnectsTheTree(t *testing.T) {
 		{Ecosystem: "cargo", Name: "a", Version: "1", Direct: true, Deps: []string{lockKey("cargo", "b", "1")}},
 		{Ecosystem: "cargo", Name: "b", Version: "1", Deps: []string{lockKey("cargo", "c", "1")}},
 		{Ecosystem: "cargo", Name: "c", Version: "1"},
-		{Ecosystem: "go", Name: "orphan", Version: "v1"}, // nothing needs it: the project does
+		{Ecosystem: registry.Go, Name: "orphan", Version: "v1"}, // nothing needs it: the project does
 	}
-	pkgs, edges, ok := lockedGraph(root, locked)
+	pkgs, edges, ok := lockedGraph(root, locked, "Cargo.lock", "Cargo.toml")
 	if !ok || len(pkgs) != 5 {
 		t.Fatalf("ok=%v pkgs=%d", ok, len(pkgs))
 	}
@@ -203,7 +204,7 @@ func TestLockedGraphConnectsTheTree(t *testing.T) {
 	if strings.Join(chain, ">") != "a>b>c" {
 		t.Errorf("chain to c = %v", chain)
 	}
-	orphan := model.PackageURLFor("go", "orphan", "v1")
+	orphan := model.PackageURLFor(registry.Go, "orphan", "v1")
 	if got := chainTo(edges, names, root.PURL, orphan); strings.Join(got, ">") != "orphan" {
 		t.Errorf("chain to orphan = %v", got)
 	}
@@ -217,13 +218,64 @@ func TestLockedGraphConnectsTheTree(t *testing.T) {
 	}
 }
 
+func TestLockedGraphProvenance(t *testing.T) {
+	root := model.Package{PURL: "pkg:generic/app", Name: "app", Ecosystem: "local", Direct: true}
+	locked := []lockPkg{
+		{Ecosystem: "cargo", Name: "a", Version: "1", Direct: true, Deps: []string{lockKey("cargo", "b", "1")}},
+		{Ecosystem: "cargo", Name: "b", Version: "1", Deps: []string{lockKey("cargo", "c", "1")}},
+		{Ecosystem: "cargo", Name: "c", Version: "1"},
+	}
+	pkgs, edges, _ := lockedGraph(root, locked, "Cargo.lock", "Cargo.toml")
+
+	for _, p := range pkgs[1:] {
+		if p.Resolution != "lockfile" {
+			t.Errorf("%s: Resolution = %q, want lockfile", p.Name, p.Resolution)
+		}
+	}
+
+	wantEdge := map[model.PURL]map[model.PURL]model.GraphEdge{}
+	for _, e := range edges {
+		if wantEdge[e.Source] == nil {
+			wantEdge[e.Source] = map[model.PURL]model.GraphEdge{}
+		}
+		wantEdge[e.Source][e.Target] = e
+	}
+
+	// a→b edge is from the lockfile.
+	a := model.PackageURLFor("cargo", "a", "1")
+	b := model.PackageURLFor("cargo", "b", "1")
+	c := model.PackageURLFor("cargo", "c", "1")
+	if e, ok := wantEdge[a][b]; !ok || e.Kind != "lockfile" || e.From != "Cargo.lock" {
+		t.Errorf("a→b edge: %+v, want Kind=lockfile From=Cargo.lock", e)
+	}
+	// b→c edge is from the lockfile.
+	if e, ok := wantEdge[b][c]; !ok || e.Kind != "lockfile" || e.From != "Cargo.lock" {
+		t.Errorf("b→c edge: %+v, want Kind=lockfile From=Cargo.lock", e)
+	}
+	// root→a edge is from the manifest.
+	if e, ok := wantEdge[root.PURL][a]; !ok || e.Kind != "manifest" || e.From != "Cargo.toml" {
+		t.Errorf("root→a edge: %+v, want Kind=manifest From=Cargo.toml", e)
+	}
+
+	// Orphan: nothing needs it, so the project does.
+	locked2 := []lockPkg{
+		{Ecosystem: "cargo", Name: "orphan", Version: "1"},
+	}
+	_, edges2, _ := lockedGraph(root, locked2, "Cargo.lock", "")
+	for _, e := range edges2 {
+		if e.Source != root.PURL || e.Kind != "inferred" || e.From != "Cargo.lock" {
+			t.Errorf("orphan edge: %+v, want Kind=inferred From=Cargo.lock", e)
+		}
+	}
+}
+
 func TestLookupable(t *testing.T) {
 	cases := []struct {
 		p    model.Package
 		want bool
 	}{
 		{model.Package{Ecosystem: "cargo", Version: "1.2.3", Source: "registry"}, true},
-		{model.Package{Ecosystem: "go", Version: "v1.2.3", Source: "registry"}, true},
+		{model.Package{Ecosystem: registry.Go, Version: "v1.2.3", Source: "registry"}, true},
 		{model.Package{Ecosystem: "cargo", Version: "0.1.0", Source: "git"}, false},
 		{model.Package{Ecosystem: "npm", Version: "^4.0.0", Source: "registry"}, false},
 		{model.Package{Ecosystem: "pypi", Version: ">=2", Source: "registry"}, false},

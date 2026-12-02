@@ -50,16 +50,22 @@ type npmDist struct {
 }
 
 type npmVersion struct {
-	Name        string  `json:"name"`
-	Version     string  `json:"version"`
-	Description string  `json:"description"`
-	Dist        npmDist `json:"dist"`
+	Name                 string            `json:"name"`
+	Version              string            `json:"version"`
+	Description          string            `json:"description"`
+	Dist                 npmDist           `json:"dist"`
+	Dependencies         map[string]string `json:"dependencies"`
+	OptionalDependencies map[string]string `json:"optionalDependencies"`
+	PeerDependencies     map[string]string `json:"peerDependencies"`
 }
 
 type npmPackument struct {
 	Name     string                `json:"name"`
 	DistTags map[string]string     `json:"dist-tags"`
 	Versions map[string]npmVersion `json:"versions"`
+	// Time maps each version to its publication time, plus "created" and
+	// "modified". A version unpublished later keeps its entry here.
+	Time map[string]string `json:"time"`
 }
 
 // escapeName keeps the "@" of a scoped name and escapes the slash, which is
@@ -145,7 +151,7 @@ func (n *npmRegistry) Download(ctx context.Context, name, version, destDir strin
 			got = base64.StdEncoding.EncodeToString(h.Sum(nil))
 		}
 		if got != want {
-			return "", "", fmt.Errorf("npm: %s@%s failed its integrity check", name, version)
+			return "", "", fmt.Errorf("npm: %s@%s failed its integrity check: %w", name, version, ErrChecksum)
 		}
 	}
 	return target, version, nil

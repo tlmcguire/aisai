@@ -2,12 +2,46 @@ package server
 
 import (
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
+	"github.com/tlmcguire/aisai/internal/config"
 	"github.com/tlmcguire/aisai/internal/pypi"
+	"github.com/tlmcguire/aisai/internal/registry"
 )
+
+func TestPackageSearchEndpointAndOfflineGate(t *testing.T) {
+	calls := 0
+	gem, err := registry.NewGem(registry.GemOptions{Transport: monitorTransport(func(req *http.Request) (*http.Response, error) {
+		calls++
+		if req.URL.Path != "/api/v1/search/autocomplete" || req.URL.Query().Get("query") != "rack" {
+			t.Fatalf("unexpected search request %s", req.URL)
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`["rack"]`))}, nil
+	})})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		offline bool
+		want    int
+	}{{false, http.StatusOK}, {true, http.StatusForbidden}} {
+		srv := New(Options{
+			Config:     &config.Config{Workspace: t.TempDir(), Offline: tc.offline},
+			Registries: registry.NewSet(gem),
+		})
+		rec, _ := do(t, srv.Handler(), http.MethodGet, "/api/packages/search?ecosystem=gem&q=rack", "")
+		if rec.Code != tc.want || !tc.offline && !strings.Contains(rec.Body.String(), `"packages":["rack"]`) {
+			t.Fatalf("offline %t: %d %s", tc.offline, rec.Code, rec.Body)
+		}
+	}
+	if calls != 1 {
+		t.Fatalf("made %d upstream requests, want one from online mode", calls)
+	}
+}
 
 // fakeIndex serves the two PyPI endpoints a lookup needs.
 func fakeIndex(t *testing.T) *httptest.Server {

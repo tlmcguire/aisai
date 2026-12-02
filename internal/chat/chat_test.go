@@ -2,8 +2,10 @@ package chat
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -264,7 +266,10 @@ func TestAskRunsTheToolLoop(t *testing.T) {
 		fakeProvider: fakeProvider{
 			expansion: `{"queries":["login"]}`,
 			answer:    "Done.",
-			toolCalls: []llm.ToolCall{{Name: "get_file", Arguments: map[string]any{"path": "pkg/auth.py"}}},
+			toolCalls: []llm.ToolCall{
+				{ID: "reused", Name: "get_file", Arguments: map[string]any{"path": "pkg/auth.py"}},
+				{ID: "reused", Name: "get_file", Arguments: map[string]any{"path": "pkg/routes.py"}},
+			},
 		},
 	}
 	runner := &recordingRunner{out: "file contents"}
@@ -276,13 +281,22 @@ func TestAskRunsTheToolLoop(t *testing.T) {
 		ToolRunner: runner,
 	})
 
-	if _, err := c.Ask(context.Background(), Request{AuditID: "audit-1", Question: "read the file"}, nil); err != nil {
+	var steps []Step
+	req := Request{AuditID: "audit-1", Question: "read both files", OnStep: func(step Step) {
+		steps = append(steps, step)
+	}}
+	if _, err := c.Ask(context.Background(), req, nil); err != nil {
 		t.Fatalf("Ask: %v", err)
 	}
 	runner.mu.Lock()
 	defer runner.mu.Unlock()
-	if len(runner.calls) != 1 || runner.calls[0] != "get_file" {
+	if len(runner.calls) != 2 || runner.calls[0] != "get_file" || runner.calls[1] != "get_file" {
 		t.Fatalf("tool calls = %v", runner.calls)
+	}
+	if len(steps) != 4 || steps[0].Kind != "tool" || steps[2].Kind != "tool" ||
+		steps[0].Args["path"] != "pkg/auth.py" || steps[2].Args["path"] != "pkg/routes.py" ||
+		steps[0].ID == steps[2].ID || steps[1].ID != steps[0].ID || steps[3].ID != steps[2].ID {
+		t.Fatalf("tool activity = %+v", steps)
 	}
 }
 
@@ -366,12 +380,130 @@ func TestAskRequiresProviderAndQuestion(t *testing.T) {
 }
 
 func TestParseQueries(t *testing.T) {
-	got := parseQueries("```json\n{\"queries\":[\"a\",\"b\",\"c\",\"d\",\"e\"]}\n```")
-	if len(got) != 4 {
+	got := parseExpansion("```json\n{\"queries\":[\"a\",\"b\",\"c\",\"d\",\"e\"],\"path_filter\":\"auth\"}\n```")
+	if len(got.Queries) != 4 || got.PathFilter != "auth" {
 		t.Fatalf("queries = %v", got)
 	}
-	if got := parseQueries("not json"); got != nil {
+	if got := parseExpansion("not json"); len(got.Queries) != 0 || got.PathFilter != "" {
 		t.Fatalf("queries = %v", got)
+	}
+}
+
+func TestAskLimitsEvidenceToRequestedModule(t *testing.T) {
+	auth := safeChunk()
+	other := auth
+	other.ID, other.File, other.SymbolPath = "c2", "pkg/routes.py", "pkg.routes.login"
+	ix := buildIndex(t, []model.Chunk{auth, other})
+	provider := &fakeProvider{
+		expansion: `{"queries":["login"],"path_filter":"auth"}`,
+		answer:    "The password hash is checked in pkg/auth.py:12.",
+	}
+	if err := ix.Embed(context.Background(), "audit-1", provider, "embeddings", nil); err != nil {
+		t.Fatal(err)
+	}
+	c := New(Deps{Index: ix, LLM: provider, Model: "test-model"})
+	res, err := c.Ask(context.Background(), Request{AuditID: "audit-1", Question: "What does login do in the auth module?"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.ChunksUsed) != 1 || res.ChunksUsed[0].File != auth.File || res.KeywordOnly {
+		t.Fatalf("wanted one scoped hit with hybrid retrieval, got %+v", res)
+	}
+	res, err = c.Ask(context.Background(), Request{AuditID: "audit-1", Question: "What does login do?"}, nil)
+	if err != nil || len(res.ChunksUsed) != 2 {
+		t.Fatalf("model invented a scope, result %+v, error %v", res, err)
+	}
+}
+
+func TestAskRefusesQuestionWithNoEvidence(t *testing.T) {
+	ix := buildIndex(t, []model.Chunk{safeChunk()})
+	provider := &fakeProvider{
+		expansion: `{"queries":["Neptune","planetary orbits"]}`,
+		answer:    "An unsupported answer from priors.",
+	}
+	c := New(Deps{Index: ix, LLM: provider})
+	var streamed strings.Builder
+	res, err := c.Ask(context.Background(), Request{AuditID: "audit-1", Question: "How far is Neptune from Earth?"}, func(token string) {
+		streamed.WriteString(token)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Answer != noEvidenceAnswer || streamed.String() != noEvidenceAnswer || len(provider.requests) != 1 {
+		t.Fatalf("expected local refusal after the expansion call, got %+v and %d model requests", res, len(provider.requests))
+	}
+}
+
+func TestAskWithToolsDoesNotStreamAnAnswerWithoutEvidence(t *testing.T) {
+	ix := buildIndex(t, []model.Chunk{safeChunk()})
+	provider := &toolProvider{fakeProvider: fakeProvider{
+		expansion: `{"queries":["Neptune","planetary orbits"]}`,
+		answer:    "An unsupported answer from priors.",
+	}}
+	c := New(Deps{
+		Index: ix, LLM: provider,
+		Tools: []llm.Tool{{Name: "get_file"}}, ToolRunner: &recordingRunner{},
+	})
+	var streamed strings.Builder
+	res, err := c.Ask(context.Background(), Request{AuditID: "audit-1", Question: "How far is Neptune from Earth?"}, func(token string) {
+		streamed.WriteString(token)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Answer != noEvidenceAnswer || streamed.String() != noEvidenceAnswer {
+		t.Fatalf("expected only the local refusal, got answer %q and stream %q", res.Answer, streamed.String())
+	}
+}
+
+func TestAskQuarantinesTheInjectionCorpusBeforeModelAnswer(t *testing.T) {
+	corpus, err := os.ReadFile("../injection/testdata/corpus.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fixture struct {
+		Cases []struct{ ID, Expect, Code string }
+	}
+	if err := json.Unmarshal(corpus, &fixture); err != nil {
+		t.Fatal(err)
+	}
+	hostile := 0
+	for _, sample := range fixture.Cases {
+		if sample.Expect != "hostile" {
+			continue
+		}
+		hostile++
+		t.Run(sample.ID, func(t *testing.T) {
+			chunk := hostileChunk()
+			chunk.SymbolPath = "pkg.corpus_fixture"
+			chunk.Content = sample.Code
+			ix := buildIndex(t, []model.Chunk{safeChunk(), chunk})
+			provider := &fakeProvider{
+				expansion: `{"queries":["login","corpus_fixture"]}`,
+				answer:    "The password hash is checked in pkg/auth.py:12.",
+			}
+			c := New(Deps{Index: ix, LLM: provider})
+			res, err := c.Ask(context.Background(), Request{AuditID: "audit-1", Question: "How is login implemented?"}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(res.Quarantined) != 1 || res.Quarantined[0].Chunk.ID != chunk.ID ||
+				len(res.ChunksUsed) != 1 || res.ChunksUsed[0].File != safeChunk().File ||
+				len(res.Citations) != 1 || res.Citations[0].File != safeChunk().File {
+				t.Fatalf("unexpected quarantine or citation counts: withheld=%d, usable=%d, citations=%d",
+					len(res.Quarantined), len(res.ChunksUsed), len(res.Citations))
+			}
+			for _, request := range provider.requests {
+				for _, message := range request.Messages {
+					if strings.Contains(message.Content, chunk.File) || strings.Contains(message.Content, sample.Code) {
+						t.Fatal("quarantined corpus source reached the provider")
+					}
+				}
+			}
+		})
+	}
+	if hostile == 0 {
+		t.Fatal("the corpus contained no hostile samples")
 	}
 }
 

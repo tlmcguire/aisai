@@ -6,6 +6,11 @@
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+// jsdom does not implement scrollIntoView; the search scrolls to its match.
+if (!Element.prototype.scrollIntoView) {
+  Element.prototype.scrollIntoView = function scrollIntoView(): void {};
+}
+
 import type { AppController } from '../src/app';
 import { useLocaleStore } from '../src/lib/i18n';
 import { useUiStore } from '../src/state/ui';

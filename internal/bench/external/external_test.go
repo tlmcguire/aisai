@@ -2,11 +2,63 @@ package external
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
+
+func TestRealVulnPaperReleaseAcceptsLegacyManifestWithoutLanguage(t *testing.T) {
+	manifest := &RealVulnManifest{
+		Version: "1.0.0", GroundTruthContentHash: "sha256:a57347fbdf2a",
+		Repos: make(map[string]RealVulnManifestRepo),
+	}
+	for i := range 26 {
+		manifest.Repos[fmt.Sprintf("repo-%d", i)] = RealVulnManifestRepo{}
+	}
+	if err := applyRealVulnPaperMetadata(manifest); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := realVulnRepositoryIDs(manifest, "python", nil); err != nil || len(got) != 26 {
+		t.Fatalf("paper cohort repositories = %v, error %v", got, err)
+	}
+	manifest.GroundTruthContentHash = "sha256:different"
+	if err := applyRealVulnPaperMetadata(manifest); err == nil {
+		t.Fatal("accepted labels from a different snapshot")
+	}
+}
+
+func TestRealVulnCohortRequiresExactManifestCommits(t *testing.T) {
+	const first = "0123456789abcdef0123456789abcdef01234567"
+	const second = "1123456789abcdef0123456789abcdef01234567"
+	manifest := &RealVulnManifest{Repos: map[string]RealVulnManifestRepo{
+		"alpha": {Language: "python", CommitSHA: first},
+		"beta":  {Language: "python", CommitSHA: second},
+		"gamma": {Language: "java", CommitSHA: first},
+	}}
+	for _, tc := range []struct {
+		name   string
+		cohort map[string]string
+		want   []string
+	}{
+		{"default Python repositories", nil, []string{"alpha", "beta"}},
+		{"selected commits in order", map[string]string{"beta": second, "alpha": first}, []string{"alpha", "beta"}},
+		{"selected subset", map[string]string{"beta": second}, []string{"beta"}},
+		{"empty cohort", map[string]string{}, nil},
+		{"wrong commit", map[string]string{"alpha": second}, nil},
+		{"missing repository", map[string]string{"delta": first}, nil},
+		{"other language", map[string]string{"gamma": first}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := realVulnRepositoryIDs(manifest, "python", tc.cohort)
+			if (err != nil) != (tc.want == nil) || !slices.Equal(got, tc.want) {
+				t.Fatalf("repository selection = %v, %v; want %v", got, err, tc.want)
+			}
+		})
+	}
+}
 
 func TestRealVulnMatchesEntryPathCWELine(t *testing.T) {
 	entry := RealVulnEntry{

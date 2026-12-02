@@ -20,7 +20,15 @@ What does NOT count:
   You must show how untrusted data reaches the sink.
 
 How to report:
-- Report the specific CWE that applies. Prefer the most specific CWE.
+- Select the most specific CWE supported by the source evidence. Classify
+  the root weakness. Use this taxonomy to distinguish related findings:
+  CWE-295 certificate validation, CWE-327 broken cryptographic algorithm,
+  CWE-798 hardcoded credentials, CWE-306 missing authentication,
+  CWE-862 missing authorization, CWE-863 incorrect authorization,
+  CWE-22 path traversal, CWE-78 OS command injection, CWE-89 SQL injection,
+  CWE-79 cross-site scripting, CWE-502 untrusted deserialization,
+  CWE-377 insecure temporary file, CWE-489 active debug code.
+  An ID outside this list is allowed when the evidence supports it.
 - Set severity by the impact if the flaw is exploited.
 - Set confidence honestly. If you cannot articulate how untrusted data reaches
   the sink, the confidence must be low.
