@@ -1,9 +1,9 @@
 import { copyFileSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-const [artifacts, assetBase, output, stage] = process.argv.slice(2);
-if (!artifacts || !assetBase || !output) {
-  throw new Error('Usage: node scripts/assemble-tauri-update-feed.mjs <artifacts-directory> <https-asset-base> <output-file> [staging-directory]');
+const [artifacts, assetBase, buildID, stage] = process.argv.slice(2);
+if (!artifacts || !assetBase || !stage || !/^\d+-\d+$/.test(buildID ?? '')) {
+  throw new Error('Usage: node scripts/assemble-tauri-update-feed.mjs <artifacts-directory> <https-asset-base> <run-id-attempt> <staging-directory>');
 }
 
 const base = URL.parse(assetBase);
@@ -21,6 +21,7 @@ const targets = [
   ['windows-x86_64-nsis', 'tauri-Windows-X64', '-setup.exe'],
 ];
 
+const { version } = JSON.parse(readFileSync(new URL('../src-tauri/tauri.conf.json', import.meta.url), 'utf8'));
 const platforms = {};
 const packages = [];
 for (const [target, name, suffix] of targets) {
@@ -34,16 +35,14 @@ for (const [target, name, suffix] of targets) {
   if (statSync(packagePath).size === 0) throw new Error(`Empty update package for ${target}`);
   const signature = readFileSync(`${packagePath}.sig`, 'utf8').trim();
   if (!/^[A-Za-z0-9+/]+={0,2}$/.test(signature)) throw new Error(`Invalid updater signature encoding for ${target}`);
-  platforms[target] = { signature, url: new URL(`${target}/${filename}`, base).href };
-  packages.push({ target, filename, packagePath });
+  const assetName = `AISAI-${version}-${buildID}-${target}${suffix}`;
+  platforms[target] = { signature, url: new URL(assetName, base).href };
+  packages.push({ assetName, packagePath });
 }
 
-const { version } = JSON.parse(readFileSync(new URL('../src-tauri/tauri.conf.json', import.meta.url), 'utf8'));
-if (stage) {
-  for (const { target, filename, packagePath } of packages) {
-    const directory = join(stage, target);
-    mkdirSync(directory, { recursive: true });
-    copyFileSync(packagePath, join(directory, filename));
-  }
+const payloads = join(stage, 'payloads');
+mkdirSync(payloads, { recursive: true });
+for (const { assetName, packagePath } of packages) {
+  copyFileSync(packagePath, join(payloads, assetName));
 }
-writeFileSync(output, `${JSON.stringify({ version, platforms }, null, 2)}\n`);
+writeFileSync(join(stage, 'latest.json'), `${JSON.stringify({ version, platforms }, null, 2)}\n`);

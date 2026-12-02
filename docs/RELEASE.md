@@ -18,16 +18,15 @@ compilation and generates signed updater artifacts alongside the installers.
 
 | Scope | Settings |
 |---|---|
-| All platforms | `AISAI_TAURI_UPDATE_PUBLIC_KEY` and `AISAI_UPDATE_FEED_URL` are public repository variables. Supply `TAURI_SIGNING_PRIVATE_KEY` and, if the key uses one, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` as secrets. |
+| All platforms | Set the `AISAI_TAURI_UPDATE_PUBLIC_KEY` repository variable. Supply `TAURI_SIGNING_PRIVATE_KEY` and, if the key uses one, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` as secrets. For a local `make package-signed` build, also set `AISAI_UPDATE_FEED_URL`. |
 | macOS | Supply `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`, `APPLE_ID`, and the app-specific `APPLE_PASSWORD` as secrets. Set `APPLE_SIGNING_IDENTITY` to the Developer ID Application identity and `APPLE_TEAM_ID` to the signing team. |
 | Windows | CI imports a base64 PFX from `AISAI_WINDOWS_CERTIFICATE` using `AISAI_WINDOWS_CERTIFICATE_PASSWORD`. A local build uses `AISAI_WINDOWS_CERT_THUMBPRINT` for a certificate already installed in the current user's personal store. |
 
-The candidate build embeds the HTTPS update feed URL. The feed operator
-controls rollout promotion. CI checks updater signature files and verifies
-the native macOS and Windows signatures before uploading. The feed job then
-assembles a candidate `latest.json` from the macOS archives, Linux AppImages,
-and Windows MSI and NSIS installers. Linux DEB and RPM are also available as
-installers. A signed run and a staged upgrade are still pending.
+The workflow embeds `https://github.com/tlmcguire/aisai/releases/download/tauri-staging/latest.json`
+in signed candidates. CI checks updater signature files and verifies the native
+macOS and Windows signatures before upload. The feed job packages the manifest
+with its macOS archives, Linux AppImages, and Windows MSI and NSIS installers.
+The desktop artifacts also contain macOS DMGs and Linux DEB and RPM installers.
 
 ### Run a signed candidate
 
@@ -44,8 +43,6 @@ ref=main                     # Set to the reviewed branch or tag.
 updater_key=/path/to/updater.key
 mac_certificate=/path/to/developer-id.p12
 windows_certificate=/path/to/windows-signing.pfx
-feed_url=https://updates.example.org/aisai/staging/latest.json
-asset_base=https://updates.example.org/aisai/staging/0.8.0/
 ```
 
 ```sh
@@ -53,8 +50,6 @@ gh auth status
 gh variable set AISAI_TAURI_UPDATE_PUBLIC_KEY -R "$repo" --body "$(cat "$updater_key.pub")"
 gh secret set TAURI_SIGNING_PRIVATE_KEY -R "$repo" < "$updater_key"
 gh secret set TAURI_SIGNING_PRIVATE_KEY_PASSWORD -R "$repo"   # If the key has a password.
-gh variable set AISAI_UPDATE_FEED_URL -R "$repo" --body "$feed_url"
-gh variable set AISAI_UPDATE_ASSET_BASE_URL -R "$repo" --body "$asset_base"
 
 openssl base64 -A -in "$mac_certificate" | gh secret set APPLE_CERTIFICATE -R "$repo"
 gh secret set APPLE_CERTIFICATE_PASSWORD -R "$repo"
@@ -69,26 +64,28 @@ gh secret set AISAI_WINDOWS_CERTIFICATE_PASSWORD -R "$repo"
 gh workflow run tauri.yml -R "$repo" --ref "$ref" -F signed=true
 ```
 
-Take the numeric run ID from the URL printed by GitHub. The following steps
-require Node 24 and a checkout of the same revision as the run.
+Take the numeric run ID from the URL printed by GitHub to watch or download
+the review build.
 
 ```sh
 run_id=123456789
 gh run watch "$run_id" -R "$repo" --exit-status
 download=$(mktemp -d)
-site=$(mktemp -d)
 gh run download "$run_id" -R "$repo" --pattern 'tauri-*' --dir "$download"
-node scripts/assemble-tauri-update-feed.mjs "$download" "$asset_base" "$site/latest.json" "$site"
-cmp "$site/latest.json" "$download/tauri-update-feed/latest.json"
 ```
 
-Upload the platform subdirectories in `$site` to the versioned `$asset_base`
-on your HTTPS host. Put `$site/latest.json` at `$feed_url` after the payloads
-are reachable. Use a separate staging feed and a versioned asset directory per
-candidate. Install an earlier signed Tauri build configured with that feed,
-then choose **Settings → About → Check for updates** and install the new
-version. Verify the installed version after restart. Share the run URL and
-platform results so W10 can record the evidence.
+To build and publish a candidate to the public staging prerelease, opt in
+when dispatching the workflow. The prerelease must allow asset changes so
+the workflow can replace `latest.json` after uploading the new payloads.
+
+```sh
+gh workflow run tauri.yml -R "$repo" --ref "$ref" -F signed=true -F publish_staging=true
+```
+
+Install an earlier signed build configured with the same feed and updater key.
+Publish a candidate with a higher version in `src-tauri/tauri.conf.json`,
+then choose **Settings → About → Check for updates** and install it. Verify
+the installed version after restart and record the run URL and platform results in W10.
 
 ### Electron cutover
 
