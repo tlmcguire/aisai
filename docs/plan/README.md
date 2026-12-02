@@ -15,8 +15,10 @@ Tracking for the AISAI desktop app and Go backend.
 
 ## Workstream status
 
-On 2026-11-30, **14 workstream items and 3 dashboard checks remain open**. W10 now tracks
-removing Electron after Tauri passes the desktop parity checks. W16 has
+**13 workstream items and 3 dashboard checks remain open**. W0 closed after the Tauri
+development launcher passed in CI. Unsigned desktop verification can continue.
+Release signing and the signed staging upgrade are deferred. W10 tracks the
+remaining checks for the public cutover from Electron to Tauri. W16 has
 published release fixtures and live audit evidence for all five new ecosystems. The Bandit
 parity gate passed on both severity thresholds, and W11's survey measured structured symbol
 and module coverage in 200 public advisories. The native
@@ -31,7 +33,7 @@ Completed audits now reopen with their dependency graph, advisory history and fi
 
 | ID | Workstream | File | Status | Boxes | Blocked by |
 |----|-----------|------|--------|-------|-----------|
-| W0 | Foundations | [w0-foundations.md](w0-foundations.md) | 🔄 in progress | 49/50 | — |
+| W0 | Foundations | [w0-foundations.md](w0-foundations.md) | ✅ done | 50/50 | — |
 | W1 | Package acquisition & graph | [w1-package-graph.md](w1-package-graph.md) | ✅ done | 48/48 | — |
 | W2 | SAST engine | [w2-sast-engine.md](w2-sast-engine.md) | ✅ done | 59/59 | — |
 | W3 | Code / AST / Diff UI | [w3-code-diff-ui.md](w3-code-diff-ui.md) | ✅ done | 60/60 | — |

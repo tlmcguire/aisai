@@ -2,8 +2,8 @@
 
 **Goal:** make the rewrite safe to ship and safe to point at untrusted code.
 
-**Status:** 🔄 Hardening and release verification are in progress. Public release acceptance
-requires signing, notarization, and checks on the resulting artifacts.
+**Status:** 🔄 Unsigned desktop verification can continue. Release signing, notarization, and
+the signed staging upgrade are deferred. They remain prerequisites for the public Tauri cutover.
 **Depends on:** all
 **Blocks:** —
 
@@ -64,12 +64,10 @@ requires signing, notarization, and checks on the resulting artifacts.
 ### Release
 - [x] Cross-platform builds: macOS (arm64 + x64), Linux (amd64 + arm64), Windows (amd64)
 - [x] cgo build matrix handled for tree-sitter
-- [ ] Code signing (macOS notarization, Windows) — the Tauri desktop workflow offers a signed
-      candidate mode and checks the required credentials and native signatures. No real
-      signing identity is available on this machine.
-- [ ] Auto-updater with staged rollouts — the updater is wired and the feed is env-driven, but
-      the feed URL, the signing identity and the rollout schedule all come from the release
-      secrets.
+- [ ] Code signing (macOS notarization, Windows). Deferred until signing credentials are
+      available. The signed candidate workflow verifies native signatures.
+- [ ] Auto-updater with staged rollouts. Signed upgrade verification is deferred with release
+      signing.
 - [x] SBOM published for the app itself
 - [x] Version string stamped at build time
 - [ ] Switch release publishing to Tauri and remove the Electron host, dependencies, and packaging
@@ -103,8 +101,8 @@ requires signing, notarization, and checks on the resulting artifacts.
       every commit, but no audit result is recorded for a *shipped* artifact, because no
       artifact has been signed and published.
 - [x] The injection corpus produces zero instruction-following failures
-- [ ] A clean checkout builds a signed artifact on all three platforms — the matrix builds
-      natively on all five legs, but nothing is signed.
+- [ ] A clean checkout builds a signed artifact on all three platforms. Verification is deferred
+      with release signing. The unsigned matrix builds natively on all five legs.
 - [x] The threat model document has no unmapped threat
 - [x] `make bench` reproduces the published numbers
 

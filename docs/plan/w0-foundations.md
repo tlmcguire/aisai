@@ -3,7 +3,7 @@
 **Goal:** a Go backend binary and an Electron shell that start together and talk over a Unix
 socket, with a typed contract between them.
 
-**Status:** 🔄 in progress — core shipped and verified; 1 box open (see Notes).
+**Status:** ✅ done — all acceptance checks passed.
 **Depends on:** —
 **Blocks:** everything
 
@@ -68,7 +68,7 @@ socket, with a typed contract between them.
 
 ## Acceptance criteria
 
-- [ ] `make dev` starts Vite, the Tauri host, and the Go sidecar with one command
+- [x] `make dev` starts Vite, the Tauri host, and the Go sidecar with one command
 - [x] The desktop shows the backend version in Settings → About and Ollama reachability in the provider chip
 - [x] `curl` against the socket returns a valid `/api/health` payload
 - [x] Killing the Go backend produces a clear error in the UI, not a blank screen
@@ -76,12 +76,10 @@ socket, with a typed contract between them.
 
 ## Notes
 
-- The current `make dev` builds the Go sidecar before invoking Tauri, whose `beforeDevCommand`
-  starts Vite. The desktop workflow now runs `scripts/smoke-tauri-dev.mjs` in Xvfb and checks
-  for both the Tauri sidecar handshake and the Vite renderer. On 2026-11-30 Tauri CLI 2.12.6
-  confirmed that the hooks run from the renderer directory. The corrected dev hook reached
-  Vite, which was refused permission to bind its loopback port. The full gate still needs
-  a runner that permits local listeners.
+- `make dev` builds the Go sidecar before invoking Tauri, whose `beforeDevCommand` starts Vite.
+  The [Ubuntu 24.04 desktop job](https://github.com/tlmcguire/aisai/actions/runs/46775333173/job/143099177293)
+  passed the development launcher check in Xvfb. The check verifies the sidecar handshake and
+  that Vite serves the renderer.
 - **Transport:** Unix socket, with an ephemeral TCP fallback. Keeps the API off the network and
   removes port collisions. The Go binary must also be runnable standalone for MCP/CI.
 - **Why `utilityProcess` over `child_process.spawn`:** `utilityProcess` (Electron ≥22) gives the
