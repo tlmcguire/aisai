@@ -23,9 +23,20 @@ on:
         description: Build signed Tauri release candidates for review
         type: boolean
         default: false
+      publish_staging:
+        description: Publish to the public tauri-staging prerelease (requires signed)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
+
+env:
+  TAURI_STAGING_TAG: tauri-staging
+
+concurrency:
+  group: ${{ inputs.signed && inputs.publish_staging && 'tauri-staging-release' || github.run_id }}
+  cancel-in-progress: false
 
 jobs:
   desktop:
@@ -98,7 +109,7 @@ jobs:
         if: inputs.signed
         env:
           AISAI_TAURI_UPDATE_PUBLIC_KEY: ${{ vars.AISAI_TAURI_UPDATE_PUBLIC_KEY }}
-          AISAI_UPDATE_FEED_URL: ${{ vars.AISAI_UPDATE_FEED_URL }}
+          AISAI_UPDATE_FEED_URL: ${{ format('{0}/{1}/releases/download/{2}/latest.json', github.server_url, github.repository, env.TAURI_STAGING_TAG) }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
           APPLE_CERTIFICATE: ${{ runner.os == 'macOS' && secrets.APPLE_CERTIFICATE || '' }}
@@ -173,11 +184,58 @@ jobs:
           pattern: tauri-*
           path: update-artifacts
       - name: Assemble the candidate updater manifest
-        env:
-          AISAI_UPDATE_ASSET_BASE_URL: ${{ vars.AISAI_UPDATE_ASSET_BASE_URL }}
-        run: node scripts/assemble-tauri-update-feed.mjs update-artifacts "$AISAI_UPDATE_ASSET_BASE_URL" latest.json
+        run: |
+          node scripts/assemble-tauri-update-feed.mjs update-artifacts \
+            "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$TAURI_STAGING_TAG/" \
+            "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" staging
       - uses: actions/upload-artifact@v7
         with:
           name: tauri-update-feed
-          path: latest.json
+          path: staging/
           if-no-files-found: error
+
+  publish-staging:
+    if: inputs.signed && inputs.publish_staging
+    needs: update-feed
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: tauri-update-feed
+          path: staging
+      - name: Publish signed staging assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          if ! gh release view "$TAURI_STAGING_TAG" >/dev/null 2>&1; then
+            gh release create "$TAURI_STAGING_TAG" --target "$GITHUB_SHA" \
+              --title "Tauri staging" --notes "Signed AISAI Tauri candidates for update testing." \
+              --draft --prerelease --latest=false
+          fi
+          editable=$(gh release view "$TAURI_STAGING_TAG" --json isDraft,isPrerelease,isImmutable \
+            --jq '(.isPrerelease and (.isDraft or (.isImmutable | not)))')
+          if [ "$editable" != true ]; then
+            echo "::error::The tauri-staging release must be an editable prerelease."
+            exit 1
+          fi
+          release_id=$(gh release view "$TAURI_STAGING_TAG" --json databaseId --jq .databaseId)
+          assets=$(gh api "repos/$GH_REPO/releases/$release_id/assets" --paginate --jq '.[] | [.name, .digest] | @tsv')
+          for file in staging/payloads/*; do
+            name=${file##*/}
+            if existing=$(awk -F '\t' -v name="$name" '$1 == name {print $2; found=1} END {exit !found}' <<< "$assets"); then
+              digest=$(sha256sum "$file")
+              if [ "$existing" != "sha256:${digest%% *}" ]; then
+                echo "::error::Existing staging asset has a different digest: $name"
+                exit 1
+              fi
+            else
+              gh release upload "$TAURI_STAGING_TAG" "$file"
+            fi
+          done
+          gh release upload "$TAURI_STAGING_TAG" staging/latest.json --clobber
+          if [ "$(gh release view "$TAURI_STAGING_TAG" --json isDraft --jq .isDraft)" = true ]; then
+            gh release edit "$TAURI_STAGING_TAG" --draft=false --prerelease --latest=false
+          fi
