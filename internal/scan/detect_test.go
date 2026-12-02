@@ -2,8 +2,11 @@ package scan
 
 import (
 	"context"
+	"os"
+	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/tlmcguire/aisai/internal/llm"
 	"github.com/tlmcguire/aisai/internal/model"
@@ -56,6 +59,57 @@ func sampleChunk() model.Chunk {
 		SymbolPath: "mod.run",
 		Content:    "def run(cmd):\n    os.system(cmd)\n    return cmd\n",
 	}
+}
+
+func TestLiveOllamaScanAndFix(t *testing.T) {
+	modelName := os.Getenv("AISAI_VERIFY_CHAT_MODEL")
+	if modelName == "" {
+		t.Skip("set AISAI_VERIFY_CHAT_MODEL to an installed local Ollama chat model")
+	}
+	endpoint := os.Getenv("AISAI_VERIFY_OLLAMA_URL")
+	if endpoint == "" {
+		endpoint = "http://127.0.0.1:11434"
+	}
+	provider, err := llm.NewLoopbackOllama(llm.Options{URL: endpoint, Model: modelName})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+
+	chunk := sampleChunk()
+	chunk.StartLine = 1
+	chunk.EndLine = 3
+	models := llm.NewModels(modelName, modelName, "", 8192, "")
+	scan := func() []model.Finding {
+		t.Helper()
+		// Each detector has a fresh response cache so both scans reach Ollama.
+		detector := NewDetectorWithModels(provider, models, models.NumCtx())
+		findings, err := detector.DetectAndVerify(ctx, chunk)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return findings
+	}
+	first, second := scan(), scan()
+	if !reflect.DeepEqual(first, second) {
+		t.Errorf("%s produced different findings across uncached runs (%d and %d)", modelName, len(first), len(second))
+	}
+	for _, finding := range first {
+		if finding.CWE == "" || !finding.Severity.Valid() || finding.Confidence <= 0 || !finding.Verified {
+			continue
+		}
+		fix, err := ProposeFix(ctx, provider, modelName, models.NumCtx(), finding, chunk.Content)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if fix == nil || fix.Unified == "" {
+			t.Fatal("the model did not propose a valid patch")
+		}
+		t.Logf("%s returned %d findings and a validated patch for %s", modelName, len(first), finding.CWE)
+		return
+	}
+	t.Fatal("no verified finding with a CWE, severity and confidence")
 }
 
 func TestDetectParsesFindings(t *testing.T) {

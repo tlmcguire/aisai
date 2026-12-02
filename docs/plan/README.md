@@ -186,6 +186,15 @@ specific place in the new code. Use the mapping table in §6 of the plan.
 - [ ] M7 — Publishable. *The benchmark numbers now reproduce from a clean checkout
       (`make bench`); the release does not, because nothing is signed.*
 
+Run the live scan, fix, and chat checks with an installed local Ollama model:
+
+```sh
+AISAI_VERIFY_CHAT_MODEL=qwen3.5:4b go test ./internal/scan ./internal/chat -run '^TestLiveOllama' -count=1 -v
+```
+
+The scan makes two uncached requests and checks that the model proposes a valid
+patch. The chat check requires a citation to the exact source line.
+
 ## Risks
 
 Tracked in detail in [`decisions.md`](decisions.md#risks). Highest three:
