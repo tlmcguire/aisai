@@ -76,6 +76,8 @@ corpora. The remaining open boxes are listed in **Notes** with the reason for ea
         `--realvuln-release paper-v1.0` selects that revision and verifies its manifest
         version, repository count and recorded label digest. The archive and all pinned
         target sources still have to be fetched for a complete comparison run.
+        Dispatch `verify-open-work.yml` with `realvuln_paper=true` to run the full static
+        cohort on GitHub and retain the JSON report for comparison with Table 4.
 - [x] **OWASP BenchmarkPython** adapter (1,230 cases, per-case TP/FP labels, GPL-3.0)
   - [x] Keep the corpus out of the shipped binary; fetch at benchmark time
 - [x] Keep the adapters in a separate package so the licensing stays clean
