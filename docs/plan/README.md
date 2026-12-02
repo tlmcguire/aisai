@@ -195,6 +195,15 @@ AISAI_VERIFY_CHAT_MODEL=qwen3.5:4b go test ./internal/scan ./internal/chat -run 
 The scan makes two uncached requests and checks that the model proposes a valid
 patch. The chat check requires a citation to the exact source line.
 
+**2026-12-01 live attempt (MacBook, Apple M2, 8 GB, Ollama 0.40.16, Go 1.26.0).** Ollama
+was reachable (`/api/tags`), but only `qwen3.5:0.8b` (mlx runner, mxfp8) is installed.
+Both live tests ran and failed on the model, not the code: the scan test got
+`501 structured output is unavailable` from `/api/chat`, and the chat test exhausted its
+retries on the same error. This is not acceptance evidence. `ollama pull embeddinggemma`
+and GitHub/`codeload` DNS lookups timed out, so the 300-file embedding check, the RealVuln
+paper cohort and the push were not run. W4/W5/W9 live checks stay open until a
+structured-output-capable chat model (e.g. `qwen3.5:4b`) and `embeddinggemma` are installed.
+
 ## Risks
 
 Tracked in detail in [`decisions.md`](decisions.md#risks). Highest three:
