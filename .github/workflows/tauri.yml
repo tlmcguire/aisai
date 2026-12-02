@@ -33,7 +33,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, macos-15-intel, ubuntu-latest, ubuntu-24.04-arm, windows-latest]
+        os: [macos-latest, macos-15-intel, ubuntu-24.04, ubuntu-24.04-arm, windows-latest]
     defaults:
       run:
         shell: bash
@@ -68,7 +68,7 @@ jobs:
       - run: cargo install tauri-cli --version "^2" --locked
       - run: make test-tauri
       - name: Verify the development launcher
-        if: matrix.os == 'ubuntu-latest'
+        if: matrix.os == 'ubuntu-24.04'
         timeout-minutes: 15
         run: xvfb-run --auto-servernum node scripts/smoke-tauri-dev.mjs
       - if: inputs.signed != true
@@ -162,7 +162,7 @@ jobs:
   update-feed:
     if: inputs.signed
     needs: desktop
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
