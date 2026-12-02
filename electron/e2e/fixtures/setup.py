@@ -6,5 +6,5 @@ setup(
     name="flask",
     version="2.0.0",
     packages=["flask"],
-    install_requires=["Werkzeug>=2.0.0", "Jinja2>=3.0.0", "itsdangerous>=2.0.0"],
+    install_requires=["Werkzeug>=3.1.9", "Jinja2>=3.1.6", "itsdangerous>=2.0.0"],
 )
