@@ -480,3 +480,8 @@ jobs:
             artifacts/*
           fail_on_unmatched_files: true
           generate_release_notes: true
+          # A version with a label after a dash, such as 0.9.0-rc.1, is a
+          # candidate. It must not become the latest release, because
+          # installed apps follow the latest release for updates.
+          prerelease: ${{ contains(needs.backend.outputs.version, '-') }}
+          make_latest: ${{ !contains(needs.backend.outputs.version, '-') }}
