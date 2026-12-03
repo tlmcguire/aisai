@@ -64,10 +64,10 @@ the signed staging upgrade are deferred. They remain prerequisites for the publi
 ### Release
 - [x] Cross-platform builds: macOS (arm64 + x64), Linux (amd64 + arm64), Windows (amd64)
 - [x] cgo build matrix handled for tree-sitter
-- [ ] Code signing (macOS notarization, Windows). Deferred until signing credentials are
+- [ ] Code signing (macOS notarization, Windows). **Deferred by the owner** until signing credentials are
       available. The signed candidate workflow verifies native signatures.
-- [ ] Auto-updater with staged rollouts. Signed upgrade verification is deferred with release
-      signing.
+- [ ] Auto-updater with staged rollouts. **Deferred by the owner**: signed upgrade verification waits
+      for release signing.
 - [x] SBOM published for the app itself
 - [x] Version string stamped at build time
 - [x] Switch release publishing to Tauri and remove the Electron host, dependencies, and packaging
@@ -103,8 +103,8 @@ the signed staging upgrade are deferred. They remain prerequisites for the publi
       every commit, but no audit result is recorded for a *shipped* artifact, because no
       artifact has been signed and published.
 - [x] The injection corpus produces zero instruction-following failures
-- [ ] A clean checkout builds a signed artifact on all three platforms. Verification is deferred
-      with release signing. The unsigned matrix builds natively on all five legs.
+- [ ] A clean checkout builds a signed artifact on all three platforms. **Deferred by the owner** with
+      release signing. The unsigned matrix builds natively on all five legs.
 - [x] The threat model document has no unmapped threat
 - [x] `make bench` reproduces the published numbers
 
@@ -280,7 +280,7 @@ warnings: `chrono`, `proc-macro-error`, `zbus_names`, `zvariant` and `zvariant_d
 `glib` 0.18.5 is unsound (RUSTSEC-2024-0429, the same finding as Dependabot alert 59, Linux only) and
 `pin-project-lite` 0.2.18 was yanked (moved to 0.2.19 in a separate change). None of the others has a
 fix available from this repo, because the Tauri and GTK3 bindings pin them. The "no known-vulnerable
-dependency in the shipped build" item stays open for the `glib` finding, and because the scans ran on
+dependency in the shipped build" item stays open, **blocked upstream**, for the `glib` finding, and because the scans ran on
 the source tree and the Go binary, not on a Rust binary audit of the shipped app.
 
 `v0.9.0-rc.3` is the first release with the installer allow-list and the per-platform SBOMs (Go
