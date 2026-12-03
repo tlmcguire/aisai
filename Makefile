@@ -205,8 +205,12 @@ package-signed: ## Build Tauri release candidates and updater signatures for the
 	@set -eu; \
 	directory=$$(mktemp -d); config="$$directory/release.json"; \
 	trap 'rm -f "$$config"; rmdir "$$directory"' EXIT; \
-	version=$$($(NODE) scripts/configure-tauri-release.mjs "$$config"); \
+	version=$$($(NODE) scripts/configure-tauri-release.mjs "$$config" $(UPDATER_FLAGS)); \
 	$(MAKE) package TAURI_BUNDLE_CONFIG="$$config" VERSION="$$version"
+
+.PHONY: package-updater
+package-updater: ## Bundle with updater signatures only, without Apple or Windows signing; needs the updater key.
+	@$(MAKE) package-signed UPDATER_FLAGS=--updater-only
 
 # ---------------------------------------------------------------- benchmark
 

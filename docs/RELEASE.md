@@ -94,9 +94,45 @@ renderer moved from `electron/` to `ui/`; `src-tauri` serves its build.
 The record of the cutover and its evidence is in
 [`docs/plan/w10-hardening-release.md`](plan/w10-hardening-release.md).
 
-Signing, notarisation and the signed updater stay deferred. The Tauri
-configuration has an empty `plugins.updater.pubkey` with
-`requireSignedVersion: true`, so unsigned builds cannot be updated in place.
+Platform signing and notarisation stay deferred. The updater is set up
+(see "The auto updater" below). With no updater public key the Tauri
+configuration has an empty `plugins.updater.pubkey` and
+`requireSignedVersion: true`, so such a build cannot be updated in place.
+
+### The auto updater
+
+The updater key is separate from the Apple and Windows certificates. It
+proves that an update came from this project; the certificates only decide
+whether the operating system warns about the installer. The release builds
+with `make package-updater`: bundles carry the updater public key and are
+signed with the updater private key, and nothing is signed for the platform.
+
+One-time setup, run by a maintainer (the private key never goes through CI
+logs or an assistant):
+
+```bash
+npx tauri signer generate -w ~/aisai-updater.key
+```
+
+Choose a password. Then store `~/aisai-updater.key` **and** the password
+outside GitHub (a password manager). Losing the private key means installed
+apps can never be updated again, because they trust only the old public key.
+
+```bash
+repo=tlmcguire/aisai
+gh variable set AISAI_TAURI_UPDATE_PUBLIC_KEY -R "$repo" --body "$(cat ~/aisai-updater.key.pub)"
+gh secret set TAURI_SIGNING_PRIVATE_KEY -R "$repo" < ~/aisai-updater.key
+gh secret set TAURI_SIGNING_PRIVATE_KEY_PASSWORD -R "$repo"
+```
+
+Each Release run then publishes the update payloads (`AISAI-*.app.tar.gz`,
+`.AppImage`, `.msi`, `-setup.exe`) and `latest.json` on the release. A stable
+release is Latest, so the default feed
+`releases/latest/download/latest.json` serves it. A candidate (a version with
+a `-` label) is a prerelease and is not served there; its `latest.json` is
+also uploaded to the `tauri-staging` prerelease, so a candidate build can be
+pointed at it with `AISAI_UPDATE_FEED_URL` to test an update from one
+candidate to the next.
 
 ---
 
@@ -423,12 +459,10 @@ latest release.
 ### Unsigned by default
 
 The release is **unsigned**: macOS and Windows ask before they run it.
-Signing, notarisation and the signed updater are deferred. To build signed
-candidates, run the **Tauri desktop** workflow by hand with the signed option
-(see "Signed Tauri candidates" above); that path produces updater signatures
-and the `latest.json` feed on the `tauri-staging` prerelease. Until a public
-updater key is set and a signed release is published, installed apps do not
-update in place and a user downloads the new version from the release page.
+Platform signing and notarisation are deferred. The updater is signed with its
+own key (see "The auto updater" above). Until the updater variable and secrets
+are set, the release workflow fails at the build step; once they are, a
+stable release serves updates to installed apps through `latest.json`.
 
 ### The icons
 
@@ -470,7 +504,7 @@ keys in the OS keychain) now lives in `src-tauri/tauri.conf.json` (CSP),
 
 ## 9. What is not done
 
-* **Signing, notarisation and the signed updater** are deferred (see above).
+* **Platform signing and notarisation** are deferred (see above). The updater key is set up separately.
 * **The Electron-era audit-flow and live-diagnostics UI scenarios** were not
   ported to the Tauri smoke test.
 * **Hex and Pub support** is conditional on demand and not part of the release.
@@ -483,5 +517,6 @@ keys in the OS keychain) now lives in `src-tauri/tauri.conf.json` (CSP),
 |---|---|
 | `make package` | Builds the sidecar and the Tauri bundles for the host platform. |
 | `make package-signed` | The same, with updater signatures and platform signing; needs the secrets above. |
+| `make package-updater` | The same, with updater signatures only (no Apple or Windows signing); the release uses this. |
 | `make test-tauri` | The Rust host tests. |
 | `make test-ui`, `make lint-ui`, `make typecheck` | The renderer checks. |
