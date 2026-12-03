@@ -112,3 +112,39 @@ func TestOfflineRecheckRoutesKeepHistoryAndNotifyInApp(t *testing.T) {
 		t.Fatalf("offline checks or notices dispatched %d HTTP requests", n)
 	}
 }
+
+// A lookup that cannot reach its source must not read as a clean result.
+func TestAdvisoriesResponseNamesFailedLookups(t *testing.T) {
+	transport := monitorTransport(func(r *http.Request) (*http.Response, error) {
+		return nil, fmt.Errorf("network unreachable")
+	})
+	project := t.TempDir()
+	if err := os.WriteFile(filepath.Join(project, "requirements.txt"), []byte("Flask==2.0.0\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := &config.Config{Workspace: t.TempDir()}
+	srv := New(Options{Config: cfg})
+	mgr := audit.NewManager(audit.Deps{
+		Config:   cfg,
+		Advisory: advisory.New(advisory.Options{Transport: transport, Timeout: time.Second}),
+		Emit:     srv.Hub().Broadcast,
+	})
+	srv.SetManager(mgr)
+	ctx := context.Background()
+	a, err := mgr.CreateLocal(ctx, project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.Run(ctx, a.ID); err != nil {
+		t.Fatal(err)
+	}
+	response, body := do(t, srv.Handler(), http.MethodPost, "/api/audits/"+a.ID+"/advisories", "")
+	if response.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", response.Code, body)
+	}
+	payload := body
+	failed, _ := payload["failed"].([]any)
+	if payload["complete"] != false || len(failed) != 1 || failed[0] != "pkg:pypi/flask@2.0.0" {
+		t.Fatalf("expected the failed lookup to be reported: %v", payload)
+	}
+}

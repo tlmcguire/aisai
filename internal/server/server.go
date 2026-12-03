@@ -1331,11 +1331,21 @@ func (s *Server) handleFetchAdvisories(w http.ResponseWriter, r *http.Request) {
 		advisories = []model.Advisory{}
 	}
 	fetched, checked, _ := s.manager.AdvisoryState(id)
+	// A lookup that could not be answered is not the same as a package with
+	// no advisories. The packages that failed are named, so a client does not
+	// show "no known vulnerabilities" for an audit that never reached its
+	// source (for example one run without a network).
+	failed := []string{}
+	if checks, err := s.manager.Checks(id); err == nil && len(checks) > 0 {
+		failed = append(failed, checks[len(checks)-1].Failed...)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"advisories": advisories,
 		"mode":       s.manager.AdvisoryMode(),
 		"fetched":    fetched,
 		"checked":    checked,
+		"failed":     failed,
+		"complete":   len(failed) == 0,
 	})
 }
 
