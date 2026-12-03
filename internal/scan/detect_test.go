@@ -62,6 +62,29 @@ func sampleChunk() model.Chunk {
 }
 
 func TestLiveOllamaScanAndFix(t *testing.T) {
+	chunk := sampleChunk()
+	chunk.StartLine = 1
+	chunk.EndLine = 3
+	runLiveScanAndFix(t, chunk)
+}
+
+// realisticChunk shows an untrusted source reaching the sink, so a verifier
+// can confirm the flow. TestLiveOllamaScanAndFix keeps the bare three-line
+// fixture, where no source is visible.
+func realisticChunk() model.Chunk {
+	content := "from flask import request\nimport os\n\n\ndef run_command():\n    cmd = request.args[\"cmd\"]\n    os.system(cmd)\n    return \"ok\"\n"
+	return model.Chunk{
+		ID: "c2", File: "pkg/views.py", StartLine: 1, EndLine: 8,
+		Type: "function", SymbolPath: "views.run_command", Content: content,
+	}
+}
+
+func TestLiveOllamaScanAndFixWithSource(t *testing.T) {
+	runLiveScanAndFix(t, realisticChunk())
+}
+
+func runLiveScanAndFix(t *testing.T, chunk model.Chunk) {
+	t.Helper()
 	modelName := os.Getenv("AISAI_VERIFY_CHAT_MODEL")
 	if modelName == "" {
 		t.Skip("set AISAI_VERIFY_CHAT_MODEL to an installed local Ollama chat model")
@@ -85,9 +108,6 @@ func TestLiveOllamaScanAndFix(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
 	defer cancel()
 
-	chunk := sampleChunk()
-	chunk.StartLine = 1
-	chunk.EndLine = 3
 	models := llm.NewModels(modelName, modelName, "", 8192, "")
 	scan := func() []model.Finding {
 		t.Helper()

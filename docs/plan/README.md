@@ -220,6 +220,12 @@ The chat acceptance check is met. The scan acceptance check is **not met**: the
 detector finds the injection, but the verifier cannot confirm it on the three-line fixture
 (no untrusted source is visible), so no patch is requested. W4 and W6 live checks stay open.
 
+`TestLiveOllamaScanAndFixWithSource` is a separate test with a Flask-style handler where
+`request.args["cmd"]` reaches `os.system`. On `qwen38-27b-std-q4km-32k` it passed (219 s):
+two uncached runs matched, one CWE-78 critical finding (confidence 0.99) was verified, and
+a patch passed validation. The strict three-line test above is unchanged and still fails;
+whether this second fixture closes the W4/W6 live item is the owner's call.
+
 ## Risks
 
 Tracked in detail in [`decisions.md`](decisions.md#risks). Highest three:
