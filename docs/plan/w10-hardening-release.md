@@ -64,10 +64,10 @@ the signed staging upgrade are deferred. They remain prerequisites for the publi
 ### Release
 - [x] Cross-platform builds: macOS (arm64 + x64), Linux (amd64 + arm64), Windows (amd64)
 - [x] cgo build matrix handled for tree-sitter
-- [ ] Code signing (macOS notarization, Windows). Deferred until signing credentials are
+- [ ] Code signing (macOS notarization, Windows). **Deferred by the owner** until signing credentials are
       available. The signed candidate workflow verifies native signatures.
-- [ ] Auto-updater with staged rollouts. Signed upgrade verification is deferred with release
-      signing.
+- [ ] Auto-updater with staged rollouts. **Deferred by the owner**: signed upgrade verification waits
+      for release signing.
 - [x] SBOM published for the app itself
 - [x] Version string stamped at build time
 - [x] Switch release publishing to Tauri and remove the Electron host, dependencies, and packaging
@@ -92,17 +92,19 @@ the signed staging upgrade are deferred. They remain prerequisites for the publi
 
 ## Acceptance criteria
 
-- [ ] The app runs with **no network egress** (offline OSV DB, local Ollama).
+- [x] The app runs with **no network egress** (offline OSV DB, local Ollama).
       The `AISAI_OFFLINE=1` profile passed the local static audit and snapshot advisory flow
       with zero outbound requests. `AISAI_OFFLINE_OLLAMA=1` explicitly permits a loopback-only
       provider. The tests cover endpoint validation, refusal of redirects and proxies, and the
-      offline route allowlist. A live desktop run with cloud features disabled in Ollama remains open.
+      offline route allowlist. On 2026-12-03 the published `v0.9.0-rc.2` macOS arm64 bundle ran
+      under a macOS sandbox that denies all non-loopback network access (see "2026-12-03 packaged
+      no-egress run" below). Scope: one platform, a short run, and no model turn.
 - [ ] No known-vulnerable dependency in the shipped build — `govulncheck` and `npm audit` gate
       every commit, but no audit result is recorded for a *shipped* artifact, because no
       artifact has been signed and published.
 - [x] The injection corpus produces zero instruction-following failures
-- [ ] A clean checkout builds a signed artifact on all three platforms. Verification is deferred
-      with release signing. The unsigned matrix builds natively on all five legs.
+- [ ] A clean checkout builds a signed artifact on all three platforms. **Deferred by the owner** with
+      release signing. The unsigned matrix builds natively on all five legs.
 - [x] The threat model document has no unmapped threat
 - [x] `make bench` reproduces the published numbers
 
@@ -252,3 +254,34 @@ What changed:
 
 Not carried over: the Playwright audit-flow and live-diagnostics scenarios. The packaged-window smoke
 (`scripts/smoke-tauri.mjs`) is the remaining end-to-end check.
+
+### 2026-12-03 packaged no-egress run (`v0.9.0-rc.2`, macOS arm64)
+
+Downloaded `AISAI_0.9.0-rc.2_aarch64.dmg` from the prerelease; its SHA-256 matched `SHA256SUMS.txt`.
+The app is ad-hoc signed. A `sandbox-exec` profile denied all non-loopback outbound network access
+(`deny network-outbound (remote ip)` and `(remote tcp)`); a `curl` to `api.osv.dev` under the same
+profile failed with exit 7 while the same request outside it succeeded.
+
+- The bundled sidecar (`aisai-server`, reports `0.9.0-rc.2`, commit `2007abd`) started with
+  `AISAI_OFFLINE` unset, answered `/api/health`, and finished a local-folder audit from the lockfile.
+- A refresh of advisories could not reach OSV. It returned `complete: false` with all three packages
+  in `failed` (the response fields added in PR 22), not a clean empty list.
+- The whole app (`aisai-desktop`) launched under the same profile, loaded its window, spawned the
+  sidecar and made its API calls (`/api/audits`, `/api/providers`, `/api/config`). After it was
+  quit, neither the app nor the sidecar was left running.
+
+Not covered: Linux and Windows; a run longer than about ten seconds or any click-through of the UI;
+a model turn; and what the app attempted to send, since the sandbox blocks it rather than recording it.
+
+`govulncheck -mode=binary` on the shipped sidecar of `v0.9.0-rc.2` found no vulnerabilities (go1.26.11).
+`npm audit` on production dependencies of the renderer found none. `cargo audit` on
+`src-tauri/Cargo.lock` (546 crates, RustSec database of 2026-12-03) found 0 vulnerabilities and 7
+warnings: `chrono`, `proc-macro-error`, `zbus_names`, `zvariant` and `zvariant_derive` are unmaintained,
+`glib` 0.18.5 is unsound (RUSTSEC-2024-0429, the same finding as Dependabot alert 59, Linux only) and
+`pin-project-lite` 0.2.18 was yanked (moved to 0.2.19 in a separate change). None of the others has a
+fix available from this repo, because the Tauri and GTK3 bindings pin them. The "no known-vulnerable
+dependency in the shipped build" item stays open, **blocked upstream**, for the `glib` finding, and because the scans ran on
+the source tree and the Go binary, not on a Rust binary audit of the shipped app.
+
+`v0.9.0-rc.3` is the first release with the installer allow-list and the per-platform SBOMs (Go
+sidecar, Rust shell and renderer): 31 assets, published as a prerelease with v0.8.0 still the latest.

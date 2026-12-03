@@ -66,7 +66,7 @@ corpora. The remaining open boxes are listed in **Notes** with the reason for ea
         vulnerabilities and 283 traps**, not the 1,443/280 of the paper; the numbers of the
         manifest were confirmed against the adapter's own counts
   - [x] Matching semantics: file path + CWE from `acceptable_cwes` + line within **±10**
-  - [ ] Compare AISAI against published scanner baselines on a common pinned cohort. The
+  - [ ] **Blocked upstream.** Compare AISAI against published scanner baselines on a common pinned cohort. The
         [paper's Table 4](https://arxiv.org/html/2604.13764v1) reports 15 scanners on 26
         repositories. The AISAI adapter used the 66-repository Python corpus from v3.1.1.
         The runner accepts `--cohort` with a JSON object mapping repository IDs to full commit
@@ -78,15 +78,26 @@ corpora. The remaining open boxes are listed in **Notes** with the reason for ea
         target sources still have to be fetched for a complete comparison run.
         Dispatch `verify-open-work.yml` with `realvuln_paper=true` to run the full static
         cohort on GitHub and retain the JSON report for comparison with Table 4.
+        2026-12-03: that workflow was dispatched (run 47187316668). The legacy Bandit parity and
+        advisory survey jobs passed. The cohort job failed before scanning, because
+        `https://codeload.github.com/RiieCco/owasp-bay-area/tar.gz/a33452268ef7489ebeb44f65a1bae06eda2072ab`
+        answers 404 from GitHub's own runner, so the pinned paper cohort cannot be reproduced as pinned.
+        No other repository was substituted. The item stays open until the publisher restores that
+        commit or supplies a corrected pin; running the other 25 repositories would be a different
+        cohort and would need to be labelled as such.
 - [x] **OWASP BenchmarkPython** adapter (1,230 cases, per-case TP/FP labels, GPL-3.0)
   - [x] Keep the corpus out of the shipped binary; fetch at benchmark time
 - [x] Keep the adapters in a separate package so the licensing stays clean
 
 ### Leakage control
-- [ ] Report a measured LLM result on a true post-cutoff split. The CLI now reports dated splits
+- [ ] **Blocked on data.** Report a measured LLM result on a true post-cutoff split. The bundled corpus ends at
+      CVE-2024 and the models available on the shared server (Qwen3.8, Inkling 2, Nemotron 3.5) are newer, so no
+      row in it is post-cutoff for them; this needs a model with a published cutoff earlier than 2024 (for
+      example Llama 3.1, December 2023) or a newer corpus with verified dates. The CLI now reports dated splits
       using `--date-col`, and clearly labels its CVE ID year proxy when that flag is omitted.
       The bundled corpus still lacks verified publication dates.
-- [ ] Document the training cutoff of each measured LLM. The report records dates supplied via
+- [ ] **Blocked on a measured model.** Document the training cutoff of each measured LLM, from the vendor's
+      own documentation, never inferred. The report records dates supplied via
       `--model-cutoff`. A live LLM benchmark with documented training provenance remains open.
 - [x] Out-of-distribution evaluation dropped models from 0.776 → 0.519 in
       arXiv:2507.21817 — dataset choice dominates results. The figure in this plan is **not**
