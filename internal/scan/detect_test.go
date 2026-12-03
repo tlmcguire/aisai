@@ -70,11 +70,11 @@ func TestLiveOllamaScanAndFix(t *testing.T) {
 	if endpoint == "" {
 		endpoint = "http://127.0.0.1:11434"
 	}
-	provider, err := llm.NewLoopbackOllama(llm.Options{URL: endpoint, Model: modelName})
+	provider, err := llm.NewLoopbackOllama(llm.Options{URL: endpoint, Model: modelName, Timeout: 10 * time.Minute})
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
 	defer cancel()
 
 	chunk := sampleChunk()

@@ -199,14 +199,14 @@ func TestLiveOllamaChatCitesSource(t *testing.T) {
 	if endpoint == "" {
 		endpoint = "http://127.0.0.1:11434"
 	}
-	provider, err := llm.NewLoopbackOllama(llm.Options{URL: endpoint, Model: modelName})
+	provider, err := llm.NewLoopbackOllama(llm.Options{URL: endpoint, Model: modelName, Timeout: 10 * time.Minute})
 	if err != nil {
 		t.Fatal(err)
 	}
 	chunk := safeChunk()
 	ix := buildIndex(t, []model.Chunk{chunk})
 	c := New(Deps{Index: ix, LLM: provider, Model: modelName, NumCtx: 8192})
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
 	result, err := c.Ask(ctx, Request{
 		AuditID: "audit-1", Question: "Which function checks the password in pkg/auth.py?",
