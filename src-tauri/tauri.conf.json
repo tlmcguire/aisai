@@ -7,7 +7,7 @@
     "beforeDevCommand": "npm run dev:vite",
     "beforeBuildCommand": "npm run build:renderer",
     "devUrl": "http://localhost:5273",
-    "frontendDist": "../electron/dist/renderer"
+    "frontendDist": "../ui/dist/renderer"
   },
   "app": {
     "withGlobalTauri": true,
@@ -31,9 +31,9 @@
   "bundle": {
     "active": true,
     "icon": [
-      "../electron/resources/icon.png",
-      "../electron/resources/icon.icns",
-      "../electron/resources/icon.ico"
+      "../ui/resources/icon.png",
+      "../ui/resources/icon.icns",
+      "../ui/resources/icon.ico"
     ],
     "windows": {
       "wix": {

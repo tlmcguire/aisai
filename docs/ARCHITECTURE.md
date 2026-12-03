@@ -1,7 +1,7 @@
 # AISAI Architecture
 
 This document describes how the AISAI rewrite is put together: the package map of the Go
-backend, the lifecycle of an audit, the data path from the Electron renderer to the Go
+backend, the lifecycle of an audit, the data path from the desktop renderer to the Go
 backend, the identity rules that hold the system together, and the design decisions
 behind them. The decisions themselves are recorded in
 [`docs/plan/decisions.md`](plan/decisions.md); this document summarises them and points
@@ -15,7 +15,7 @@ AISAI is two halves:
   parsing Python, scanning, indexing, retrieving, talking to the model, storing findings.
   It exposes an HTTP + WebSocket API on a Unix socket for the desktop app, an MCP stdio
   server for external agents, and a benchmark harness.
-- **An Electron desktop app** (`electron/`) that is a renderer plus a thin main process.
+- **A Tauri desktop app** (`src-tauri/`, Rust host) that hosts the renderer (`ui/`) and supervises the Go sidecar.
   The renderer never speaks to the backend directly and never sees a socket path, a
   file handle or a credential.
 
@@ -40,7 +40,7 @@ displays strings that the backend has already decided are safe to display.
 | `internal/index` | The retrieval index: FTS5 keyword search, embedding cache, vector store, and RRF fusion of the two rankings. |
 | `internal/llm` | The model providers: Ollama (local, default) and an OpenAI-compatible BYOK client, behind one `Provider` interface. |
 | `internal/mcp` | The MCP server: JSON-RPC 2.0 over stdio, the tool registry and the fourteen AISAI tools. |
-| `internal/model` | The shared data types and the canonical identity helpers (`PackageURL`, `RelPath`, `FindingID`). The TypeScript mirror lives in `electron/src/api/types.ts`. |
+| `internal/model` | The shared data types and the canonical identity helpers (`PackageURL`, `RelPath`, `FindingID`). The TypeScript mirror lives in `ui/src/api/types.ts`. |
 | `internal/patch` | Unified-diff parsing, validation and application, plus the in-workspace backup/revert mechanism. |
 | `internal/purl` | Package URL construction and parsing: `pkg:pypi/<name>@<version>`. |
 | `internal/pypi` | The PyPI client: release metadata, sdist/wheel download, and the strict safe archive extractors. |
@@ -58,16 +58,16 @@ displays strings that the backend has already decided are safe to display.
 | `cmd/aisai-bench` | The benchmark harness. Runs the static and/or LLM engine over a corpus CSV and writes a CSV the notebooks can read unmodified. |
 | `cmd/depstest` | A small diagnostic for the deps.dev resolver. |
 
-### `electron/` — the desktop app
+### `src-tauri/` and `ui/` — the desktop app
 
 | Path | Responsibility |
 |---|---|
-| `electron/main.ts` | The main process: creates the locked-down `BrowserWindow`, starts the Go sidecar, parses its "listening" line, proxies HTTP and WebSocket traffic over IPC. |
-| `electron/preload.ts` | The sandboxed bridge. Exposes exactly one object, `window.aisai`. |
-| `electron/src/api/` | The renderer's typed API client, the shared types, and the mock backend used when the sidecar is missing. |
-| `electron/src/state/` | The renderer's stores: audit, graph, findings, workspace, chat, UI. |
-| `electron/src/views/` | The panels: file tree, code view, AST view, diff view, findings rail, graph, chat. |
-| `electron/src/main-process/` | Sidecar supervision, socket path resolution, the HTTP client and the WebSocket client — all in the main process, where the socket path is allowed to live. |
+| `src-tauri/src/` | The Rust host: creates the locked-down window, starts the Go sidecar (`sidecar.rs`), parses its "listening" line, proxies HTTP and WebSocket traffic over IPC (`http_proxy.rs`), keeps keys in the OS keychain (`secrets.rs`), the menu, PDF reports and the updater. |
+| `src-tauri/capabilities/`, `src-tauri/tauri.conf.json` | The IPC permissions the renderer holds and the content security policy. |
+| `ui/src/api/tauri-bridge.ts` | Installs the narrow `window.aisai` bridge over Tauri IPC. |
+| `ui/src/api/` | The renderer's typed API client, the shared types, and the mock backend used when the sidecar is missing. |
+| `ui/src/state/` | The renderer's stores: audit, graph, findings, workspace, chat, UI. |
+| `ui/src/views/` | The panels: file tree, code view, AST view, diff view, findings rail, graph, chat. |
 
 ## The audit lifecycle
 
@@ -112,11 +112,11 @@ their findings in `internal/findings`.
 │  window.aisai.http(method, path, body)                           │
 │  window.aisai.connectEvents(cb)                                  │
 └──────────────────────────┬───────────────────────────────────────┘
-                           │ contextBridge / ipcRenderer.invoke
+                           │ Tauri IPC (invoke)
 ┌──────────────────────────▼───────────────────────────────────────┐
-│  Electron main process                                          │
+│  Tauri host (Rust)                                              │
 │  • owns backendAddress (socket path) — never sent to the renderer│
-│  • ipcMain.handle('aisai:http') → backendRequest(...)           │
+│  • aisai_http command → backend request                │
 │  • WsClient on /ws → 'aisai:event' → renderer                   │
 └──────────────────────────┬───────────────────────────────────────┘
                            │ HTTP over Unix socket
@@ -141,7 +141,7 @@ The important properties of this path:
   other way over the WebSocket, are parsed in the main process, and are forwarded to the
   renderer as `aisai:event` messages.
 - When the sidecar binary cannot be found, the app runs on the mock backend
-  (`electron/src/api/mock.ts`) and says so in the status message.
+  (`ui/src/api/mock.ts`) and says so in the status message.
 
 ## Canonical identity
 
@@ -193,7 +193,7 @@ the decision log's, condensed.
 
 | # | Decision | Rationale |
 |---|---|---|
-| D1 | Electron as the frontend | User decision; the legacy UI and its workflow are worth keeping. |
+| D1 | Tauri as the desktop host | Superseded Electron (removed 2026-12-03); see `docs/plan/decisions.md`. |
 | D2 | The legacy Python app stays in `legacy/`, frozen | Preserves the benchmark notebooks' imports and the historical findings references. |
 | D3 | Go backend, no Python at runtime | Removes langchain, removes the per-file subprocess, one static binary. |
 | D4 | Chat is scoped to the audited package's source | Fits the mission; the index is per-audit and is discarded with it. |

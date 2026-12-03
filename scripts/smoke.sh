@@ -136,7 +136,7 @@ DISABLE_LLM=1 "$WORKSPACE/aisai-server" --workspace "$WORKSPACE/audits" --socket
   >"$WORKSPACE/out.log" 2>"$WORKSPACE/err.log" &
 SERVER_PID=$!
 
-# Wait for the single JSON line the Electron main process parses.
+# Wait for the single JSON line the desktop host parses.
 for _ in $(seq 1 60); do
   if [[ -s "$WORKSPACE/out.log" ]]; then break; fi
   sleep 0.25

@@ -8,8 +8,8 @@ that could not be checked locally are marked as such.
 ## Signed Tauri candidates
 
 The **Tauri desktop** workflow accepts a manual **signed** run. It builds
-native candidates and uploads them as CI artifacts for review. The current
-release workflow publishes the Electron build.
+native candidates and uploads them as CI artifacts for review. It is the only
+signed path: the **Release** workflow (section 7) publishes unsigned bundles.
 
 Run `make package-signed` on a target host with the Tauri CLI and the normal
 packaging dependencies. The app version in `src-tauri/tauri.conf.json` also
@@ -87,22 +87,16 @@ Publish a candidate with a higher version in `src-tauri/tauri.conf.json`,
 then choose **Settings → About → Check for updates** and install it. Verify
 the installed version after restart and record the run URL and platform results in W10.
 
-### Electron cutover
+### Electron cutover (done)
 
-Remove the Electron runtime and its packaging pipeline after Tauri reaches
-desktop release parity. Record the evidence for these checks in W10.
+The Electron host was removed once Tauri was the only desktop host. The
+renderer moved from `electron/` to `ui/`; `src-tauri` serves its build.
+The record of the cutover and its evidence is in
+[`docs/plan/w10-hardening-release.md`](plan/w10-hardening-release.md).
 
-| Area | Acceptance evidence |
-|---|---|
-| Native distribution | Install and launch Tauri on macOS (arm64 and x64), Linux (amd64 and arm64), and Windows (amd64). Confirm the packaged sidecar, platform signing, and clean shutdown. |
-| Desktop workflows | Open a local folder, pull a package, scan and open findings, apply a patch and re-scan, then save a PDF. Verify native folder dialogs, menu shortcuts, and notifications used in those flows. |
-| Existing installs | Open Electron-era audits and settings from Tauri. Verify the documented re-entry flow for OS-stored model and advisory keys. |
-| Updates and offline mode | Download, verify, and install a signed update from the staged feed. Confirm an offline install can audit local code and use the local model. |
-
-At cutover, switch the release workflow to Tauri and move the shared renderer
-and icons out of `electron/` in the same change as removing the Electron host,
-dependencies, build targets, and workflows. Keep the renderer and sidecar checks
-in CI under the Tauri entry point.
+Signing, notarisation and the signed updater stay deferred. The Tauri
+configuration has an empty `plugins.updater.pubkey` with
+`requireSignedVersion: true`, so unsigned builds cannot be updated in place.
 
 ---
 
@@ -112,10 +106,10 @@ in CI under the Tauri entry point.
 |---|---|---|
 | Version stamping | `internal/version/version.go` | The version of the build, overridable with `-ldflags`. |
 | The SBOM of the build | `cmd/aisai-sbom`, `internal/sbom/appsbom.go` | CycloneDX 1.5 and SPDX 2.3 documents of the AISAI dependency tree. |
-| The desktop packaging | `electron/package.json`, `electron/.github/` | electron-builder configuration for macOS, Windows and Linux. |
-| The release pipeline | `.github/workflows/release.yml` | Builds, signs, notarises and publishes. |
+| The desktop packaging | `src-tauri/`, `src-tauri/tauri.bundle.json`, `make package` | The Tauri bundles, with the Go sidecar as an external binary. |
+| The release pipeline | `.github/workflows/release.yml` | Builds the Tauri bundles on every platform and publishes them. |
 | The nightly benchmark | `.github/workflows/bench-nightly.yml` | Re-runs the static benchmark and compares it with the baseline. |
-| The CI gate | `.github/workflows/ci.yml` | Build matrix, lint, tests, SBOM, E2E. |
+| The CI gate | `.github/workflows/ci.yml` | Build matrix, lint, tests, SBOM, renderer checks. |
 
 ---
 
@@ -178,21 +172,17 @@ if version.HandleVersion(flag.CommandLine) {
 owned by another workstream. The three lines above are the change it needs;
 without them the server still reports its version in the JSON line it
 prints on startup (`{"type":"listening",...,"version":"..."}`), which the
-Electron main process reads, but a user has no `--version` flag.
+desktop host reads, but a user has no `--version` flag.
 
-### Keeping the Go version and the Electron version in sync
+### Keeping the Go version and the app version in sync
 
-`electron/package.json` has `"version": "0.8.0"` and the Go build has its
-own version. They must agree in a release. Two ways, pick one:
-
-* **Tag driven (recommended).** The release is made from a git tag
-  (`v1.2.3`). The Makefile derives `VERSION` from `git describe --tags` and
-  the workflow sets the Electron version from the same tag before packaging:
-  `npm version --no-git-tag-version "${VERSION}"`. The workflow in this
-  repository does the latter in the `backend` job only, so the desktop job
-  still needs it.
-* **Checked in.** A CI step compares `electron/package.json`'s version with
-  `git describe --tags` and fails when they differ.
+`src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml` and `ui/package.json`
+carry the app version, and the Go build is stamped from the release tag
+(`make package VERSION=...`). The **Release** workflow's first desktop step
+fails the build when `src-tauri/tauri.conf.json` does not declare the version
+being released, so bump all three before tagging. WiX rejects pre-release
+labels such as `rc.1`, which is why `bundle.windows.wix.version` carries the
+numeric part only (`0.9.0`).
 
 ---
 
@@ -380,356 +370,91 @@ static leg is the one that is deterministic, so it is the one that gates.
 
 ## 7. The desktop release
 
-### The configuration
+`.github/workflows/release.yml` runs on a `v*` tag, or by hand with a
+version. It has three stages:
 
-* `electron/package.json` holds the **developer** configuration: the
-  targets, the hardened runtime, the entitlements, and
-  `forceCodeSigning: false` so that a developer can package on a machine
-  without a certificate.
-* `electron/.github/electron-builder.release.json` holds the **signed
-  release** configuration: `forceCodeSigning: true`, the notarization
-  block and the `publish` provider.
-* `electron/.github/electron-builder.unsigned.json` holds the **unsigned
-  release** configuration: `forceCodeSigning: false` and no notarization.
-* `electron/.github/run-builder.mjs` merges the two, checks the
-  credentials and starts electron-builder.
-* `electron/.github/verify-release-env.mjs` is the electron-builder
-  `beforeBuild` hook: it is the second line of defence and stops a release
-  build whose credentials are missing.
-* `electron/.github/entitlements.mac.plist` holds the entitlements of the
-  hardened runtime.
+1. **backend** builds `aisai-server`, `aisai-mcp`, `aisai-bench` and
+   `aisai-sbom` for Linux and reads the version from the tag.
+2. **desktop** runs on `macos-latest` (arm64), `macos-15-intel` (x64),
+   `ubuntu-24.04`, `ubuntu-24.04-arm` and `windows-latest` — the runners the
+   **Tauri desktop** workflow verifies on every pull request. Each one checks
+   the Tauri version against the release, runs `make package` (which builds
+   the stamped, cgo sidecar into `src-tauri/binaries/aisai-server-<triple>`,
+   builds the renderer and bundles it), writes the SBOM of that sidecar and
+   uploads the distributables.
+3. **publish** downloads everything, writes `SHA256SUMS.txt` over every file
+   and release notes, and publishes the release with `softprops/action-gh-release`.
 
-| Platform | Targets | Signing |
-|---|---|---|
-| macOS | `dmg` and `zip`, `x64` and `arm64` | `CSC_LINK` + `CSC_KEY_PASSWORD`, notarised with `APPLE_ID`, `APPLE_APP_SPECIFIC_PASSWORD`, `APPLE_TEAM_ID`; `hardenedRuntime: true` |
-| Windows | `nsis` and `zip`, `x64` | `WIN_CSC_LINK` + `WIN_CSC_KEY_PASSWORD`; `WINDOWS_PUBLISHER_NAME` is the name the updater verifies against |
-| Linux | `AppImage` and `deb`, `x64` and `arm64` | not signed (the Linux artifacts are not in the signed update feed) |
+The bundles are `.dmg` (macOS), `.deb`, `.rpm` and `.AppImage` (Linux), and
+`.msi` and the NSIS `.exe` (Windows). Their names carry the version and
+architecture, so the platforms do not overwrite each other.
 
-### The icon
+A version with a label after a dash (`0.9.0-rc.1`) is published as a
+prerelease and is not made the latest release; any other version is made the
+latest release.
 
-The app has its own icon, and every platform gets the format it needs
-from the files in `electron/resources`:
+### Unsigned by default
 
-| File | Used by |
-|---|---|
-| `icon.png` | the general-purpose icon (1024x1024, PNG) |
-| `icon.icns` | macOS (`CFBundleIconFile`) |
-| `icon.ico` | Windows, with the 16, 32, 48, 64, 128 and 256 pixel sizes |
-| `icons/<size>x<size>.png` | Linux, where electron-builder reads the sizes out of the directory name |
+The release is **unsigned**: macOS and Windows ask before they run it.
+Signing, notarisation and the signed updater are deferred. To build signed
+candidates, run the **Tauri desktop** workflow by hand with the signed option
+(see "Signed Tauri candidates" above); that path produces updater signatures
+and the `latest.json` feed on the `tauri-staging` prerelease. Until a public
+updater key is set and a signed release is published, installed apps do not
+update in place and a user downloads the new version from the release page.
 
-The icon is the AISAI mark: the letter A drawn as a syntax tree, with one
-flagged leaf in the signal colour. It uses the colours of the "Verdigris"
-theme (see `electron/src/styles/tokens.css`). The vector sources are
-tracked in `electron/resources/brand/`: `icon.svg` (the app icon tile) and
-`logo-mark.svg` (the bare mark). The toolbar draws the same mark from
-`electron/src/lib/logo.ts`.
+### The icons
 
-Changing the icon means regenerating every format from `icon.svg`
-(needs `rsvg-convert` and ImageMagick):
-
-```bash
-cd electron/resources
-rsvg-convert -w 1024 -h 1024 brand/icon.svg -o icon.png
-for n in 16 32 48 64 128 256 512; do rsvg-convert -w $n -h $n brand/icon.svg -o icons/${n}x${n}.png; done
-magick icon.png -define icon:auto-resize=256,128,64,48,32,16 -strip icon.ico
-mkdir -p icon.iconset
-for n in 16 32 128 256 512; do
-  rsvg-convert -w $n -h $n brand/icon.svg -o icon.iconset/icon_${n}x${n}.png
-  rsvg-convert -w $((n*2)) -h $((n*2)) brand/icon.svg -o icon.iconset/icon_${n}x${n}@2x.png
-done
-iconutil -c icns icon.iconset -o icon.icns && rm -rf icon.iconset
-```
+The icons are built from the files in `ui/resources` (`icon.png`, `icon.icns`,
+`icon.ico`, `icons/`). The vector sources are in `ui/resources/brand/`:
+`icon.svg` (the app icon tile) and `logo-mark.svg`; the in-app mark is drawn
+by `ui/src/lib/logo.ts`. `src-tauri/tauri.conf.json` lists the three icon
+files.
 
 ### The sidecar, and where the app looks for it
 
-The Go backend is shipped inside the app as a sidecar. It has to be a
-binary of the platform the app runs on, which is why every release job
-builds its own (see section 5).
-
-The sidecar is copied into the resources of the app, next to the asar
-archive and not inside it:
-
-```json
-"extraResources": [
-  { "from": "build/sidecar", "to": ".", "filter": ["**/*"] }
-]
-```
-
-`"to": "."` matters. With a directory as the destination, electron-builder
-copies the *contents* of `build/sidecar` into a directory named
-`aisai-server`, and the binary ends up at
-`Resources/aisai-server/aisai-server`. The app looks for
-`Resources/aisai-server`, so it never finds it, and the app starts in
-mock mode with no backend.
-
-The binary is also excluded from the asar archive
-(`"!dist/main/aisai-server"` in `files`): `npm run build` copies the
-binary next to the compiled main process, which is convenient while
-developing, but a binary inside an asar cannot be executed, and it would
-double the size of the download.
-
-`electron/src/main-process/sidecar-paths.ts` holds the order in which the
-app looks for the sidecar, and it offers both names — `aisai-server` and
-`aisai-server.exe` — at every place, because the platform is not known
-when the list is built.
-
-### What the metadata has to carry
-
-The `deb` target refuses to build without two fields in
-`electron/package.json`:
-
-* **a homepage** — electron-builder writes it into the control file of the
-  package, and without it the build fails with "Please specify project
-  homepage";
-* **an author with an email** — the same file names the maintainer, and
-  without an email the build fails with "author email is missed".
-
-An unsigned build must also *not see* the signing credentials, and an
-empty environment variable is not the same as an absent one:
-electron-builder resolves an empty `CSC_LINK` as a path, relative to the
-project directory, and fails with "<project directory> not a file".
-`run-builder.mjs` therefore removes the credentials from the environment
-of an unsigned build.
-
-### The names of the artifacts
-
-`artifactName` in the electron-builder configuration is
-`${productName}-${version}-${os}-${arch}.${ext}`, so every artifact of
-the release carries its platform and its architecture:
-
-```
-AISAI-0.8.0-mac-x64.dmg       AISAI-0.8.0-linux-x64.AppImage
-AISAI-0.8.0-mac-arm64.dmg     AISAI-0.8.0-linux-arm64.AppImage
-AISAI-0.8.0-mac-x64.zip       AISAI-0.8.0-linux-arm64.deb
-AISAI-0.8.0-win-x64.exe       AISAI-0.8.0-win-x64.zip
-```
-
-The names have to be unique, because the release job merges the artifacts
-of every platform into one directory. The two Linux jobs would also write
-the same update metadata file, so it is renamed to
-`latest-linux-amd64.yml` and `latest-linux-arm64.yml`.
-
-### Signed and unsigned releases
-
-The pipeline publishes a release for every platform in both modes.
-
-| Mode | How it is started | What it produces |
-|---|---|---|
-| Signed | the **Actions** tab with the `signed` option | signed and notarised artifacts, published to the signed update feed |
-| Unsigned | a `v*` tag, or the **Actions** tab without the option | artifacts that are not signed and not notarised |
-
-An unsigned release is what the pipeline can publish today, because the
-signing identities do not exist in this repository yet. It is a deliberate
-mode rather than a fallback: the workflow decides which one to use before
-it builds anything, and a signed release still stops with a message that
-names every missing credential.
-
-An unsigned macOS build is quarantined by Gatekeeper and has to be opened
-with a right-click; an unsigned Windows build shows a SmartScreen warning.
-
-The unsigned configuration also turns off the automatic discovery of a
-signing identity (`CSC_IDENTITY_AUTO_DISCOVERY=false`). Without it,
-electron-builder picks up whatever certificate is in the keychain of the
-machine it runs on — which is how a build that is supposed to be unsigned
-ends up trying to sign with a development certificate.
-
-### Failing loudly instead of skipping
-
-A release build stops with a message that names every missing credential:
-
-```
-$ AISAI_RELEASE=1 node .github/run-builder.mjs --mac --release
-[run-builder] release build for mac.
-The release build cannot start: the following credentials are missing.
-  CSC_LINK — the Developer ID Application certificate (p12)
-  ...
-```
-
-`forceCodeSigning: true` in the release configuration is the second line of
-defence: electron-builder refuses to produce an unsigned macOS or Windows
-artifact. The `${env.AISAI_UPDATE_FEED_URL}` macro in the `publish` block
-fails the build as well when the feed URL is not set.
-
-The merged configuration can be inspected without building anything:
-
-```bash
-AISAI_RELEASE=1 AISAI_UPDATE_FEED_URL=… CSC_LINK=… CSC_KEY_PASSWORD=… \
-  APPLE_ID=… APPLE_APP_SPECIFIC_PASSWORD=… APPLE_TEAM_ID=… \
-  node .github/run-builder.mjs --mac --release --print-config
-```
-
-### The auto-update feed
-
-The feed URL is never hard-coded: it comes from `AISAI_UPDATE_FEED_URL`,
-which the release workflow reads from the `AISAI_UPDATE_FEED_URL` secret.
-
-The updater itself is `electron-updater`, which is now a dependency. **The
-runtime wiring is not part of this change**, because `electron/main.ts` is
-owned by another workstream. The main process needs this:
-
-```ts
-import { autoUpdater } from 'electron-updater';
-
-const feed = process.env.AISAI_UPDATE_FEED_URL;
-if (feed) {
-  // The feed only ever contains signed artifacts: the updater verifies the
-  // code signature of the downloaded app (macOS) and the publisher name of
-  // the installer (Windows, which must match build.win.publisherName).
-  autoUpdater.setFeedURL({ provider: 'generic', url: feed });
-  autoUpdater.autoDownload = true;
-  autoUpdater.on('error', (err) => console.error('[aisai] updater:', err.message));
-  void autoUpdater.checkForUpdatesAndNotify();
-}
-```
-
-electron-updater verifies the signature of the downloaded artifact and
-refuses an artifact that is not signed by the expected publisher. The
-Windows publisher name comes from `WINDOWS_PUBLISHER_NAME`, so it has to be
-the same string in the build and in the updater.
-
-### The secrets the release needs
-
-| Secret | Used by | Why |
-|---|---|---|
-| `AISAI_UPDATE_FEED_URL` | every platform | the address of the signed update feed |
-| `MAC_CSC_LINK` | macOS | the Developer ID Application certificate (base64 or a path to the `.p12`) |
-| `MAC_CSC_KEY_PASSWORD` | macOS | the password of that certificate |
-| `APPLE_ID` | macOS | the Apple ID that notarises the build |
-| `APPLE_APP_SPECIFIC_PASSWORD` | macOS | the app-specific password of that Apple ID |
-| `APPLE_TEAM_ID` | macOS | the Apple team id |
-| `WINDOWS_CSC_LINK` | Windows | the code signing certificate (base64 or a path to the `.pfx`) |
-| `WINDOWS_CSC_KEY_PASSWORD` | Windows | the password of that certificate |
-| `WINDOWS_PUBLISHER_NAME` | Windows | the publisher name the updater verifies against |
-
-**None of these exist in this repository, and nothing was signed or
-notarised here.** The pipeline is configured for them and it fails loudly
-when they are missing. An unsigned release needs none of them, and that is
-the mode the pipeline publishes in today.
+`make package` names the sidecar for the Rust target triple, as Tauri's
+`externalBin` requires, and Tauri places it next to the app executable.
+`src-tauri/src/sidecar.rs` holds the order in which the host looks for it.
+`scripts/smoke-tauri.mjs` runs the packaged app on Linux with the sidecar
+that was bundled and with the network off.
 
 ---
 
-## 8. The end-to-end test
+## 8. Tests that gate a release
 
-`electron/e2e/audit-flow.spec.ts` drives the real Electron application
-through the flow the rewrite plan asks for: **audit → scan → open a finding
-→ apply the patch → re-scan**.
+* `go build ./... && go test ./...` and the lint gate (`ci.yml`).
+* The renderer's typecheck, lint, unit tests, build and `npm audit` (`ui/`,
+  the `renderer` job in `ci.yml`).
+* `make test-tauri`, the packaged build and, on Ubuntu, the packaged-window
+  offline smoke test and the development launcher check (`tauri.yml`).
 
-* The app is started with `_electron.launch`, so the main process, the
-  preload bridge, the IPC path allowlist and the renderer all run for real.
-* The Go backend is replaced by a **stub sidecar**
-  (`electron/e2e/fixtures/stub-backend.ts`): it speaks the same protocol
-  (one JSON line on stdout, HTTP over a Unix socket, a WebSocket event
-  stream) and serves the API from the fixture package that is **vendored in
-  `electron/e2e/fixtures/`**. The test never reaches the network and never
-  contacts a model.
-* The first assertion checks that the app is in *live* mode (the
-  "MOCK DATA" badge is hidden), so the test cannot silently pass against the
-  in-renderer mock.
+The Playwright end-to-end suite that drove the Electron window was removed
+with Electron. The packaged-window smoke test is the end-to-end check that
+replaces it; the audit-flow and diagnostics scenarios are not yet ported to
+it (see "What is not done").
 
-**The real Go backend is not exercised by the end-to-end test.** Creating an
-audit downloads the package from PyPI — `internal/pypi` has no way to
-point at a local index — so an offline test cannot drive the real backend.
-The Go side of the flow is covered by the Go unit tests; the end-to-end
-test covers the desktop side.
-
-Run it with:
-
-```bash
-cd electron
-npm run build
-npm run test:e2e
-```
+The T8 security posture (window and navigation rules, the narrow IPC bridge,
+keys in the OS keychain) now lives in `src-tauri/tauri.conf.json` (CSP),
+`src-tauri/capabilities/` and the Rust host, and is tested by
+`make test-tauri`.
 
 ---
 
-## 9. The T8 security test
+## 9. What is not done
 
-`electron/test/security.test.ts` is the test that threat T8 of
-`docs/THREAT_MODEL.md` did not have. It asserts that:
-
-* the `webPreferences` block has `sandbox: true`, `contextIsolation: true`,
-  `nodeIntegration: false` and `webSecurity: true`;
-* `setWindowOpenHandler` denies every window open;
-* the `will-navigate` and `will-attach-webview` handlers call
-  `event.preventDefault()`;
-* the IPC allowlist lists exactly the seven documented API prefixes, that
-  every prefix is under `/api/`, that a path traversal is refused and that
-  an unknown prefix is refused;
-* the preload exposes exactly one object, `window.aisai`, with exactly the
-  seven documented members.
-
-The values live inside `createWindow()` in `electron/main.ts` and in the
-module scope of `electron/preload.ts`, and the main process imports
-`electron`, so they cannot be imported into a vitest process. **The test
-therefore reads the two real source files and evaluates the real literals
-out of them**: the `webPreferences` object and the allowlist array are
-turned into live values, and `isAllowedApiPath` is executed against them.
-The behavioural assertions are therefore assertions about the app's own
-logic, not about a copy of it.
-
-What was checked: weakening `sandbox: true` to `false`, changing the window
-open handler to `allow`, removing the `/api/chat` prefix and removing the
-`..` check from `isAllowedApiPath` makes **five** of the assertions fail.
-Restoring the source makes them pass again.
-
-`docs/THREAT_MODEL.md` still says that no Electron security test exists.
-Updating it is the job of whoever owns that document.
+* **Signing, notarisation and the signed updater** are deferred (see above).
+* **The Electron-era audit-flow and live-diagnostics UI scenarios** were not
+  ported to the Tauri smoke test.
+* **Hex and Pub support** is conditional on demand and not part of the release.
 
 ---
 
-## 10. What is not done
+## 10. The Makefile targets
 
-* **Nothing was signed or notarised.** There is no signing identity on this
-  machine. The pipeline is configured for the secrets listed above and it
-  fails loudly without them.
-* **The auto-update is not wired into the main process.**
-  `electron-updater` is a dependency and the feed URL is configured, but
-  `electron/main.ts` (owned by another workstream) has to call
-  `autoUpdater.checkForUpdatesAndNotify()` — the snippet is in section 7.
-* **`cmd/aisai-server --version` does not exist.** `internal/version`
-  supports it; the command has to be wired (section 2).
-* **The Electron version and the Go version are not checked against each
-  other** by the pipeline (section 2).
-* **The release pipeline has not been run yet.** Everything in it was
-  checked on this machine — the packaging, the universal macOS sidecar, the
-  SBOM of a universal binary — but the pipeline itself has never published
-  a release.
-* **The nightly job does not run the LLM leg** (section 6).
-* **The Makefile was not touched.** The targets that have to be added are
-  listed in section 2 and in section 11.
-* **The E2E test does not cover the real Go backend** (section 8).
-* **`electron/tsconfig.json` does not include `e2e/**` or
-  `playwright.config.ts`**, so the end-to-end code is linted but not
-  type-checked by `npm run typecheck`. Adding `"e2e/**/*.ts"` and
-  `"playwright.config.ts"` to the `include` array is a one-line change that
-  belongs to whoever owns the tsconfig.
-
----
-
-## 11. The Makefile targets that are missing
-
-These are the targets the Makefile needs; they were **not** added here,
-because the Makefile is owned by another workstream.
-
-```make
-VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo 0.8.0-dev)
-COMMIT  ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
-DATE    ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
-
-LDFLAGS ?= -X github.com/tlmcguire/aisai/internal/version.Version=$(VERSION) \
-           -X github.com/tlmcguire/aisai/internal/version.Commit=$(COMMIT) \
-           -X github.com/tlmcguire/aisai/internal/version.Date=$(DATE)
-```
-
-| Target | What it has to do |
+| Target | What it does |
 |---|---|
-| `build` | build `aisai-server`, `aisai-mcp`, `aisai-bench` **and `aisai-sbom`**, with `$(LDFLAGS)` |
-| `build-server`, `build-mcp`, `build-bench`, `build-sbom` | the same, one command each |
-| `sbom` | `$(GO) run ./cmd/aisai-sbom --binary $(BIN_DIR)/aisai-server --both --out-dir $(BIN_DIR)/sbom` |
-| `lint` | `golangci-lint run ./...` (pinned to v2.15.0) |
-| `test-e2e` | `cd electron && $(NPM) run test:e2e` |
-| `version` | `$(GO) run ./cmd/aisai-server --version` (needs the `--version` wiring of section 2) |
-| `bench-nightly` | `$(BIN_DIR)/aisai-bench --input bench/data1551redacted.csv --engine bandit --out bench/results/bench-nightly.csv` followed by `python3 .github/workflows/bench-metrics.py …` |
-
-The current `build` target does not build `cmd/aisai-sbom` at all, and
-passes an empty `LDFLAGS`.
+| `make package` | Builds the sidecar and the Tauri bundles for the host platform. |
+| `make package-signed` | The same, with updater signatures and platform signing; needs the secrets above. |
+| `make test-tauri` | The Rust host tests. |
+| `make test-ui`, `make lint-ui`, `make typecheck` | The renderer checks. |

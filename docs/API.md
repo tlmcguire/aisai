@@ -1,10 +1,10 @@
 # AISAI Backend API Contract
 
-**Version 1.0** — this document is the contract between the Go backend and the Electron
+**Version 1.0** — this document is the contract between the Go backend and the desktop
 renderer. Any change here is a breaking change for the frontend.
 
 The Go types live in [`internal/model/model.go`](../../internal/model/model.go). The TypeScript
-mirror lives in [`electron/src/api/types.ts`](../../electron/src/api/types.ts). A contract test
+mirror lives in [`ui/src/api/types.ts`](../../ui/src/api/types.ts). A contract test
 fails CI if the two drift.
 
 ## Transport
@@ -17,7 +17,7 @@ fails CI if the two drift.
 {"type":"listening","transport":"unix","address":"/tmp/aisai-501.sock"}
 ```
 
-  The Electron main process parses it. Nothing else may be written to stdout — logs go to
+  The desktop host parses it. Nothing else may be written to stdout — logs go to
   stderr.
 
 - **HTTP** carries request/response traffic.

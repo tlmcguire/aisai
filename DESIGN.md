@@ -205,9 +205,9 @@ The neutrals are the ground, and the ground is re-tinted to the hue of the accen
 
 **The No Grey Rule.** Every neutral carries the oxide undertone. A neutral grey (equal red, green and blue) is a regression.
 
-**The Tint Rule.** The ground carries the hue of the accent. Change the accent and the surfaces, the borders and the text change with it; the palette may not keep the colour of the accent it was set to. The tint is applied by `electron/src/lib/tint.ts`, and it may not cost the palette its contrast.
+**The Tint Rule.** The ground carries the hue of the accent. Change the accent and the surfaces, the borders and the text change with it; the palette may not keep the colour of the accent it was set to. The tint is applied by `ui/src/lib/tint.ts`, and it may not cost the palette its contrast.
 
-**The Measured Contrast Rule.** Every text pair is at least 4.5:1 and recorded with its measured ratio in `electron/src/styles/tokens.css`. A new pair is not done until its ratio is in that table.
+**The Measured Contrast Rule.** Every text pair is at least 4.5:1 and recorded with its measured ratio in `ui/src/styles/tokens.css`. A new pair is not done until its ratio is in that table.
 
 ## Typography
 
@@ -297,9 +297,9 @@ The file tree and the AST share one grammar: indent guides, stroke-drawn arrows,
 A strip under the status bar lists each package as it downloads: a spinner while it downloads, a dot when it is done (green), has warnings (amber) or was skipped (red), then the name and version in mono and the state in Lichen. Each package's row is reused across updates, so the list never flashes.
 
 ### Icons
-Drawn as SVG on a 16-unit grid: a 1.5 stroke, round caps and joins, in the current text colour, sized 1em so they sit on the text baseline. The set lives in `electron/src/lib/icons.ts` (gear, chevrons, sort arrows). A new icon is added there in the same stroke, never as a Unicode character. The settings gear turns 45° on hover; no other icon moves.
+Drawn as SVG on a 16-unit grid: a 1.5 stroke, round caps and joins, in the current text colour, sized 1em so they sit on the text baseline. The set lives in `ui/src/lib/icons.ts` (gear, chevrons, sort arrows). A new icon is added there in the same stroke, never as a Unicode character. The settings gear turns 45° on hover; no other icon moves.
 
-The language logos are the one exception: they are the file icons of the Material Icon Theme for Visual Studio Code, in `electron/src/assets/langicons`, kept in the colours and the drawing of their own language rather than redrawn on our grid, because a logo people already know is worth more than one that matches the house style. A file of a language with no mark keeps the plain mono tag.
+The language logos are the one exception: they are the file icons of the Material Icon Theme for Visual Studio Code, in `ui/src/assets/langicons`, kept in the colours and the drawing of their own language rather than redrawn on our grid, because a logo people already know is worth more than one that matches the house style. A file of a language with no mark keeps the plain mono tag.
 
 ### The mark
 The letter A drawn as a syntax tree: a Bone root node and branches, a Patina Teal crossbar edge, and one Signal Lime flagged leaf. While a job runs, the leaf pulses; the mark is the progress indicator.

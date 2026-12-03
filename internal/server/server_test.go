@@ -283,7 +283,7 @@ func TestAuditSnapshotShape(t *testing.T) {
 }
 
 func TestEventTypeConstantsAreStable(t *testing.T) {
-	// The Electron client switches on these strings; changing one silently
+	// The desktop client switches on these strings; changing one silently
 	// breaks the UI, so pin them here.
 	cases := map[string]string{
 		model.EventAuditProgress: "audit.progress",
@@ -306,7 +306,7 @@ func TestEventTypeConstantsAreStable(t *testing.T) {
 // TestWebSocketRejectsAForeignOrigin pins the origin policy of the event
 // stream.
 //
-// The desktop app connects from the Electron main process, whose handshake
+// The desktop app connects from the desktop host, whose handshake
 // carries no Origin header. A browser always sends one, and a page on
 // another site must not be able to subscribe to the audit events of the
 // loopback fallback. The library accepts a request without an Origin and

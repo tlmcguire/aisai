@@ -6,7 +6,7 @@ AISAI finds software supply chain vulnerabilities in packages from **PyPI, npm, 
 
 Everything can run locally. The advisory database can be a local snapshot and the model a local Ollama install, so an air-gapped machine can still run a full audit.
 
-> **This is a rewrite.** The original Python/Dash application is kept under [`legacy/`](legacy/), documented in [`legacy/README-python.md`](legacy/README-python.md). [`NOTES_improvements.md`](NOTES_improvements.md) is the review that motivated the rewrite and [`PLAN_rewrite_electron_go.md`](PLAN_rewrite_electron_go.md) its design.
+> **This is a rewrite.** The original Python/Dash application is kept under [`legacy/`](legacy/), documented in [`legacy/README-python.md`](legacy/README-python.md). [`NOTES_improvements.md`](NOTES_improvements.md) is the review that motivated the rewrite and [`PLAN_rewrite_electron_go.md`](PLAN_rewrite_electron_go.md) its design (written when the desktop host was Electron; Tauri replaced it, see [`PLAN_migrate_tauri.md`](PLAN_migrate_tauri.md)).
 
 ## Contents
 
@@ -91,12 +91,12 @@ The releases are not code-signed yet, so macOS asks you to open the app with a r
 | Ollama or another model server | Optional; only the LLM features need one. |
 
 ```bash
-npm ci --prefix electron
+npm ci --prefix ui
 cargo install tauri-cli --version "^2" --locked
 make dev
 ```
 
-`make dev` starts Tauri with the shared Vite renderer and builds the Go sidecar. `make package` stages the sidecar and builds installers for the current platform. `make check` runs the Go quality gate and `make test-tauri` runs the Rust host tests. The renderer and legacy Electron entry points are still under `electron/`. Use `make dev-electron` to run the Electron host during the migration.
+`make dev` starts Tauri with the shared Vite renderer and builds the Go sidecar. `make package` stages the sidecar and builds installers for the current platform. `make check` runs the Go quality gate and `make test-tauri` runs the Rust host tests. The renderer lives in `ui/`.
 
 To run the backend on its own:
 
@@ -104,7 +104,7 @@ To run the backend on its own:
 make run
 ```
 
-It listens on `./.aisai/aisai.sock` and prints exactly one line of JSON on stdout, the address the Electron main process connects to; everything else goes to stderr:
+It listens on `./.aisai/aisai.sock` and prints exactly one line of JSON on stdout, the address the desktop host connects to; everything else goes to stderr:
 
 ```json
 {"address":"/path/to/.aisai/aisai.sock","transport":"unix","type":"listening","version":"0.5.0-dev"}
@@ -274,13 +274,9 @@ Every control can be reached with the keyboard.
 
 ### Updates
 
-Electron releases check the project's GitHub releases on launch and every six hours, downloads the new version in the background, and shows **Restart to update** when it is ready (it also installs when you quit). **Settings › About** shows the version and checks on demand.
+Release builds are **unsigned** and cannot update themselves yet: the Tauri updater needs a public key and a signed feed, which are deferred. **Settings › About** shows the version and points to the releases page, where you download a new version by hand. Signed Tauri candidates, built by a manual run of the **Tauri desktop** workflow, update in place from the `tauri-staging` feed; see [`docs/RELEASE.md`](docs/RELEASE.md).
 
-- **Windows and Linux (AppImage)** update in place through electron-updater.
-- **macOS** builds are ad-hoc signed, which electron-updater's macOS installer refuses to update, so AISAI does it itself. It downloads the zip for your Mac's architecture, checks its SHA-512 against the release's `latest-mac.yml`, checks that the app's code seal is intact and that it is AISAI, then swaps it in on restart. AISAI must run from a folder it can write to, such as **Applications**; run from a disk image or from Downloads, it shows **Update available: download** instead.
-- Copies of 0.3.0 and earlier do not have the macOS updater, so on a Mac the move to 0.5.0 is one last manual download.
-
-Set `AISAI_UPDATE_FEED_URL` to point the app at a private feed.
+Set `AISAI_UPDATE_FEED_URL` to point a signed build at a private feed.
 
 ### Downloaded sources
 
@@ -523,15 +519,15 @@ That is why the LLM scan is a *second opinion*, not a verdict. Every LLM finding
 
 ## Releases
 
-The Tauri build matrix publishes CI artifacts for evaluation. The GitHub Release workflow still publishes the Electron installers while native WebView and signing checks are in progress. Tauri reports open the operating system's print dialog for saving a PDF. Existing Electron keychain entries require re-entering keys on the first Tauri upgrade.
+The desktop app is built with Tauri; the GitHub Release workflow publishes the Tauri bundles for every platform, unsigned for now. Reports open the operating system's print dialog for saving a PDF. Keys saved by the old Electron app are not migrated: enter them again once after upgrading.
 
 Every tag that starts with `v` publishes a GitHub release with the desktop app for all three platforms:
 
 | Platform | Artifacts |
 |---|---|
-| Windows (x64) | NSIS installer and a zip |
-| macOS (arm64 and x64) | DMG and zip |
-| Linux (x64 and arm64) | AppImage and deb |
+| Windows (x64) | MSI and NSIS installer |
+| macOS (arm64 and x64) | DMG |
+| Linux (x64 and arm64) | AppImage, deb and rpm |
 
 ```bash
 git tag v0.5.0 && git push origin v0.5.0
@@ -539,16 +535,16 @@ git tag v0.5.0 && git push origin v0.5.0
 
 The pipeline builds the Go backend once and hands it to every platform build, writes the build's SBOM alongside the artifacts, and attaches the checksums. A release can also be started by hand from the **Actions** tab.
 
-**Signing.** The pipeline is set up for code signing and notarisation and refuses to publish an artifact it cannot sign once the credentials exist. They do not exist in this repository yet, so it currently publishes *unsigned* artifacts; [`docs/RELEASE.md`](docs/RELEASE.md) lists the secrets to add. An unsigned macOS build is quarantined by Gatekeeper and has to be opened with a right-click, and an unsigned Windows build shows a SmartScreen warning.
+**Signing.** Signing, notarisation and the signed updater are deferred, so the release workflow publishes *unsigned* artifacts. Signed candidates are built by a manual run of the **Tauri desktop** workflow; [`docs/RELEASE.md`](docs/RELEASE.md) lists the secrets that path needs. An unsigned macOS build is quarantined by Gatekeeper and has to be opened with a right-click, and an unsigned Windows build shows a SmartScreen warning.
 
 ## Development
 
 | Command | What it does |
 |---|---|
 | `make check` | gofmt, go vet and the Go tests |
-| `make test-electron` | The renderer's unit tests |
+| `make test-ui` | The renderer's unit tests |
 | `make typecheck` | Typechecks the renderer |
-| `make lint` | Lints the Go tree and the Electron app |
+| `make lint` | Lints the Go tree and the renderer |
 | `make fmt` | Formats the Go sources |
 | `make tidy` | Tidies `go.mod` |
 | `make smoke` | An end-to-end run against the real PyPI, deps.dev and OSV |
@@ -562,7 +558,8 @@ cmd/aisai-server     backend entry point
 cmd/aisai-mcp        MCP stdio server for external agents
 cmd/aisai-bench      benchmark harness
 internal/            Go packages (the implementation)
-electron/            the desktop app (main process, preload, renderer)
+src-tauri/          the Tauri desktop host (Rust) and its packaging
+ui/                 the renderer (TypeScript, Vite)
 docs/                API contract, architecture, threat model, release notes
 bench/               benchmark corpus and the original notebooks
 legacy/              the original Python application

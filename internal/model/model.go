@@ -1,6 +1,6 @@
 // Package model defines the canonical data types shared across the AISAI
 // backend. These types are the single source of truth: the HTTP/WS API, the
-// Electron renderer contract, SARIF/CycloneDX export, and the MCP tool
+// renderer contract, SARIF/CycloneDX export, and the MCP tool
 // surface all speak in terms of these structures.
 //
 // Design rules encoded here:
