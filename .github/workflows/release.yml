@@ -170,11 +170,24 @@ jobs:
       - run: cargo install tauri-cli --version "^2" --locked
 
       # Builds the stamped sidecar into src-tauri/binaries, then the
-      # renderer and the bundles (make package).
+      # renderer and the bundles (make package-updater).
+      #
+      # The bundles carry the updater public key and are signed with the
+      # updater private key, so an installed app can verify an update. The
+      # platform certificates (Apple, Windows) are not used: they only decide
+      # whether the operating system warns about the installer. A version with
+      # a label after a dash is a candidate and reads the staging feed that
+      # every candidate updates; a plain version reads the latest release. The
+      # version stamped into the build is the one tauri.conf.json declares,
+      # which the step above checked against the tag.
       - name: Build the app bundles
         env:
-          VERSION: ${{ needs.backend.outputs.version }}
-        run: make package VERSION="${VERSION}" COMMIT="${GITHUB_SHA}"
+          COMMIT: ${{ github.sha }}
+          AISAI_TAURI_UPDATE_PUBLIC_KEY: ${{ vars.AISAI_TAURI_UPDATE_PUBLIC_KEY }}
+          AISAI_UPDATE_FEED_URL: ${{ contains(needs.backend.outputs.version, '-') && format('{0}/{1}/releases/download/tauri-staging/latest.json', github.server_url, github.repository) || format('{0}/{1}/releases/latest/download/latest.json', github.server_url, github.repository) }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: make package-updater COMMIT="${COMMIT}"
 
       # Three CycloneDX/SPDX sets per platform: the Go sidecar (the shipped
       # binary's own build information), the Rust crate of the shell and the
@@ -246,6 +259,28 @@ jobs:
           path: dist/
           if-no-files-found: error
 
+      # What an installed app downloads to update itself: the macOS app
+      # archive, the AppImage and the two Windows installers, each with the
+      # signature the updater verifies. The folder name is the one
+      # scripts/assemble-tauri-update-feed.mjs looks for.
+      - name: Collect the updater payloads
+        run: |
+          set -euo pipefail
+          mkdir -p updater
+          find src-tauri/target/release/bundle -type f \
+            \( -name 'AISAI*.app.tar.gz' -o -name 'AISAI*.AppImage' -o -name 'AISAI*.msi' \
+               -o -path '*/nsis/AISAI*.exe' -o -name 'AISAI*.sig' \) \
+            -exec cp {} updater/ \;
+          ls -l updater
+          test -n "$(ls updater/*.sig 2>/dev/null)" || { echo "::error::no updater signature was produced"; exit 1; }
+
+      - name: Upload the updater payloads
+        uses: actions/upload-artifact@v7
+        with:
+          name: tauri-${{ runner.os }}-${{ runner.arch }}
+          path: updater/
+          if-no-files-found: error
+
       - name: Upload the SBOM
         uses: actions/upload-artifact@v7
         with:
@@ -279,6 +314,14 @@ jobs:
           pattern: sbom-*
           merge-multiple: true
 
+      # The updater payloads are signed with the updater key. They stay out
+      # of the artifacts directory until the asset check has passed.
+      - name: Download the updater payloads
+        uses: actions/download-artifact@v8
+        with:
+          path: update-artifacts
+          pattern: tauri-*
+
       # Nothing is published that is not on this list, and a platform that
       # lacks an installer or an SBOM stops the release before it is created.
       - name: Check the assets
@@ -301,6 +344,19 @@ jobs:
             missing=1
           fi
           exit "${missing}"
+
+      # latest.json is the feed an installed app reads. Each platform entry
+      # holds the signature and the URL of its payload on this release.
+      - name: Assemble the update feed
+        env:
+          VERSION: ${{ needs.backend.outputs.version }}
+        run: |
+          set -euo pipefail
+          node scripts/assemble-tauri-update-feed.mjs update-artifacts \
+            "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/download/v${VERSION}/" \
+            "${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" staging
+          cp staging/payloads/* staging/latest.json artifacts/
+          cat staging/latest.json
 
       # The checksums are written once, over every artifact of every
       # platform. Writing them per platform would give them all the same
@@ -368,6 +424,8 @@ jobs:
             artifacts/AISAI*.AppImage
             artifacts/AISAI*.msi
             artifacts/AISAI*.exe
+            artifacts/AISAI*.tar.gz
+            artifacts/latest.json
             artifacts/macos-arm64-aisai*.json
             artifacts/macos-x64-aisai*.json
             artifacts/linux-amd64-aisai*.json
@@ -381,3 +439,17 @@ jobs:
           # installed apps follow the latest release for updates.
           prerelease: ${{ contains(needs.backend.outputs.version, '-') }}
           make_latest: ${{ !contains(needs.backend.outputs.version, '-') }}
+
+      # A candidate is a prerelease, which the latest/download URL ignores.
+      # Its feed is also kept on the tauri-staging prerelease, so a candidate
+      # build can be pointed at it to test an update before a final release.
+      - name: Publish the candidate feed
+        if: ${{ contains(needs.backend.outputs.version, '-') }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release view tauri-staging >/dev/null 2>&1 || \
+            gh release create tauri-staging --prerelease --title "Update feed for candidates" \
+              --notes "The latest.json feed of the newest candidate. Not an app release."
+          gh release upload tauri-staging artifacts/latest.json --clobber
