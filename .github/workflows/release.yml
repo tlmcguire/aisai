@@ -4,7 +4,7 @@ name: Release
 #
 # It builds the Tauri desktop app (src-tauri) with the Go sidecar
 # (aisai-server) bundled inside it, for every supported platform, and
-# publishes the bundles to the GitHub release: .dmg on macOS, .deb, .rpm and
+# publishes the bundles and an SBOM per platform to the GitHub release: .dmg on macOS, .deb, .rpm and
 # .AppImage on Linux, .msi and the NSIS .exe on Windows.
 #
 # Every platform builds on its own runner, because the Go backend needs cgo
@@ -176,6 +176,14 @@ jobs:
           VERSION: ${{ needs.backend.outputs.version }}
         run: make package VERSION="${VERSION}" COMMIT="${GITHUB_SHA}"
 
+      # Three CycloneDX/SPDX sets per platform: the Go sidecar (the shipped
+      # binary's own build information), the Rust crate of the shell and the
+      # production dependencies of the ui/ renderer.
+      - name: Install the SBOM generators
+        run: |
+          set -euo pipefail
+          cargo install cargo-cyclonedx --version "^0.5" --locked
+
       - name: Write the SBOM of this build
         env:
           VERSION: ${{ needs.backend.outputs.version }}
@@ -189,27 +197,47 @@ jobs:
             --app-version "${VERSION}" \
             --app-commit "${GITHUB_SHA}" \
             --both --out-dir sbom
+
+          # The Rust shell.
+          cargo cyclonedx --manifest-path src-tauri/Cargo.toml \
+            --format json --spec-version 1.5 --override-filename aisai-rust.cdx
+          mv src-tauri/aisai-rust.cdx.json sbom/aisai-rust.cdx.json
+
+          # The renderer. Only what ships is listed, not the dev tools.
+          (cd ui && npx --yes @cyclonedx/cyclonedx-npm@^2 --omit dev \
+            --spec-version 1.5 --output-format JSON \
+            --output-file ../sbom/aisai-ui.cdx.json)
+
           # The names are prefixed with the platform, because the release
           # holds the SBOM of every platform.
           cd sbom
-          for file in *.json; do
-            [ -e "$file" ] || continue
+          for file in aisai.cyclonedx.json aisai.spdx.json aisai-rust.cdx.json aisai-ui.cdx.json; do
+            test -s "$file"
             mv "$file" "${{ matrix.platform }}-$file"
           done
           ls -l
 
       # The bundle directory also holds the unpacked application and build
-      # intermediates. Only the distributables are collected.
+      # tools: the AppImage step downloads linuxdeploy-*.AppImage and its
+      # plugins into it, and they must not ship. Only the installers of the
+      # app are collected, and the app's name is part of every match.
       - name: Collect the artifacts
         run: |
           set -euo pipefail
           mkdir -p dist
           find src-tauri/target/release/bundle -type f \
-            \( -name '*.dmg' -o -name '*.deb' -o -name '*.rpm' -o -name '*.AppImage' \
-               -o -name '*.msi' -o -path '*/nsis/*.exe' \) \
+            \( -name 'AISAI*.dmg' -o -name 'AISAI*.deb' -o -name 'AISAI*.rpm' \
+               -o -name 'AISAI*.AppImage' -o -name 'AISAI*.msi' \
+               -o -path '*/nsis/AISAI*.exe' \) \
             -exec cp {} dist/ \;
           ls -l dist
-          test -n "$(ls -A dist)"
+          # Each platform has to produce every installer it is meant to.
+          expect() { ls dist/AISAI*."$1" >/dev/null 2>&1 || { echo "::error::no .$1 was built"; exit 1; }; }
+          case "${{ matrix.platform }}" in
+            macos-*) expect dmg ;;
+            linux-*) expect deb; expect rpm; expect AppImage ;;
+            windows-*) expect msi; expect exe ;;
+          esac
 
       - name: Upload the artifacts
         uses: actions/upload-artifact@v7
@@ -242,19 +270,37 @@ jobs:
           pattern: desktop-*
           merge-multiple: true
 
-      # The SBOM of every platform is kept in a directory of its own, so
-      # the files of the platforms do not overwrite each other.
+      # The SBOM file names carry the platform, so the platforms merge
+      # into the same flat directory without overwriting each other.
       - name: Download the SBOM of every platform
         uses: actions/download-artifact@v8
         with:
           path: artifacts
           pattern: sbom-*
+          merge-multiple: true
 
-      - name: Download the server binaries
-        uses: actions/download-artifact@v8
-        with:
-          name: backend-linux-amd64
-          path: artifacts/server
+      # Nothing is published that is not on this list, and a platform that
+      # lacks an installer or an SBOM stops the release before it is created.
+      - name: Check the assets
+        run: |
+          set -euo pipefail
+          cd artifacts
+          ls -l
+          missing=0
+          need() { ls $1 >/dev/null 2>&1 || { echo "::error::missing asset: $1"; missing=1; }; }
+          for p in macos-arm64 macos-x64 linux-amd64 linux-arm64 windows-amd64; do
+            for f in aisai.cyclonedx.json aisai.spdx.json aisai-rust.cdx.json aisai-ui.cdx.json; do
+              need "${p}-${f}"
+            done
+          done
+          need 'AISAI*.dmg'; need 'AISAI*.deb'; need 'AISAI*.rpm'
+          need 'AISAI*.AppImage'; need 'AISAI*.msi'; need 'AISAI*.exe'
+          unexpected=$(find . -type f ! -name 'AISAI*' ! -name '*-aisai*.json' | sed 's|^\./||')
+          if [ -n "${unexpected}" ]; then
+            echo "::error::files that are not release assets: ${unexpected}"
+            missing=1
+          fi
+          exit "${missing}"
 
       # The checksums are written once, over every artifact of every
       # platform. Writing them per platform would give them all the same
@@ -263,7 +309,7 @@ jobs:
         run: |
           set -euo pipefail
           cd artifacts
-          find . -type f ! -name 'SHA256SUMS.txt' | sed 's|^\./||' | sort | while IFS= read -r file; do
+          find . -maxdepth 1 -type f ! -name 'SHA256SUMS.txt' | sed 's|^\./||' | sort | while IFS= read -r file; do
             sha256sum "$file"
           done > SHA256SUMS.txt
           cat SHA256SUMS.txt
@@ -295,24 +341,12 @@ jobs:
               printf '| `%s` | %s |\n' "${name}" "${platform}"
             done
             echo
-            echo "### The server"
-            echo
-            echo "The Go backend for Linux, for the command line and for the MCP server:"
-            echo
-            for file in artifacts/server/*; do
-              name="$(basename "${file}")"
-              printf -- '- `%s`\n' "${name}"
-            done
-            echo
             echo "### The SBOM"
             echo
-            echo "The bill of materials of every platform (CycloneDX and SPDX):"
+            echo "The bill of materials of every platform: the Go sidecar (CycloneDX and SPDX), the Rust shell and the ui/ renderer (CycloneDX)."
             echo
-            for dir in artifacts/sbom-*; do
-              for file in "${dir}"/*; do
-                name="$(basename "${file}")"
-                printf -- '- `%s`\n' "${name}"
-              done
+            for file in artifacts/*-aisai*.json; do
+              printf -- '- `%s`\n' "$(basename "${file}")"
             done
             echo
             echo "### Checksums"
@@ -328,7 +362,18 @@ jobs:
           name: AISAI v${{ needs.backend.outputs.version }}
           body_path: release-notes.md
           files: |
-            artifacts/*
+            artifacts/AISAI*.dmg
+            artifacts/AISAI*.deb
+            artifacts/AISAI*.rpm
+            artifacts/AISAI*.AppImage
+            artifacts/AISAI*.msi
+            artifacts/AISAI*.exe
+            artifacts/macos-arm64-aisai*.json
+            artifacts/macos-x64-aisai*.json
+            artifacts/linux-amd64-aisai*.json
+            artifacts/linux-arm64-aisai*.json
+            artifacts/windows-amd64-aisai*.json
+            artifacts/SHA256SUMS.txt
           fail_on_unmatched_files: true
           generate_release_notes: true
           # A version with a label after a dash, such as 0.9.0-rc.1, is a
