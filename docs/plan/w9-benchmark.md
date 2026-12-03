@@ -78,6 +78,13 @@ corpora. The remaining open boxes are listed in **Notes** with the reason for ea
         target sources still have to be fetched for a complete comparison run.
         Dispatch `verify-open-work.yml` with `realvuln_paper=true` to run the full static
         cohort on GitHub and retain the JSON report for comparison with Table 4.
+        2026-12-03: that workflow was dispatched (run 47187316668). The legacy Bandit parity and
+        advisory survey jobs passed. The cohort job failed before scanning, because
+        `https://codeload.github.com/RiieCco/owasp-bay-area/tar.gz/a33452268ef7489ebeb44f65a1bae06eda2072ab`
+        answers 404 from GitHub's own runner, so the pinned paper cohort cannot be reproduced as pinned.
+        No other repository was substituted. The item stays open until the publisher restores that
+        commit or supplies a corrected pin; running the other 25 repositories would be a different
+        cohort and would need to be labelled as such.
 - [x] **OWASP BenchmarkPython** adapter (1,230 cases, per-case TP/FP labels, GPL-3.0)
   - [x] Keep the corpus out of the shipped binary; fetch at benchmark time
 - [x] Keep the adapters in a separate package so the licensing stays clean
