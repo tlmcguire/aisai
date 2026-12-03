@@ -105,6 +105,13 @@ corpora. The remaining open boxes are listed in **Notes** with the reason for ea
 - [ ] Run both notebooks end to end without edits. The data readers were executed successfully.
       Running every cell still requires the plotting and legacy scanner dependencies and a live
       Ollama provider for the LLM notebook.
+      2026-12-02 `staticBenchmarkCSV.ipynb`, unedited, in an isolated Python 3.14 venv with the `legacy/requirements-python.txt` packages
+      plus nbconvert, scikit-learn and matplotlib, run from a directory holding `data1551redacted.csv` as `splitData2.csv` and
+      `splitData.csv` (the notebook reads both names and documents neither). The Bandit benchmark cell scored all 1,551 pairs and wrote its
+      CSV. The run then **failed in the debug cell**: it calls `test_vulnerabilities_benchmark(..., include_raw_response=True,
+      include_prompt=True)`, but the notebook's own earlier definition takes only `python_code_text`
+      (`TypeError ... unexpected keyword argument 'include_raw_response'`). That is a defect in the notebook, so the box stays open
+      until the notebook is fixed. `llmBenchmarkCSV.ipynb` was not run: it needs a live Ollama model.
 - [x] The benchmark reports trivial baselines alongside the LLM
 - [x] Recall-weighted metrics are reported, not only F1
 - [x] RealVuln results are reproducible from a clean checkout — the corpus is fetched with a
