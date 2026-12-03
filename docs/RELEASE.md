@@ -221,7 +221,7 @@ The SBOM is built and uploaded as an artifact on every push (the `sbom` job
 in `ci.yml`) and is attached to every release. The release pipeline
 writes one per platform, from the binary that platform ships, and
 publishes them all; the file names carry the platform, because the
-release holds more than one of them.
+release holds more than one of them (see section 7).
 
 ---
 
@@ -380,14 +380,41 @@ version. It has three stages:
    **Tauri desktop** workflow verifies on every pull request. Each one checks
    the Tauri version against the release, runs `make package` (which builds
    the stamped, cgo sidecar into `src-tauri/binaries/aisai-server-<triple>`,
-   builds the renderer and bundles it), writes the SBOM of that sidecar and
-   uploads the distributables.
-3. **publish** downloads everything, writes `SHA256SUMS.txt` over every file
-   and release notes, and publishes the release with `softprops/action-gh-release`.
+   builds the renderer and bundles it), writes the SBOMs and uploads the
+   installers.
+3. **publish** downloads everything, checks it, writes `SHA256SUMS.txt` over
+   every file and the release notes, and publishes the release with
+   `softprops/action-gh-release`.
 
 The bundles are `.dmg` (macOS), `.deb`, `.rpm` and `.AppImage` (Linux), and
 `.msi` and the NSIS `.exe` (Windows). Their names carry the version and
 architecture, so the platforms do not overwrite each other.
+
+### What the release attaches
+
+Only these, and nothing else:
+
+* the installers above, matched by the `AISAI` name prefix. The Tauri
+  AppImage step downloads build tools (`linuxdeploy-*.AppImage` and its
+  plugin) into the bundle directory, and a broad `*.AppImage` match would
+  publish them (`v0.9.0-rc.2` did, about 55 MB). The installer names and the
+  per-platform installer set are checked in the desktop job;
+* four SBOM files per platform, `<platform>-aisai.cyclonedx.json` and
+  `<platform>-aisai.spdx.json` (the Go sidecar, from `cmd/aisai-sbom`),
+  `<platform>-aisai-rust.cdx.json` (`cargo cyclonedx` over `src-tauri`) and
+  `<platform>-aisai-ui.cdx.json` (`@cyclonedx/cyclonedx-npm` over the
+  production dependencies of `ui/`). The platforms are `macos-arm64`,
+  `macos-x64`, `linux-amd64`, `linux-arm64` and `windows-amd64`;
+* `SHA256SUMS.txt`, over all of the above.
+
+The publish job's "Check the assets" step fails the run if any installer or
+SBOM is missing or if any other file is present, and the publish step lists
+each platform's files explicitly with `fail_on_unmatched_files`, so a missing
+one stops the release. The standalone server binaries (`aisai-server`,
+`aisai-mcp`, ...) are built by the backend job but are not attached.
+
+This publish path only runs on a `v*` tag (or a manual dispatch), so it is
+proven only by publishing a prerelease tag such as `v0.9.0-rc.3`.
 
 A version with a label after a dash (`0.9.0-rc.1`) is published as a
 prerelease and is not made the latest release; any other version is made the
