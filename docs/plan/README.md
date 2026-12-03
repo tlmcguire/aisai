@@ -15,8 +15,10 @@ Tracking for the AISAI desktop app and Go backend.
 
 ## Workstream status
 
-On 2026-11-30, **14 workstream items and 3 dashboard checks remain open**. W10 now tracks
-removing Electron after Tauri passes the desktop parity checks. W16 has
+**13 workstream items and 3 dashboard checks remain open**. W0 closed after the Tauri
+development launcher passed in CI. Unsigned desktop verification can continue.
+Release signing and the signed staging upgrade are deferred. W10 tracks the
+remaining checks for the public cutover from Electron to Tauri. W16 has
 published release fixtures and live audit evidence for all five new ecosystems. The Bandit
 parity gate passed on both severity thresholds, and W11's survey measured structured symbol
 and module coverage in 200 public advisories. The native
@@ -31,7 +33,7 @@ Completed audits now reopen with their dependency graph, advisory history and fi
 
 | ID | Workstream | File | Status | Boxes | Blocked by |
 |----|-----------|------|--------|-------|-----------|
-| W0 | Foundations | [w0-foundations.md](w0-foundations.md) | 🔄 in progress | 49/50 | — |
+| W0 | Foundations | [w0-foundations.md](w0-foundations.md) | ✅ done | 50/50 | — |
 | W1 | Package acquisition & graph | [w1-package-graph.md](w1-package-graph.md) | ✅ done | 48/48 | — |
 | W2 | SAST engine | [w2-sast-engine.md](w2-sast-engine.md) | ✅ done | 59/59 | — |
 | W3 | Code / AST / Diff UI | [w3-code-diff-ui.md](w3-code-diff-ui.md) | ✅ done | 60/60 | — |
@@ -183,6 +185,46 @@ specific place in the new code. Use the mapping table in §6 of the plan.
       exports passed validation against local copies of the published schemas on 2026-11-29.
 - [ ] M7 — Publishable. *The benchmark numbers now reproduce from a clean checkout
       (`make bench`); the release does not, because nothing is signed.*
+
+Run the live scan, fix, and chat checks with an installed local Ollama model:
+
+```sh
+AISAI_VERIFY_CHAT_MODEL=qwen3.5:4b go test ./internal/scan ./internal/chat -run '^TestLiveOllama' -count=1 -v
+```
+
+The scan makes two uncached requests and checks that the model proposes a valid
+patch. The chat check requires a citation to the exact source line.
+
+**2026-12-01 live attempt (MacBook, Apple M2, 8 GB, Ollama 0.40.16, Go 1.26.0).** Ollama
+was reachable (`/api/tags`), but only `qwen3.5:0.8b` (mlx runner, mxfp8) is installed.
+Both live tests ran and failed on the model, not the code: the scan test got
+`501 structured output is unavailable` from `/api/chat`, and the chat test exhausted its
+retries on the same error. This is not acceptance evidence. `ollama pull embeddinggemma`
+and GitHub/`codeload` DNS lookups timed out, so the 300-file embedding check, the RealVuln
+paper cohort and the push were not run. W4/W5/W9 live checks stay open until a
+structured-output-capable chat model (e.g. `qwen3.5:4b`) and `embeddinggemma` are installed.
+
+**2026-12-02 live results.** `embeddinggemma` (Ollama): `TestIndex300FilesWithLiveOllama`
+indexed 300 files in 12.1 s (limit 60 s) on an Apple M2 with 8 GB. Ollama on that machine
+could not finish the chat or scan checks: `qwen3.5:4b` (mlx runner) has no structured
+output, and `qwen3:4b` and `llama3.1:8b` were too slow or got the server killed. The tests
+then ran against Rio's shared llama.cpp server (OpenAI-compatible, set with
+`AISAI_VERIFY_OPENAI_URL`, `AISAI_VERIFY_OPENAI_KEY` and `AISAI_VERIFY_CHAT_MODEL`):
+
+| Model | Chat cites `check_password_hash` | Scan and fix |
+|---|---|---|
+| `qwen38-27b-std-q4km-32k` | pass (141 s, `pkg/auth.py:11`) | fail: two runs matched, CWE-78 high found, verifier left it unverified |
+| `qwen3-coder-next-80b-a3b-std-udq4kxl-64k-x2-nothink` | pass (19 s, `pkg/auth.py:11`) | fail: two runs differed, finding unverified |
+
+The chat acceptance check is met. The scan acceptance check is **not met**: the
+detector finds the injection, but the verifier cannot confirm it on the three-line fixture
+(no untrusted source is visible), so no patch is requested. W4 and W6 live checks stay open.
+
+`TestLiveOllamaScanAndFixWithSource` is a separate test with a Flask-style handler where
+`request.args["cmd"]` reaches `os.system`. On `qwen38-27b-std-q4km-32k` it passed (219 s):
+two uncached runs matched, one CWE-78 critical finding (confidence 0.99) was verified, and
+a patch passed validation. The strict three-line test above is unchanged and still fails;
+whether this second fixture closes the W4/W6 live item is the owner's call.
 
 ## Risks
 

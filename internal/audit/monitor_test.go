@@ -34,6 +34,13 @@ func newFakeOSV(t *testing.T) *fakeOSV {
 	t.Helper()
 	f := &fakeOSV{vuln: map[string][]map[string]any{}, fail: map[string]bool{}}
 	f.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// This fake answers one package per request. The client probes the
+		// batch endpoint first and falls back on a 404; the probe is not a
+		// lookup, so it is not counted.
+		if r.URL.Path == "/v1/querybatch" {
+			http.NotFound(w, r)
+			return
+		}
 		var req struct {
 			Package struct {
 				Name string `json:"name"`

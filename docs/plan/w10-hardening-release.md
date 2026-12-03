@@ -2,8 +2,8 @@
 
 **Goal:** make the rewrite safe to ship and safe to point at untrusted code.
 
-**Status:** 🔄 Hardening and release verification are in progress. Public release acceptance
-requires signing, notarization, and checks on the resulting artifacts.
+**Status:** 🔄 Unsigned desktop verification can continue. Release signing, notarization, and
+the signed staging upgrade are deferred. They remain prerequisites for the public Tauri cutover.
 **Depends on:** all
 **Blocks:** —
 
@@ -64,12 +64,10 @@ requires signing, notarization, and checks on the resulting artifacts.
 ### Release
 - [x] Cross-platform builds: macOS (arm64 + x64), Linux (amd64 + arm64), Windows (amd64)
 - [x] cgo build matrix handled for tree-sitter
-- [ ] Code signing (macOS notarization, Windows) — the Tauri desktop workflow offers a signed
-      candidate mode and checks the required credentials and native signatures. No real
-      signing identity is available on this machine.
-- [ ] Auto-updater with staged rollouts — the updater is wired and the feed is env-driven, but
-      the feed URL, the signing identity and the rollout schedule all come from the release
-      secrets.
+- [ ] Code signing (macOS notarization, Windows). Deferred until signing credentials are
+      available. The signed candidate workflow verifies native signatures.
+- [ ] Auto-updater with staged rollouts. Signed upgrade verification is deferred with release
+      signing.
 - [x] SBOM published for the app itself
 - [x] Version string stamped at build time
 - [ ] Switch release publishing to Tauri and remove the Electron host, dependencies, and packaging
@@ -103,8 +101,8 @@ requires signing, notarization, and checks on the resulting artifacts.
       every commit, but no audit result is recorded for a *shipped* artifact, because no
       artifact has been signed and published.
 - [x] The injection corpus produces zero instruction-following failures
-- [ ] A clean checkout builds a signed artifact on all three platforms — the matrix builds
-      natively on all five legs, but nothing is signed.
+- [ ] A clean checkout builds a signed artifact on all three platforms. Verification is deferred
+      with release signing. The unsigned matrix builds natively on all five legs.
 - [x] The threat model document has no unmapped threat
 - [x] `make bench` reproduces the published numbers
 
@@ -215,3 +213,17 @@ used to have none.
 - *The lint gate suppresses findings in other workstreams' files.* `.golangci.yml` excludes
   them by path, with the list enumerated in `docs/RELEASE.md`. No `//nolint` was added and no
   linter was disabled wholesale.
+
+### 2026-12-02 unsigned Tauri desktop check (macOS arm64, Apple M2)
+
+Build: `make package` produced `AISAI.app` 0.8.0 (68.9 MiB) and `AISAI_0.8.0_aarch64.dmg` (22.9 MiB), unsigned. `cargo test --locked`
+in `src-tauri` passed 2 of 2. Driven through the real app window:
+
+- **Folder selection:** the native Open panel selected a local folder; both files were copied into the workspace and the file tree showed them.
+- **Static scan:** one High finding, CWE-95 (`eval` on a non-literal argument), 90% confidence, at `app.py:17`, shown with the rule id.
+- **PDF export:** the report rendered and the native print/save-as-PDF panel opened with a one-page preview. The PDF file itself was not saved: the print panel's PDF menu could not be driven, so saving stays unchecked.
+- **Clean shutdown:** quitting from the app menu stopped both `aisai-desktop` and the `aisai-server` sidecar; no process or socket remained.
+- **Reopening existing audits:** after a restart the audit, its file tree and its finding were restored.
+
+Not done: patch review and re-scan and the desktop model turn (the model server was offline, and a model API key must be entered by the user),
+the Linux, Windows and macOS x64 installs, Electron-era audit import, and signed updates. The Electron cutover stays open.

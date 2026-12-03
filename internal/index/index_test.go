@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -197,6 +198,31 @@ func TestOpenPreservesLegacyChunkIDs(t *testing.T) {
 }
 
 func TestIndex300FilesWithFixtureEmbeddings(t *testing.T) {
+	provider := &fakeProvider{}
+	checkIndex300Files(t, provider, "fixture-model")
+	if provider.callCount() == 0 {
+		t.Fatal("fixture provider did not receive an embedding request")
+	}
+}
+
+func TestIndex300FilesWithLiveOllama(t *testing.T) {
+	modelName := os.Getenv("AISAI_VERIFY_EMBED_MODEL")
+	if modelName == "" {
+		t.Skip("set AISAI_VERIFY_EMBED_MODEL to an installed local Ollama embedding model")
+	}
+	endpoint := os.Getenv("AISAI_VERIFY_OLLAMA_URL")
+	if endpoint == "" {
+		endpoint = "http://127.0.0.1:11434"
+	}
+	provider, err := llm.NewLoopbackOllama(llm.Options{URL: endpoint, EmbedModel: modelName})
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkIndex300Files(t, provider, modelName)
+}
+
+func checkIndex300Files(t *testing.T, provider llm.Provider, modelName string) {
+	t.Helper()
 	ix := openTestIndex(t)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
@@ -214,13 +240,12 @@ func TestIndex300FilesWithFixtureEmbeddings(t *testing.T) {
 	if err := ix.AddChunks("audit-300", chunks); err != nil {
 		t.Fatal(err)
 	}
-	provider := &fakeProvider{}
 	var embedded int
-	if err := ix.Embed(ctx, "audit-300", provider, "fixture-model", func(done, _ int) { embedded = done }); err != nil {
+	if err := ix.Embed(ctx, "audit-300", provider, modelName, func(done, _ int) { embedded = done }); err != nil {
 		t.Fatal(err)
 	}
-	if embedded != files || provider.callCount() == 0 {
-		t.Fatalf("embedded %d files in %d batches, want %d files", embedded, provider.callCount(), files)
+	if embedded != files {
+		t.Fatalf("embedded %d files, want %d files", embedded, files)
 	}
 	hits, _, err := ix.SearchInPath(ctx, "audit-300", "sample_299", "pkg/module_299.py", 5)
 	if err != nil || len(hits) == 0 || hits[0].Chunk.File != "pkg/module_299.py" {
@@ -230,7 +255,7 @@ func TestIndex300FilesWithFixtureEmbeddings(t *testing.T) {
 	if elapsed >= time.Minute {
 		t.Fatalf("indexing %d files took %s", files, elapsed)
 	}
-	t.Logf("parsed and indexed %d files with fixture embeddings in %s", files, elapsed)
+	t.Logf("parsed and indexed %d files with %s in %s", files, modelName, elapsed)
 }
 
 func TestEmbedBatchesAndCachesVectors(t *testing.T) {

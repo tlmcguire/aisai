@@ -284,10 +284,10 @@ func (p *OllamaProvider) chatPayload(req ChatRequest, stream bool) (*ollamaChatR
 		}
 		body.Format = raw
 	}
-	if req.Think {
-		think := true
-		body.Think = &think
-	}
+	// Thinking models reason by default; send an explicit false so a request
+	// that did not ask for thinking does not pay for it.
+	think := req.Think
+	body.Think = &think
 	if len(req.Tools) > 0 {
 		body.Tools = req.Tools
 	}

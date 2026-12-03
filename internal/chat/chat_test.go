@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/tlmcguire/aisai/internal/index"
 	"github.com/tlmcguire/aisai/internal/llm"
@@ -187,6 +188,50 @@ func TestAskExtractsCitations(t *testing.T) {
 	if cite.Symbol != "pkg.auth.login" {
 		t.Fatalf("citation symbol = %q", cite.Symbol)
 	}
+}
+
+func TestLiveOllamaChatCitesSource(t *testing.T) {
+	modelName := os.Getenv("AISAI_VERIFY_CHAT_MODEL")
+	if modelName == "" {
+		t.Skip("set AISAI_VERIFY_CHAT_MODEL to an installed local Ollama chat model")
+	}
+	endpoint := os.Getenv("AISAI_VERIFY_OLLAMA_URL")
+	if endpoint == "" {
+		endpoint = "http://127.0.0.1:11434"
+	}
+	var provider llm.Provider
+	if openAI := os.Getenv("AISAI_VERIFY_OPENAI_URL"); openAI != "" {
+		// An OpenAI-compatible server such as llama.cpp's llama-server.
+		provider = llm.NewOpenAICompat(llm.Options{URL: openAI, Model: modelName,
+			APIKey: os.Getenv("AISAI_VERIFY_OPENAI_KEY"), Timeout: 10 * time.Minute})
+	} else {
+		local, err := llm.NewLoopbackOllama(llm.Options{URL: endpoint, Model: modelName, Timeout: 10 * time.Minute})
+		if err != nil {
+			t.Fatal(err)
+		}
+		provider = local
+	}
+	chunk := safeChunk()
+	ix := buildIndex(t, []model.Chunk{chunk})
+	c := New(Deps{Index: ix, LLM: provider, Model: modelName, NumCtx: 8192})
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	defer cancel()
+	result, err := c.Ask(ctx, Request{
+		AuditID: "audit-1", Question: "Which function checks the password in pkg/auth.py?",
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(result.Answer, "check_password_hash") {
+		t.Fatalf("answer did not name check_password_hash: %q", result.Answer)
+	}
+	for _, citation := range result.Citations {
+		if citation.File == chunk.File && citation.Line == chunk.StartLine+1 {
+			t.Logf("%s answered with a citation to %s:%d", modelName, citation.File, citation.Line)
+			return
+		}
+	}
+	t.Fatalf("no citation pointed to the password check: %+v", result.Citations)
 }
 
 func TestAskPlacesCodeInUserRoleOnly(t *testing.T) {

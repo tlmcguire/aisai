@@ -1,7 +1,12 @@
-name: Verify Bandit parity and advisory coverage
+name: Verify benchmark and advisory workstreams
 
 on:
   workflow_dispatch:
+    inputs:
+      realvuln_paper:
+        description: Run the full RealVuln paper cohort with the static scanner
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -54,4 +59,25 @@ jobs:
         with:
           name: advisory-symbol-coverage
           path: ${{ runner.temp }}/osv-source/advisory-symbol-coverage.json
+          if-no-files-found: error
+
+  realvuln-paper:
+    if: inputs.realvuln_paper
+    name: RealVuln paper cohort
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: "1.26"
+      - name: Scan the pinned paper cohort
+        run: |
+          go run ./cmd/aisai-bench-external --corpus realvuln --realvuln-release paper-v1.0 \
+            --engine static --cache-dir "$RUNNER_TEMP/aisai-bench-cache" \
+            --out "$RUNNER_TEMP/realvuln-paper-aisai.json"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: realvuln-paper-aisai
+          path: ${{ runner.temp }}/realvuln-paper-aisai.json
           if-no-files-found: error

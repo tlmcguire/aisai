@@ -129,6 +129,8 @@ try {
       driver.kill();
       await Promise.race([stopped, pause(3000)]);
     }
-    await rm(root, { recursive: true, force: true });
+    // The app may still be flushing its GPU shader cache as it exits, which
+    // makes a single recursive remove race with ENOTEMPTY on Linux runners.
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 }

@@ -89,9 +89,13 @@ panel that answers questions about the package with clickable citations.
       turn (`TestAskQuarantinesTheInjectionCorpusBeforeModelAnswer`).
 - [x] Keyword search works while embeddings are still indexing
 - [x] Re-indexing an unchanged package takes no measurable time
-- [ ] Indexing a 300-file package completes in under 60 seconds on a laptop with a live embedding model.
+- [x] Indexing a 300-file package completes in under 60 seconds on a laptop with a live embedding model.
+      Verified 2026-12-02: `TestIndex300FilesWithLiveOllama` with `embeddinggemma` indexed 300 files in 12.1 s on an Apple M2, 8 GB.
       `TestIndex300FilesWithFixtureEmbeddings` parsed 300 files, stored and embedded their chunks,
       and verified retrieval in 52 ms on macOS arm64 with a fixture provider. A live model was unavailable.
+      Run `AISAI_VERIFY_EMBED_MODEL=embeddinggemma go test ./internal/index -run '^TestIndex300FilesWithLiveOllama$' -count=1 -v`
+      on a laptop with the embedding model installed. The test opens a fresh index and uses the
+      loopback-only Ollama provider. Set `AISAI_VERIFY_OLLAMA_URL` if the daemon uses a different port.
 
 ## Notes
 

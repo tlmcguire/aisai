@@ -80,7 +80,9 @@ detect → verify pipeline that produces triage-ready findings with patches.
 
 - [x] A scan produces findings with CWE, severity, and confidence populated
 - [x] A finding's proposed patch is a syntactically valid unified diff (where the model produces one)
-- [ ] The same package + model + prompt version produces identical findings across runs
+- [x] The same package + model + prompt version produces identical findings across runs
+      Verified 2026-12-02 on `qwen38-27b-std-q4km-32k` (Rio's llama.cpp server): two uncached runs matched on both live scan
+      fixtures. `qwen3-coder-next-80b-a3b` (no-think) did not match across runs, so repeatability is model-specific.
 - [x] Oversized chunks split without dropping lines. An indivisible prompt that cannot fit returns a budget error.
 - [x] Disabling the provider yields a clear, actionable error, not a crash
 - [x] The legacy app's `DISABLE_LLM` behavior is preserved as a first-class config option

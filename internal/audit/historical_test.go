@@ -111,6 +111,16 @@ func TestResolveHistoricalFallsBackWhenUndated(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// The audit remembers dated releases it has already seen, so an undated
+	// reread would reuse them. Forget them to test a registry that never dated
+	// anything.
+	audit, _ := m.audit(id)
+	audit.historicalEvidence.mu.Lock()
+	audit.historicalEvidence.releases = nil
+	audit.historicalEvidence.requirements = nil
+	audit.historicalEvidence.releaseCount, audit.historicalEvidence.requirementWeight = 0, 0
+	audit.historicalEvidence.mu.Unlock()
+
 	// The same audit, now against a registry without timestamps.
 	m.deps.Registries = registry.NewSet(registry.NewNPM(registry.NPMOptions{BaseURL: npmHistoryServer(t, true).URL}))
 	_, err := m.ResolveHistorical(context.Background(), id, time.Date(2021, 1, 1, 0, 0, 0, 0, time.UTC))

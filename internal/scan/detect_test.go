@@ -2,8 +2,11 @@ package scan
 
 import (
 	"context"
+	"os"
+	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/tlmcguire/aisai/internal/llm"
 	"github.com/tlmcguire/aisai/internal/model"
@@ -56,6 +59,86 @@ func sampleChunk() model.Chunk {
 		SymbolPath: "mod.run",
 		Content:    "def run(cmd):\n    os.system(cmd)\n    return cmd\n",
 	}
+}
+
+func TestLiveOllamaScanAndFix(t *testing.T) {
+	chunk := sampleChunk()
+	chunk.StartLine = 1
+	chunk.EndLine = 3
+	runLiveScanAndFix(t, chunk)
+}
+
+// realisticChunk shows an untrusted source reaching the sink, so a verifier
+// can confirm the flow. TestLiveOllamaScanAndFix keeps the bare three-line
+// fixture, where no source is visible.
+func realisticChunk() model.Chunk {
+	content := "from flask import request\nimport os\n\n\ndef run_command():\n    cmd = request.args[\"cmd\"]\n    os.system(cmd)\n    return \"ok\"\n"
+	return model.Chunk{
+		ID: "c2", File: "pkg/views.py", StartLine: 1, EndLine: 8,
+		Type: "function", SymbolPath: "views.run_command", Content: content,
+	}
+}
+
+func TestLiveOllamaScanAndFixWithSource(t *testing.T) {
+	runLiveScanAndFix(t, realisticChunk())
+}
+
+func runLiveScanAndFix(t *testing.T, chunk model.Chunk) {
+	t.Helper()
+	modelName := os.Getenv("AISAI_VERIFY_CHAT_MODEL")
+	if modelName == "" {
+		t.Skip("set AISAI_VERIFY_CHAT_MODEL to an installed local Ollama chat model")
+	}
+	endpoint := os.Getenv("AISAI_VERIFY_OLLAMA_URL")
+	if endpoint == "" {
+		endpoint = "http://127.0.0.1:11434"
+	}
+	var provider llm.Provider
+	if openAI := os.Getenv("AISAI_VERIFY_OPENAI_URL"); openAI != "" {
+		// An OpenAI-compatible server such as llama.cpp's llama-server.
+		provider = llm.NewOpenAICompat(llm.Options{URL: openAI, Model: modelName,
+			APIKey: os.Getenv("AISAI_VERIFY_OPENAI_KEY"), Timeout: 10 * time.Minute})
+	} else {
+		local, err := llm.NewLoopbackOllama(llm.Options{URL: endpoint, Model: modelName, Timeout: 10 * time.Minute})
+		if err != nil {
+			t.Fatal(err)
+		}
+		provider = local
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
+	defer cancel()
+
+	models := llm.NewModels(modelName, modelName, "", 8192, "")
+	scan := func() []model.Finding {
+		t.Helper()
+		// Each detector has a fresh response cache so both scans reach Ollama.
+		detector := NewDetectorWithModels(provider, models, models.NumCtx())
+		findings, err := detector.DetectAndVerify(ctx, chunk)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return findings
+	}
+	first, second := scan(), scan()
+	if !reflect.DeepEqual(first, second) {
+		t.Errorf("%s produced different findings across uncached runs (%d and %d)", modelName, len(first), len(second))
+	}
+	t.Logf("%s returned %d findings: %+v", modelName, len(first), first)
+	for _, finding := range first {
+		if finding.CWE == "" || !finding.Severity.Valid() || finding.Confidence <= 0 || !finding.Verified {
+			continue
+		}
+		fix, err := ProposeFix(ctx, provider, modelName, models.NumCtx(), finding, chunk.Content)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if fix == nil || fix.Unified == "" {
+			t.Fatal("the model did not propose a valid patch")
+		}
+		t.Logf("%s returned %d findings and a validated patch for %s", modelName, len(first), finding.CWE)
+		return
+	}
+	t.Fatal("no verified finding with a CWE, severity and confidence")
 }
 
 func TestDetectParsesFindings(t *testing.T) {
