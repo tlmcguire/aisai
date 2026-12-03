@@ -408,7 +408,12 @@ Body: `{"offline": false}`. Fetches advisories for the audit's packages and
 records them against the packages, so the dependency graph reports
 `vulnCount` and `maxSeverity` per node.
 
-Returns `{"advisories": [ /* model.Advisory[] */ ], "mode": "online"}`.
+Returns `{"advisories": [ /* model.Advisory[] */ ], "mode": "online", "fetched": true,
+"checked": 3, "failed": [], "complete": true}`.
+
+`failed` lists the PURLs whose lookup could not be answered, for example when the
+source is unreachable. `complete` is false when `failed` is not empty. An empty
+`advisories` list with `complete: false` means "unknown", not "no advisories".
 
 The `offline` field is accepted for compatibility. The effective mode is fixed
 when the advisory client is constructed (`AISAI_OSV_DB` / `AISAI_ADVISORY_OFFLINE`),
