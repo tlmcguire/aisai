@@ -34,7 +34,12 @@
       "../electron/resources/icon.png",
       "../electron/resources/icon.icns",
       "../electron/resources/icon.ico"
-    ]
+    ],
+    "windows": {
+      "wix": {
+        "version": "0.9.0"
+      }
+    }
   },
   "plugins": {
     "updater": {
