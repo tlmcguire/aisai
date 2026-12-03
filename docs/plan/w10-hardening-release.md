@@ -92,11 +92,13 @@ the signed staging upgrade are deferred. They remain prerequisites for the publi
 
 ## Acceptance criteria
 
-- [ ] The app runs with **no network egress** (offline OSV DB, local Ollama).
+- [x] The app runs with **no network egress** (offline OSV DB, local Ollama).
       The `AISAI_OFFLINE=1` profile passed the local static audit and snapshot advisory flow
       with zero outbound requests. `AISAI_OFFLINE_OLLAMA=1` explicitly permits a loopback-only
       provider. The tests cover endpoint validation, refusal of redirects and proxies, and the
-      offline route allowlist. A live desktop run with cloud features disabled in Ollama remains open.
+      offline route allowlist. On 2026-12-03 the published `v0.9.0-rc.2` macOS arm64 bundle ran
+      under a macOS sandbox that denies all non-loopback network access (see "2026-12-03 packaged
+      no-egress run" below). Scope: one platform, a short run, and no model turn.
 - [ ] No known-vulnerable dependency in the shipped build — `govulncheck` and `npm audit` gate
       every commit, but no audit result is recorded for a *shipped* artifact, because no
       artifact has been signed and published.
@@ -252,3 +254,29 @@ What changed:
 
 Not carried over: the Playwright audit-flow and live-diagnostics scenarios. The packaged-window smoke
 (`scripts/smoke-tauri.mjs`) is the remaining end-to-end check.
+
+### 2026-12-03 packaged no-egress run (`v0.9.0-rc.2`, macOS arm64)
+
+Downloaded `AISAI_0.9.0-rc.2_aarch64.dmg` from the prerelease; its SHA-256 matched `SHA256SUMS.txt`.
+The app is ad-hoc signed. A `sandbox-exec` profile denied all non-loopback outbound network access
+(`deny network-outbound (remote ip)` and `(remote tcp)`); a `curl` to `api.osv.dev` under the same
+profile failed with exit 7 while the same request outside it succeeded.
+
+- The bundled sidecar (`aisai-server`, reports `0.9.0-rc.2`, commit `2007abd`) started with
+  `AISAI_OFFLINE` unset, answered `/api/health`, and finished a local-folder audit from the lockfile.
+- A refresh of advisories could not reach OSV. It returned `complete: false` with all three packages
+  in `failed` (the response fields added in PR 22), not a clean empty list.
+- The whole app (`aisai-desktop`) launched under the same profile, loaded its window, spawned the
+  sidecar and made its API calls (`/api/audits`, `/api/providers`, `/api/config`). After it was
+  quit, neither the app nor the sidecar was left running.
+
+Not covered: Linux and Windows; a run longer than about ten seconds or any click-through of the UI;
+a model turn; and what the app attempted to send, since the sandbox blocks it rather than recording it.
+
+`govulncheck -mode=binary` on the shipped sidecar of `v0.9.0-rc.2` found no vulnerabilities (go1.26.11).
+`npm audit` on production dependencies of the renderer found none. The Rust crates were not scanned
+(`cargo-audit` was not installed) and Dependabot alert 59 (`glib`, medium, Linux only) is open
+upstream-blocked, so the "no known-vulnerable dependency in the shipped build" item stays open.
+
+`v0.9.0-rc.3` is the first release with the installer allow-list and the per-platform SBOMs (Go
+sidecar, Rust shell and renderer): 31 assets, published as a prerelease with v0.8.0 still the latest.
