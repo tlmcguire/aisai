@@ -204,6 +204,22 @@ and GitHub/`codeload` DNS lookups timed out, so the 300-file embedding check, th
 paper cohort and the push were not run. W4/W5/W9 live checks stay open until a
 structured-output-capable chat model (e.g. `qwen3.5:4b`) and `embeddinggemma` are installed.
 
+**2026-12-02 live results.** `embeddinggemma` (Ollama): `TestIndex300FilesWithLiveOllama`
+indexed 300 files in 12.1 s (limit 60 s) on an Apple M2 with 8 GB. Ollama on that machine
+could not finish the chat or scan checks: `qwen3.5:4b` (mlx runner) has no structured
+output, and `qwen3:4b` and `llama3.1:8b` were too slow or got the server killed. The tests
+then ran against Rio's shared llama.cpp server (OpenAI-compatible, set with
+`AISAI_VERIFY_OPENAI_URL`, `AISAI_VERIFY_OPENAI_KEY` and `AISAI_VERIFY_CHAT_MODEL`):
+
+| Model | Chat cites `check_password_hash` | Scan and fix |
+|---|---|---|
+| `qwen38-27b-std-q4km-32k` | pass (141 s, `pkg/auth.py:11`) | fail: two runs matched, CWE-78 high found, verifier left it unverified |
+| `qwen3-coder-next-80b-a3b-std-udq4kxl-64k-x2-nothink` | pass (19 s, `pkg/auth.py:11`) | fail: two runs differed, finding unverified |
+
+The chat acceptance check is met. The scan acceptance check is **not met**: the
+detector finds the injection, but the verifier cannot confirm it on the three-line fixture
+(no untrusted source is visible), so no patch is requested. W4 and W6 live checks stay open.
+
 ## Risks
 
 Tracked in detail in [`decisions.md`](decisions.md#risks). Highest three:

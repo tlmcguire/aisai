@@ -70,9 +70,17 @@ func TestLiveOllamaScanAndFix(t *testing.T) {
 	if endpoint == "" {
 		endpoint = "http://127.0.0.1:11434"
 	}
-	provider, err := llm.NewLoopbackOllama(llm.Options{URL: endpoint, Model: modelName, Timeout: 10 * time.Minute})
-	if err != nil {
-		t.Fatal(err)
+	var provider llm.Provider
+	if openAI := os.Getenv("AISAI_VERIFY_OPENAI_URL"); openAI != "" {
+		// An OpenAI-compatible server such as llama.cpp's llama-server.
+		provider = llm.NewOpenAICompat(llm.Options{URL: openAI, Model: modelName,
+			APIKey: os.Getenv("AISAI_VERIFY_OPENAI_KEY"), Timeout: 10 * time.Minute})
+	} else {
+		local, err := llm.NewLoopbackOllama(llm.Options{URL: endpoint, Model: modelName, Timeout: 10 * time.Minute})
+		if err != nil {
+			t.Fatal(err)
+		}
+		provider = local
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
 	defer cancel()
@@ -95,6 +103,7 @@ func TestLiveOllamaScanAndFix(t *testing.T) {
 	if !reflect.DeepEqual(first, second) {
 		t.Errorf("%s produced different findings across uncached runs (%d and %d)", modelName, len(first), len(second))
 	}
+	t.Logf("%s returned %d findings: %+v", modelName, len(first), first)
 	for _, finding := range first {
 		if finding.CWE == "" || !finding.Severity.Valid() || finding.Confidence <= 0 || !finding.Verified {
 			continue
