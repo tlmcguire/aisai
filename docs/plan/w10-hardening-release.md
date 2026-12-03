@@ -274,9 +274,14 @@ Not covered: Linux and Windows; a run longer than about ten seconds or any click
 a model turn; and what the app attempted to send, since the sandbox blocks it rather than recording it.
 
 `govulncheck -mode=binary` on the shipped sidecar of `v0.9.0-rc.2` found no vulnerabilities (go1.26.11).
-`npm audit` on production dependencies of the renderer found none. The Rust crates were not scanned
-(`cargo-audit` was not installed) and Dependabot alert 59 (`glib`, medium, Linux only) is open
-upstream-blocked, so the "no known-vulnerable dependency in the shipped build" item stays open.
+`npm audit` on production dependencies of the renderer found none. `cargo audit` on
+`src-tauri/Cargo.lock` (546 crates, RustSec database of 2026-12-03) found 0 vulnerabilities and 7
+warnings: `chrono`, `proc-macro-error`, `zbus_names`, `zvariant` and `zvariant_derive` are unmaintained,
+`glib` 0.18.5 is unsound (RUSTSEC-2024-0429, the same finding as Dependabot alert 59, Linux only) and
+`pin-project-lite` 0.2.18 was yanked (moved to 0.2.19 in a separate change). None of the others has a
+fix available from this repo, because the Tauri and GTK3 bindings pin them. The "no known-vulnerable
+dependency in the shipped build" item stays open for the `glib` finding, and because the scans ran on
+the source tree and the Go binary, not on a Rust binary audit of the shipped app.
 
 `v0.9.0-rc.3` is the first release with the installer allow-list and the per-platform SBOMs (Go
 sidecar, Rust shell and renderer): 31 assets, published as a prerelease with v0.8.0 still the latest.
