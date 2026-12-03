@@ -213,3 +213,17 @@ used to have none.
 - *The lint gate suppresses findings in other workstreams' files.* `.golangci.yml` excludes
   them by path, with the list enumerated in `docs/RELEASE.md`. No `//nolint` was added and no
   linter was disabled wholesale.
+
+### 2026-12-02 unsigned Tauri desktop check (macOS arm64, Apple M2)
+
+Build: `make package` produced `AISAI.app` 0.8.0 (68.9 MiB) and `AISAI_0.8.0_aarch64.dmg` (22.9 MiB), unsigned. `cargo test --locked`
+in `src-tauri` passed 2 of 2. Driven through the real app window:
+
+- **Folder selection:** the native Open panel selected a local folder; both files were copied into the workspace and the file tree showed them.
+- **Static scan:** one High finding, CWE-95 (`eval` on a non-literal argument), 90% confidence, at `app.py:17`, shown with the rule id.
+- **PDF export:** the report rendered and the native print/save-as-PDF panel opened with a one-page preview. The PDF file itself was not saved: the print panel's PDF menu could not be driven, so saving stays unchecked.
+- **Clean shutdown:** quitting from the app menu stopped both `aisai-desktop` and the `aisai-server` sidecar; no process or socket remained.
+- **Reopening existing audits:** after a restart the audit, its file tree and its finding were restored.
+
+Not done: patch review and re-scan and the desktop model turn (the model server was offline, and a model API key must be entered by the user),
+the Linux, Windows and macOS x64 installs, Electron-era audit import, and signed updates. The Electron cutover stays open.
