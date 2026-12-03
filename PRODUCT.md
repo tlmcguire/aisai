@@ -6,7 +6,7 @@
 
 web
 
-The interface is web technology (TypeScript, CSS) running in an Electron desktop shell for macOS, Windows and Linux. Its design language is shared across the three systems; only the window chrome adapts to each (inset traffic lights on macOS, a controls overlay on Windows and Linux).
+The interface is web technology (TypeScript, CSS) running in a Tauri desktop shell for macOS, Windows and Linux. Its design language is shared across the three systems; only the window chrome adapts to each (inset traffic lights on macOS, a controls overlay on Windows and Linux).
 
 ## Users
 
@@ -52,7 +52,7 @@ Agents reach the same workflow through 20 MCP tools.
 
 - **Languages:** Python has the full rule set, with taint and scope tracking. JavaScript, TypeScript, TSX, Go, Rust, Java, C#, Ruby, C, C++, PHP, Scala and shell scripts get heuristic pattern rules that do not follow data flow.
 - **Providers:** local servers (Ollama, vLLM, llama.cpp, LM Studio) or hosted services with the user's own key (OpenAI, Anthropic, Gemini, OpenRouter, Groq, Mistral). The provider can be switched without a restart. Keys live in the OS keychain and are never written to the config file.
-- **Architecture:** the Go backend (`cmd/aisai-server`) runs as a sidecar of the Electron app. It talks over a Unix socket, never the network. The renderer reaches it only through a narrow preload bridge with an allowlist of API paths.
+- **Architecture:** the Go backend (`cmd/aisai-server`) runs as a sidecar of the Tauri app. It talks over a Unix socket, never the network. The renderer reaches it only through a narrow IPC bridge with an allowlist of API paths.
 - **Terminology:**
   - *audit*: one run over a package or folder;
   - *finding*: an issue with a severity, a CWE, a confidence and a triage state (open, confirmed, suppressed, fixed);
@@ -64,12 +64,12 @@ Agents reach the same workflow through 20 MCP tools.
 ## Brand Commitments
 
 - The name is **AISAI**. The toolbar shows the wordmark in lowercase.
-- The mark is the letter A drawn as a syntax tree: a root node, two branches and one flagged leaf (the finding). Its sources are in `electron/resources/brand/` and `electron/src/lib/logo.ts`.
+- The mark is the letter A drawn as a syntax tree: a root node, two branches and one flagged leaf (the finding). Its sources are in `ui/resources/brand/` and `ui/src/lib/logo.ts`.
 
 ## Evidence on Hand
 
 - Benchmark data and notebooks are in `bench/` (`bench/baseline_metrics.json`, `bench/data1551redacted.csv`), with the method in `docs/BENCHMARKING.md` and `docs/BENCHMARKING-EXTERNAL.md`.
-- Golden test fixtures are in `internal/audit/testdata/golden/`, and the end-to-end fixture package is in `electron/e2e/fixtures/`.
+- Golden test fixtures are in `internal/audit/testdata/golden/`.
 - There are no customers, testimonials, press or published accuracy claims. Future work must not invent them.
 
 ## Product Principles
@@ -82,6 +82,6 @@ Agents reach the same workflow through 20 MCP tools.
 
 ## Accessibility & Inclusion
 
-- Every text pair meets WCAG 2.1 AA contrast. The measured pairs are recorded in `electron/src/styles/tokens.css`; the legacy app shipped unreadable white-on-white tabs.
+- Every text pair meets WCAG 2.1 AA contrast. The measured pairs are recorded in `ui/src/styles/tokens.css`; the legacy app shipped unreadable white-on-white tabs.
 - Every control is keyboard reachable: the trees use roving focus and arrow keys, and the pane resizers move with the arrow keys.
 - All motion respects reduced-motion settings.

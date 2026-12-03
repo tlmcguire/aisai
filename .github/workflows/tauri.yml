@@ -5,7 +5,7 @@ on:
     paths:
       - ".github/workflows/tauri.yml"
       - "src-tauri/**"
-      - "electron/**"
+      - "ui/**"
       - "cmd/aisai-server/**"
       - "internal/**"
       - "scripts/smoke-tauri.mjs"
@@ -57,7 +57,7 @@ jobs:
         with:
           node-version: "24"
           cache: npm
-          cache-dependency-path: electron/package-lock.json
+          cache-dependency-path: ui/package-lock.json
       - name: Install Linux WebView and packaging dependencies
         if: runner.os == 'Linux'
         run: |
@@ -74,7 +74,7 @@ jobs:
         if: runner.os == 'Windows'
         shell: msys2 {0}
         run: cygpath -w /ucrt64/bin >> "$GITHUB_PATH"
-      - run: npm ci --prefix electron
+      - run: npm ci --prefix ui
       - run: rustup update stable
       - run: cargo install tauri-cli --version "^2" --locked
       - run: make test-tauri

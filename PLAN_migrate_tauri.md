@@ -6,8 +6,10 @@ the remaining release work.
 
 ## Implementation status
 
-- `make dev` and `make package` select Tauri. `make dev-electron` and `make package-electron`
-  retain the legacy host during verification. The renderer remains in `electron/src`.
+- **Cutover done (2026-12-03):** the Electron host, its packaging and its end-to-end suite were
+  removed, the renderer now lives in `ui/`, and `release.yml` publishes the Tauri bundles. The text
+  below is the original plan and still names `electron/` paths.
+- `make dev` and `make package` select Tauri.
 - The Go sidecar uses its private stdout pipe for events. HTTP requests use a Unix socket or
   authenticated loopback TCP. Folder approvals for Tauri come from native picks and native
   drops, and no renderer command accepts a path to approve.

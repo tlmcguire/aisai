@@ -18,7 +18,7 @@ Tracking for the AISAI desktop app and Go backend.
 **13 workstream items and 3 dashboard checks remain open**. W0 closed after the Tauri
 development launcher passed in CI. Unsigned desktop verification can continue.
 Release signing and the signed staging upgrade are deferred. W10 tracks the
-remaining checks for the public cutover from Electron to Tauri. W16 has
+remaining checks after the Electron host was removed (2026-12-03). W16 has
 published release fixtures and live audit evidence for all five new ecosystems. The Bandit
 parity gate passed on both severity thresholds, and W11's survey measured structured symbol
 and module coverage in 200 public advisories. The native

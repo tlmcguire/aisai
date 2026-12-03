@@ -2,19 +2,20 @@ name: Release
 
 # The release pipeline.
 #
-# It builds the desktop app for every supported platform and publishes the
-# artifacts to the GitHub release.
+# It builds the Tauri desktop app (src-tauri) with the Go sidecar
+# (aisai-server) bundled inside it, for every supported platform, and
+# publishes the bundles to the GitHub release: .dmg on macOS, .deb, .rpm and
+# .AppImage on Linux, .msi and the NSIS .exe on Windows.
 #
-# Every platform builds its own sidecar. The Go backend needs cgo, because
-# the tree-sitter grammars are C, and a binary built on one platform does
-# not run on another. The macOS job builds both architectures and joins
-# them into one universal binary, because the app bundle carries a single
-# sidecar.
+# Every platform builds on its own runner, because the Go backend needs cgo
+# (the tree-sitter grammars are C) and a binary built on one platform does
+# not run on another. macOS is built natively on arm64 and x64 runners; the
+# sidecar is bundled as a Tauri external binary named for the target triple.
 #
-# A release is signed when it is started by hand with the signed option,
-# and unsigned otherwise. The signing identities do not exist in this
-# repository yet, so an unsigned release is what the pipeline can publish
-# today; see docs/RELEASE.md for the secrets that turn it into a signed one.
+# The release is unsigned. Signing, notarisation and the signed updater are
+# deferred: the signed candidates are built by running the "Tauri desktop"
+# workflow by hand with its signed option, and docs/RELEASE.md lists the
+# secrets and variables that path needs.
 on:
   push:
     tags:
@@ -24,10 +25,6 @@ on:
       version:
         description: "the version to release (without the leading v)"
         required: true
-      signed:
-        description: "sign and notarise the artifacts (needs the signing secrets)"
-        type: boolean
-        default: false
 
 permissions:
   contents: write
@@ -47,7 +44,6 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.version.outputs.version }}
-      signed: ${{ steps.version.outputs.signed }}
     steps:
       - uses: actions/checkout@v7
 
@@ -65,14 +61,11 @@ jobs:
         id: version
         run: |
           version="${GITHUB_REF_NAME#v}"
-          signed=false
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             version="${{ github.event.inputs.version }}"
-            signed=${{ inputs.signed }}
           fi
           version="${version#v}"
           echo "version=${version}" >> "$GITHUB_OUTPUT"
-          echo "signed=${signed}" >> "$GITHUB_OUTPUT"
 
       - name: Build the backend
         run: |
@@ -97,15 +90,9 @@ jobs:
   # ---------------------------------------------------------------------
   # The desktop app, one job per platform.
   #
-  # The architecture is passed to electron-builder explicitly, so each
-  # runner produces only the artifacts it is meant to produce.
-  #
-  # macOS builds both architectures in one job on purpose: electron-builder
-  # writes a single update metadata file (latest-mac.yml) for macOS, and
-  # two jobs building the two architectures would overwrite each other's
-  # copy of it. Linux does not have that problem — its metadata file
-  # carries the architecture in the name — and it has to be split anyway,
-  # because an arm64 AppImage cannot be built on an x64 runner.
+  # The matrix is the same set of runners the "Tauri desktop" workflow
+  # verifies on every pull request, so a release builds on exactly what CI
+  # has already proved.
   # ---------------------------------------------------------------------
   desktop:
     name: Desktop (${{ matrix.platform }})
@@ -115,31 +102,35 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - platform: macos
+          - platform: macos-arm64
             os: macos-latest
-            target: --mac
-            archs: --x64 --arm64
-            sidecar: aisai-server
+          - platform: macos-x64
+            os: macos-15-intel
           - platform: linux-amd64
-            os: ubuntu-latest
-            target: --linux
-            archs: --x64
-            sidecar: aisai-server
+            os: ubuntu-24.04
           - platform: linux-arm64
             os: ubuntu-24.04-arm
-            target: --linux
-            archs: --arm64
-            sidecar: aisai-server
           - platform: windows-amd64
             os: windows-latest
-            target: --win
-            archs: --x64
-            sidecar: aisai-server.exe
     defaults:
       run:
         shell: bash
     steps:
       - uses: actions/checkout@v7
+
+      # The Tauri configuration carries the version the bundles are named
+      # with, so a tag that does not match it would publish bundles that
+      # disagree with the release.
+      - name: Check the version
+        env:
+          VERSION: ${{ needs.backend.outputs.version }}
+        run: |
+          set -euo pipefail
+          declared=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          if [ "${declared}" != "${VERSION}" ]; then
+            echo "::error::src-tauri/tauri.conf.json declares ${declared}, but the release is ${VERSION}"
+            exit 1
+          fi
 
       - uses: actions/setup-go@v7
         with:
@@ -148,227 +139,92 @@ jobs:
 
       - uses: actions/setup-node@v7
         with:
-          node-version: ${{ env.NODE_VERSION }}
+          node-version: "24"
           cache: npm
-          cache-dependency-path: electron/package-lock.json
+          cache-dependency-path: ui/package-lock.json
 
-      - name: Install dependencies
-        run: npm ci --prefix electron
-
-      - name: Stamp the build
-        id: stamp
+      - name: Install Linux WebView and packaging dependencies
+        if: runner.os == 'Linux'
         run: |
-          set -euo pipefail
-          echo "ldflags=-X github.com/tlmcguire/aisai/internal/version.Version=${{ needs.backend.outputs.version }} -X github.com/tlmcguire/aisai/internal/version.Commit=${GITHUB_SHA} -X github.com/tlmcguire/aisai/internal/version.Date=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libdbus-1-dev patchelf
 
-      # The tree-sitter grammars are C, so the backend is built with cgo
-      # and needs a C compiler for its own architecture. The runner image
-      # ships one for Linux (gcc) and macOS (the Xcode command line tools);
-      # Windows needs MinGW-w64.
-      - name: Install the C toolchain
-        run: |
-          set -euo pipefail
-          case "${{ matrix.platform }}" in
-            linux-*)
-              sudo apt-get update
-              sudo apt-get install -y --no-install-recommends build-essential
-              ;;
-            macos)
-              # The Xcode command line tools provide the compiler. They are
-              # preinstalled on the runner image.
-              if ! xcode-select -p >/dev/null 2>&1; then
-                sudo xcode-select --install || true
-              fi
-              ;;
-            windows-*)
-              # MinGW-w64 provides the gcc that cgo drives on Windows. The
-              # install is a no-op when the image already has it, and it
-              # reports that with a status code that is not an error.
-              choco install mingw --yes --no-progress || true
-              echo "C:\\mingw64\\bin" >> "$GITHUB_PATH"
-              echo "CC=gcc" >> "$GITHUB_ENV"
-              ;;
-          esac
+      # The tree-sitter grammars are C, so the sidecar is built with cgo.
+      # macOS has the Xcode command line tools and Linux has gcc from
+      # build-essential; Windows needs MinGW-w64.
+      - name: Install the Windows C toolchain
+        if: runner.os == 'Windows'
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          install: mingw-w64-ucrt-x86_64-gcc
+          path-type: inherit
 
-      - name: Verify the C toolchain
-        run: |
-          set -euo pipefail
-          if [ "${{ matrix.platform }}" = "windows-amd64" ]; then
-            gcc --version
-          elif [ "${{ matrix.platform }}" = "macos" ]; then
-            xcode-select -p
-            cc --version
-          else
-            gcc --version
-          fi
+      - name: Add the Windows C compiler to PATH
+        if: runner.os == 'Windows'
+        shell: msys2 {0}
+        run: cygpath -w /ucrt64/bin >> "$GITHUB_PATH"
 
-      - name: Build the macOS sidecar
-        if: matrix.platform == 'macos'
+      - run: npm ci --prefix ui
+      - run: rustup update stable
+      - run: cargo install tauri-cli --version "^2" --locked
+
+      # Builds the stamped sidecar into src-tauri/binaries, then the
+      # renderer and the bundles (make package).
+      - name: Build the app bundles
         env:
-          GOOS: darwin
-        run: |
-          set -euo pipefail
-          mkdir -p electron/build/sidecar electron/build/tmp
-          # Both architectures are built and joined into one universal
-          # binary, because the app bundle carries a single sidecar.
-          for arch in amd64 arm64; do
-            CGO_ENABLED=1 GOARCH="$arch" go build \
-              -ldflags "${{ steps.stamp.outputs.ldflags }}" \
-              -o "electron/build/tmp/aisai-server-$arch" ./cmd/aisai-server
-          done
-          lipo -create -output electron/build/sidecar/aisai-server \
-            electron/build/tmp/aisai-server-amd64 \
-            electron/build/tmp/aisai-server-arm64
-          lipo -info electron/build/sidecar/aisai-server
-
-      - name: Build the Linux sidecar
-        if: startsWith(matrix.platform, 'linux-')
-        run: |
-          set -euo pipefail
-          mkdir -p electron/build/sidecar
-          CGO_ENABLED=1 go build \
-            -ldflags "${{ steps.stamp.outputs.ldflags }}" \
-            -o electron/build/sidecar/aisai-server ./cmd/aisai-server
-
-      - name: Build the Windows sidecar
-        if: matrix.platform == 'windows-amd64'
-        run: |
-          set -euo pipefail
-          mkdir -p electron/build/sidecar
-          CGO_ENABLED=1 go build \
-            -ldflags "${{ steps.stamp.outputs.ldflags }}" \
-            -o electron/build/sidecar/aisai-server.exe ./cmd/aisai-server
+          VERSION: ${{ needs.backend.outputs.version }}
+        run: make package VERSION="${VERSION}" COMMIT="${GITHUB_SHA}"
 
       - name: Write the SBOM of this build
+        env:
+          VERSION: ${{ needs.backend.outputs.version }}
         run: |
           set -euo pipefail
-          mkdir -p electron/sbom
+          sidecar=$(find src-tauri/binaries -type f -name 'aisai-server-*' | head -n 1)
+          test -n "${sidecar}"
+          mkdir -p sbom
           go run ./cmd/aisai-sbom \
-            --binary "electron/build/sidecar/${{ matrix.sidecar }}" \
-            --app-version "${{ needs.backend.outputs.version }}" \
+            --binary "${sidecar}" \
+            --app-version "${VERSION}" \
             --app-commit "${GITHUB_SHA}" \
-            --both --out-dir electron/sbom
+            --both --out-dir sbom
           # The names are prefixed with the platform, because the release
           # holds the SBOM of every platform.
-          cd electron/sbom
+          cd sbom
           for file in *.json; do
             [ -e "$file" ] || continue
             mv "$file" "${{ matrix.platform }}-$file"
           done
           ls -l
 
-      # A signed release needs every credential the target needs. An
-      # unsigned release needs none, so it is published as it is.
-      - name: Check the release configuration
-        id: signing
-        env:
-          SIGNED: ${{ github.event_name == 'workflow_dispatch' && inputs.signed || false }}
-          AISAI_UPDATE_FEED_URL: ${{ secrets.AISAI_UPDATE_FEED_URL }}
-          CSC_LINK: ${{ secrets.MAC_CSC_LINK }}
-          CSC_KEY_PASSWORD: ${{ secrets.MAC_CSC_KEY_PASSWORD }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-          WIN_CSC_LINK: ${{ secrets.WINDOWS_CSC_LINK }}
-          WIN_CSC_KEY_PASSWORD: ${{ secrets.WINDOWS_CSC_KEY_PASSWORD }}
-          WINDOWS_PUBLISHER_NAME: ${{ secrets.WINDOWS_PUBLISHER_NAME }}
-        run: |
-          set -euo pipefail
-          if [ "${SIGNED}" != "true" ]; then
-            echo "signed=false" >> "$GITHUB_OUTPUT"
-            echo "The artifacts are built without a signature."
-            exit 0
-          fi
-          missing=0
-          case "${{ matrix.platform }}" in
-            macos)
-              for name in CSC_LINK CSC_KEY_PASSWORD APPLE_ID APPLE_APP_SPECIFIC_PASSWORD APPLE_TEAM_ID; do
-                if [ -z "${!name:-}" ]; then
-                  echo "::error::the ${name} secret is not set; the macOS build cannot be signed and notarised"
-                  missing=1
-                fi
-              done
-              ;;
-            windows-*)
-              for name in WIN_CSC_LINK WIN_CSC_KEY_PASSWORD WINDOWS_PUBLISHER_NAME; do
-                if [ -z "${!name:-}" ]; then
-                  echo "::error::the ${name} secret is not set; the Windows build cannot be signed"
-                  missing=1
-                fi
-              done
-              ;;
-          esac
-          if [ -z "${AISAI_UPDATE_FEED_URL:-}" ]; then
-            echo "::error::the AISAI_UPDATE_FEED_URL secret is not set; a signed release needs a signed update feed"
-            missing=1
-          fi
-          if [ "${missing}" -ne 0 ]; then
-            echo "::error::a signed release needs the signing credentials; run the release again without the signed option"
-            exit 1
-          fi
-          echo "signed=true" >> "$GITHUB_OUTPUT"
-
-      - name: Build and package the app
-        working-directory: electron
-        env:
-          AISAI_RELEASE: "1"
-          AISAI_RELEASE_UNSIGNED: ${{ steps.signing.outputs.signed == 'false' && '1' || '' }}
-          AISAI_BUILD_TARGET: ${{ matrix.platform }}
-          AISAI_UPDATE_FEED_URL: ${{ secrets.AISAI_UPDATE_FEED_URL }}
-          CSC_LINK: ${{ secrets.MAC_CSC_LINK }}
-          CSC_KEY_PASSWORD: ${{ secrets.MAC_CSC_KEY_PASSWORD }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-          WIN_CSC_LINK: ${{ secrets.WINDOWS_CSC_LINK }}
-          WIN_CSC_KEY_PASSWORD: ${{ secrets.WINDOWS_CSC_KEY_PASSWORD }}
-          WINDOWS_PUBLISHER_NAME: ${{ secrets.WINDOWS_PUBLISHER_NAME }}
-          # An unsigned build must not look for a signing identity: the
-          # runners have none, and electron-builder would otherwise fail
-          # with an unhelpful message.
-          CSC_IDENTITY_AUTO_DISCOVERY: ${{ steps.signing.outputs.signed == 'true' && 'true' || 'false' }}
-        run: |
-          set -euo pipefail
-          npm run build
-          if [ "${{ steps.signing.outputs.signed }}" = "true" ]; then
-            node .github/run-builder.mjs ${{ matrix.target }} ${{ matrix.archs }} --release
-          else
-            node .github/run-builder.mjs ${{ matrix.target }} ${{ matrix.archs }} --release --unsigned
-          fi
-
-      # electron-builder names the update metadata itself (latest.yml,
-      # latest-mac.yml, latest-linux.yml and latest-linux-arm64.yml), and the
-      # installed app looks for exactly those names in the release, so none
-      # of them is renamed.
-
-      # The output directory of electron-builder holds the unpacked
-      # application directories as well. They are build output, they are
-      # large, and they are not something to publish: only the
-      # distributables are collected.
+      # The bundle directory also holds the unpacked application and build
+      # intermediates. Only the distributables are collected.
       - name: Collect the artifacts
         run: |
           set -euo pipefail
-          mkdir -p electron/dist
-          cd electron/release
-          find . -maxdepth 1 -type f \
-            \( -name '*.dmg' -o -name '*.zip' -o -name '*.exe' -o -name '*.AppImage' \
-               -o -name '*.deb' -o -name '*.blockmap' -o -name 'latest*.yml' \) \
-            -exec mv {} ../dist/ \;
-          ls -l ../dist
+          mkdir -p dist
+          find src-tauri/target/release/bundle -type f \
+            \( -name '*.dmg' -o -name '*.deb' -o -name '*.rpm' -o -name '*.AppImage' \
+               -o -name '*.msi' -o -path '*/nsis/*.exe' \) \
+            -exec cp {} dist/ \;
+          ls -l dist
+          test -n "$(ls -A dist)"
 
       - name: Upload the artifacts
         uses: actions/upload-artifact@v7
         with:
           name: desktop-${{ matrix.platform }}
-          path: electron/dist/
+          path: dist/
           if-no-files-found: error
 
       - name: Upload the SBOM
         uses: actions/upload-artifact@v7
         with:
           name: sbom-${{ matrix.platform }}
-          path: electron/sbom/
+          path: sbom/
           if-no-files-found: error
+
   # ---------------------------------------------------------------------
   # The release itself.
   # ---------------------------------------------------------------------
@@ -415,7 +271,6 @@ jobs:
       - name: Write the release notes
         env:
           VERSION: ${{ needs.backend.outputs.version }}
-          SIGNED: ${{ needs.backend.outputs.signed }}
         run: |
           set -euo pipefail
           {
@@ -423,11 +278,7 @@ jobs:
             echo
             echo "The desktop app for Windows, macOS and Linux."
             echo
-            if [ "${SIGNED}" = "true" ]; then
-              echo "The artifacts are signed and notarised."
-            else
-              echo "The artifacts are not signed, so macOS and Windows ask before they run them."
-            fi
+            echo "The artifacts are not signed, so macOS and Windows ask before they run them."
             echo
             echo "### The app"
             echo
@@ -436,9 +287,9 @@ jobs:
             for file in artifacts/*; do
               name="$(basename "${file}")"
               case "${name}" in
-                *-mac-*) platform="macOS" ;;
-                *-win-*) platform="Windows" ;;
-                *-linux-*) platform="Linux" ;;
+                *.dmg) platform="macOS" ;;
+                *.msi|*.exe) platform="Windows" ;;
+                *.deb|*.rpm|*.AppImage) platform="Linux" ;;
                 *) continue ;;
               esac
               printf '| `%s` | %s |\n' "${name}" "${platform}"

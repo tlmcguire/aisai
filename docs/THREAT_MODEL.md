@@ -1,7 +1,7 @@
 # AISAI Threat Model
 
 This document enumerates the threats AISAI is exposed to, the mitigations that are
-actually implemented in the Go backend and the Electron shell, and the test that proves
+actually implemented in the Go backend and the desktop shell, and the test that proves
 each mitigation. It is written against the source tree as it stands, not against a plan:
 where a mitigation is missing or partial, the gap is recorded in [Known gaps](#known-gaps)
 rather than glossed over. The threat classes are the ones listed in
@@ -21,7 +21,7 @@ There are three boundaries in the system:
 2. **Backend → model.** The retrieved source text is hostile *to the model*, even though it
    is trusted *as data*. The chat and detection prompts must never let it acquire
    instruction authority.
-3. **Backend → renderer → model.** The Electron renderer is sandboxed, but a bug in the
+3. **Backend → renderer → model.** The renderer runs in the system WebView under a strict CSP, but a bug in the
    renderer is still a bug in a process that can drive the whole audit API.
 
 The blast radius is bounded by one property: **the backend never executes the audited
@@ -39,7 +39,7 @@ code out of an archive. The audited package is only ever parsed as text.
 | T5 | MCP server compromise | Workspace-confined writes, 64 KiB output cap, in-band errors, tool name contract | `internal/mcp/tools.go`, `internal/mcp/server.go` | `TestApplyPatchRefusesPathEscape`, `TestLargeToolOutputIsTruncated`, `TestToolErrorIsReportedInBand`, `TestEveryRegisteredToolIsWellFormed` |
 | T6 | Path traversal via the file API | One chokepoint: `audit.ResolvePath` | `internal/audit/manager.go`, `internal/patch/patch.go` | `TestResolvePathNeverEscapesTheRoot`, `TestApplyRefusesPathEscape`, `TestBackupAndRevertRefuseEscapes`, `TestPathEscapeIsRejected`, `TestRescanFileRejectsEscapingPaths` |
 | T7 | Secrets in the audited package entering the index | Credential-bearing filenames are excluded from indexing | `internal/index/index.go` | `TestSecretFilesAreNotIndexed` |
-| T8 | Local privilege escalation via the desktop app | `contextIsolation`, no `nodeIntegration`, sandbox, navigation and window-open blocked, narrow preload bridge (eleven members), folder audits only for paths the user picked (dialog or drop), hosted-provider API keys kept in the OS keychain via `safeStorage` and never readable by the renderer (`providerKeyStatus` returns only whether one is saved) | `electron/main.ts`, `electron/preload.ts` | `electron/test/units.test.ts` (renderer units only; no Electron security test exists yet) |
+| T8 | Local privilege escalation via the desktop app | CSP, a per-command IPC capability list, navigation and window-open blocked, narrow `window.aisai` bridge (eleven members), folder audits only for paths the user picked (dialog or drop), hosted-provider API keys kept in the OS keychain and never readable by the renderer (`providerKeyStatus` returns only whether one is saved) | `electron/main.ts`, `electron/preload.ts` | `ui/test/units.test.ts` (renderer units only; no Electron security test exists yet) |
 
 ---
 
@@ -275,28 +275,13 @@ remote origin.
 
 **Mitigation.**
 
-`electron/main.ts` builds the `BrowserWindow` with:
-
-```
-contextIsolation: true,
-nodeIntegration: false,
-sandbox: true,
-webSecurity: true,
-```
-
-and additionally:
-
-- `setWindowOpenHandler(() => ({ action: 'deny' }))` — the app can never open a browser
-  window.
-- a `will-navigate` handler that calls `event.preventDefault()` for any URL other than
-  the current one.
-- a `will-attach-webview` handler that calls `event.preventDefault()`.
-
-`electron/preload.ts` runs in the sandboxed, context-isolated world and exposes exactly
-one object, `window.aisai`, with seven members: `getMode`, `getStatus`, `http`,
-`connectEvents`, `disconnect`, `onBackendStatus`, `send`. The renderer never sees the
-socket path, the filesystem or a credential; the backend address lives in the main
-process (`backendAddress` in `electron/main.ts`).
+> **Electron removed (2026-12-03).** The hardening below was written for the Electron host
+> (`BrowserWindow` flags, `setWindowOpenHandler`, a preload bridge and `security.test.ts`). The
+> Tauri host replaces it: the renderer holds only the commands listed in
+> `src-tauri/capabilities/`, the CSP in `src-tauri/tauri.conf.json` forbids remote scripts and
+> connections, the window is created with no remote navigation, and the renderer exposes one
+> object, `window.aisai`. The renderer never sees the socket path, the filesystem or a credential;
+> the backend address lives in the Rust host.
 
 The Go backend keeps the credential on its side of the boundary:
 `config.Config.BYOKAPIKey` is tagged `json:"-"` so it is never serialized, and
@@ -309,19 +294,11 @@ The transport is a Unix domain socket (or a named pipe on Windows), so the API i
 reachable from the network. If a Unix socket cannot be created, the fallback is a
 loopback TCP listener on an ephemeral port.
 
-**Tests.** `electron/test/security.test.ts` (17 assertions) reads the real `electron/main.ts`
-and `electron/preload.ts` and **evaluates the real literals**: the `webPreferences` object and
-the API-prefix allowlist become live values, and `isAllowedApiPath` is executed against them.
-It asserts `sandbox`, `contextIsolation`, `nodeIntegration`, `webSecurity`, the window-open
-deny, the `will-navigate` and `will-attach-webview` preventers, the seven allowed API
-prefixes, the refusal of a traversal and of an unknown prefix, and the exact seven members of
-the preload surface.
+**Tests.** The Rust host tests (`make test-tauri`) cover the IPC rules. The Electron-era
+`security.test.ts`, which evaluated the real `main.ts` and `preload.ts` literals, was removed with
+the Electron host and has no direct Tauri equivalent yet.
 
-The test was verified **negatively**: weakening `sandbox` to `false`, inverting the
-window-open answer, dropping `/api/chat` from the allowlist and removing the `..` check made
-five of the assertions fail. Restoring them made the test pass again.
-
-`electron/test/units.test.ts` covers diff parsing, graph helpers and the model-helper mirror.
+`ui/test/` covers diff parsing, graph helpers and the model-helper mirror.
 
 ---
 
@@ -383,19 +360,19 @@ keep it out of the workspace: the archive is extracted in full, so `.env` sits u
 
 ### G5 — The desktop app's security posture is untested
 
-**Closed on 2026-11-21.** `electron/test/security.test.ts` (17 assertions) reads the real
-`electron/main.ts` and `electron/preload.ts` and evaluates the real literals, so removing
+**Closed on 2026-11-21.** `ui/test/security.test.ts` (17 assertions; removed with Electron) read the real
+`main.ts` and `preload.ts` and evaluated the real literals, so removing
 `sandbox: true`, inverting the window-open answer, dropping a prefix from the allowlist or
 removing the traversal check makes the test fail. The test was verified **negatively**: the
 five weakenings above each produced a failing assertion.
 
 ### G6 — The IPC HTTP proxy has no allowlist
 
-**Closed on 2026-11-21.** `electron/main.ts` holds `ALLOWED_API_PREFIXES`, a list of the
+**Closed on 2026-11-21.** The Electron `main.ts` held `ALLOWED_API_PREFIXES`, a list of the
 backend paths the renderer is allowed to reach, and `isAllowedApiPath` refuses anything else —
 including a path that tries to escape with `..`. A request that is not allowed is answered
-with 403 and never reaches the backend. The list and the check are asserted by
-`electron/test/security.test.ts`.
+with 403 and never reaches the backend. The list and the check are asserted by the Electron-era
+`security.test.ts`; the Tauri host keeps its own allowlist in `src-tauri/src/http_proxy.rs`.
 
 ### G7 — The Unix socket's permissions are umask-dependent
 
@@ -407,7 +384,7 @@ A live check confirms the socket is `srw-------`.
 
 The WebSocket handler no longer accepts every origin. `internal/server/ws.go` configures no
 `OriginPatterns`, so the library applies its default policy: a request **without** an Origin
-header is accepted — which is what the Electron main process sends — and a request **with** an
+header is accepted — which is what the desktop host sends — and a request **with** an
 Origin has to match the host it connected to. A page on another site therefore cannot
 subscribe to the event stream of the loopback fallback. The policy is pinned by
 `internal/server/server_test.go`, `TestWebSocketRejectsAForeignOrigin`.

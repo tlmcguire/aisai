@@ -101,7 +101,7 @@ func TestMainPrintsTheVersionAndStartsNoServer(t *testing.T) {
 }
 
 // TestEmitListeningPrintsTheHandshakeLine checks the single JSON line the
-// Electron main process parses to learn the listen address.
+// desktop host parses to learn the listen address.
 func TestEmitListeningPrintsTheHandshakeLine(t *testing.T) {
 	out := captureStdout(t, func() {
 		if err := emitListening("/tmp/aisai-test.sock", true); err != nil {
@@ -131,7 +131,7 @@ func TestEmitListeningPrintsTheHandshakeLine(t *testing.T) {
 }
 
 // TestEmitListeningReportsTheTCPFallback checks that a loopback address is
-// announced as TCP: the Electron side has to know which transport to dial.
+// announced as TCP: the desktop host has to know which transport to dial.
 func TestEmitListeningReportsTheTCPFallback(t *testing.T) {
 	out := captureStdout(t, func() {
 		if err := emitListening("127.0.0.1:54321", false); err != nil {

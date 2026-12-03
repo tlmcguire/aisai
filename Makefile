@@ -81,7 +81,7 @@ build-sbom: ## Build only the application SBOM generator.
 	$(GO) build $(GOFLAGS) -ldflags '$(LDFLAGS)' -o $(BIN_DIR)/aisai-sbom ./cmd/aisai-sbom
 
 .PHONY: test
-test: test-go test-tauri test-electron ## Run every test suite.
+test: test-go test-tauri test-ui ## Run every test suite.
 
 .PHONY: test-go
 test-go: ## Run the Go unit tests.
@@ -136,10 +136,6 @@ sbom: build ## Write the CycloneDX and SPDX SBOMs of the AISAI build itself.
 version: build-server ## Print the stamped version of the server.
 	@$(BIN_DIR)/aisai-server --version
 
-.PHONY: test-e2e
-test-e2e: ## Run the Playwright end-to-end test of the desktop app.
-	cd electron && $(NPM) run test:e2e
-
 .PHONY: smoke
 smoke: ## Run the end-to-end smoke test (needs network; no LLM required).
 	bash scripts/smoke.sh $(SMOKE_PKG) $(SMOKE_VERSION)
@@ -158,45 +154,41 @@ run-nollm: ## Run the backend server with LLM features disabled.
 
 # ---------------------------------------------------------------- Desktop
 
-.PHONY: install-electron
-install-electron: ## Install the Electron dependencies.
-	cd electron && $(NPM) install
+.PHONY: install-ui
+install-ui: ## Install the renderer dependencies.
+	cd ui && $(NPM) install
 
 .PHONY: dev
 dev: build-server ## Run the Tauri desktop app with Vite and the Go sidecar.
 	$(CARGO) tauri dev
-
-.PHONY: dev-electron
-dev-electron: build-server ## Run the legacy Electron host during the migration.
-	cd electron && $(NPM) run dev
 
 .PHONY: test-tauri
 test-tauri: ## Test the Rust desktop host and its IPC rules.
 	$(CARGO) test --locked --manifest-path src-tauri/Cargo.toml
 
 .PHONY: dev-backend
-dev-backend: build ## Run the backend server separately, for the Electron dev flow.
+dev-backend: build ## Run the backend server separately, for renderer-only work.
 	@mkdir -p $(WORKSPACE)
 	$(GO) run ./cmd/aisai-server --workspace $(WORKSPACE) --socket $(WORKSPACE)/aisai.sock
 
-.PHONY: build-electron
-build-electron: build ## Build the production Electron renderer bundle.
-	cd electron && $(NPM) run build
+.PHONY: build-ui
+build-ui: build ## Build the production renderer bundle.
+	cd ui && $(NPM) run build
 
 .PHONY: typecheck
-typecheck: ## Typecheck the Electron renderer.
-	cd electron && $(NPM) run typecheck
+typecheck: ## Typecheck the renderer.
+	cd ui && $(NPM) run typecheck
 
 .PHONY: lint
-lint: lint-go lint-electron ## Lint the Go tree and the Electron app.
+lint: lint-go lint-ui ## Lint the Go tree and the renderer.
 
-.PHONY: lint-electron
-lint-electron: ## Lint the Electron renderer.
-	cd electron && $(NPM) run lint
+.PHONY: lint-ui
+lint-ui: ## Lint the renderer.
+	cd ui && $(NPM) run lint
 
-.PHONY: test-electron
-test-electron: ## Run the Electron unit tests.
-	cd electron && $(NPM) test
+.PHONY: test-ui
+test-ui: ## Run the renderer unit tests.
+	cd ui && $(NPM) test
 
 .PHONY: package
 TAURI_BUNDLE_CONFIG ?= src-tauri/tauri.bundle.json
@@ -215,10 +207,6 @@ package-signed: ## Build Tauri release candidates and updater signatures for the
 	trap 'rm -f "$$config"; rmdir "$$directory"' EXIT; \
 	version=$$($(NODE) scripts/configure-tauri-release.mjs "$$config"); \
 	$(MAKE) package TAURI_BUNDLE_CONFIG="$$config" VERSION="$$version"
-
-.PHONY: package-electron
-package-electron: build build-electron ## Package the legacy Electron app.
-	cd electron && $(NPM) run package
 
 # ---------------------------------------------------------------- benchmark
 
@@ -286,14 +274,14 @@ mcp-smoke: build-server ## Send a single initialize request to the MCP server.
 .PHONY: clean
 clean: ## Remove build output.
 	rm -rf $(BIN_DIR) coverage.out
-	rm -rf electron/dist
+	rm -rf ui/dist
 
 .PHONY: clean-workspace
 clean-workspace: ## Remove the local audit workspace.
 	rm -rf $(WORKSPACE)
 
 .PHONY: all
-all: check lint build test-electron ## Everything CI would run.
+all: check lint build test-ui ## Everything CI would run.
 
 # Pause or resume the GitHub Actions workflows (needs an authenticated gh).
 .PHONY: ci-pause

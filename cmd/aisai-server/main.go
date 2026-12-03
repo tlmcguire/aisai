@@ -2,7 +2,7 @@
 //
 // It listens on a Unix domain socket (or a named pipe on Windows) so the API
 // is never exposed to the network. On startup it prints exactly one line of
-// JSON describing the listen address, which the Electron main process
+// JSON describing the listen address, which the desktop host
 // parses; everything else goes to stderr.
 //
 //	go run ./cmd/aisai-server --socket /tmp/aisai.sock
@@ -340,7 +340,7 @@ func run(socketPath, cfgPath, workspaceOverride string, exitWithParent, desktopE
 	defer srv.CloseTerminals()     // no shell outlives the server
 	defer srv.CloseDebugSessions() // nor a debugged program
 
-	// The Electron main process parses this single line.
+	// The desktop host parses this single line.
 	if err := emitListening(addr, cfg.Offline); err != nil {
 		return err
 	}
@@ -468,7 +468,7 @@ func listenUnix(path string) (net.Listener, error) {
 	return net.Listen("unix", path)
 }
 
-// emitListening prints the single JSON line the Electron main process reads.
+// emitListening prints the single JSON line the desktop host reads.
 func emitListening(addr string, offline bool) error {
 	payload := map[string]any{
 		"type":      "listening",

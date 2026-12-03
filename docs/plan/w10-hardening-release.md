@@ -70,8 +70,8 @@ the signed staging upgrade are deferred. They remain prerequisites for the publi
       signing.
 - [x] SBOM published for the app itself
 - [x] Version string stamped at build time
-- [ ] Switch release publishing to Tauri and remove the Electron host, dependencies, and packaging
-      after the [desktop parity checks](../RELEASE.md#electron-cutover) pass.
+- [x] Switch release publishing to Tauri and remove the Electron host, dependencies, and packaging
+      (2026-12-03; see "Electron cutover" below).
 
 ### Documentation
 - [x] Root `README.md` rewritten for the new architecture
@@ -227,3 +227,28 @@ in `src-tauri` passed 2 of 2. Driven through the real app window:
 
 Not done: patch review and re-scan and the desktop model turn (the model server was offline, and a model API key must be entered by the user),
 the Linux, Windows and macOS x64 installs, Electron-era audit import, and signed updates. The Electron cutover stays open.
+
+### Electron cutover (2026-12-03)
+
+The user approved the cutover after the unsigned `v0.9.0-rc.1` prerelease was published, accepting that
+the remaining parity checks above (Linux, Windows and macOS x64 installs, Electron-era audit import,
+signed updates) are not blockers. They remain unverified and are tracked as follow-ups.
+
+What changed:
+
+- The renderer moved from `electron/` to `ui/` (`git mv`, so history follows). `src-tauri` reads
+  `../ui/dist/renderer` and `../ui/resources/icon.*`.
+- Removed: `main.ts`, `preload.ts`, `src/main-process/`, the electron-builder configuration and
+  signing scripts (`electron/.github/`), the Playwright end-to-end suite and its fixtures, the
+  Electron-only unit tests (`security`, `sidecar-paths`, `mac-update`, `folders`), the `electron`,
+  `electron-builder`, `electron-updater`, `playwright`, `concurrently` and `esbuild` dependencies and
+  the regenerated `ui/package-lock.json`, and the `dev-electron`, `package-electron` and `test-e2e`
+  Make targets. `ci.yml` lost the `electron-e2e` job; the `electron` job became `renderer`.
+- `release.yml` now builds the Tauri bundles on the five runners that `tauri.yml` verifies
+  (`make package`), publishes `.dmg`, `.deb`, `.rpm`, `.AppImage`, `.msi` and the NSIS `.exe`, and
+  keeps the prerelease and `make_latest` rules, `SHA256SUMS.txt` and the per-platform SBOM. It no
+  longer uploads `latest*.yml`, and it fails when `tauri.conf.json` does not declare the release
+  version. It stays unsigned; the signed path is the manual run of `tauri.yml`.
+
+Not carried over: the Playwright audit-flow and live-diagnostics scenarios. The packaged-window smoke
+(`scripts/smoke-tauri.mjs`) is the remaining end-to-end check.

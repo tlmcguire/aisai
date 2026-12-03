@@ -9,7 +9,7 @@ import (
 )
 
 func TestRendererGraphContract(t *testing.T) {
-	data, err := os.ReadFile("../../electron/src/api/types.ts")
+	data, err := os.ReadFile("../../ui/src/api/types.ts")
 	if err != nil {
 		t.Fatal(err)
 	}

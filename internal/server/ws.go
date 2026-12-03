@@ -15,7 +15,7 @@ func (s *Server) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{
 		// No OriginPatterns are configured, and that is deliberate.
 		//
-		// The desktop app connects from the Electron main process with a
+		// The desktop app connects from the desktop host with a
 		// hand-written handshake that carries no Origin header, and the
 		// library accepts a request without one. A browser, on the other
 		// hand, always sends an Origin, so a page on another site that
